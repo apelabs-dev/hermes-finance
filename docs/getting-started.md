@@ -117,7 +117,7 @@ The app doesn't schedule anything itself. Something has to run `finance sync` re
 - **With Hermes:** `hermes finance crons` sets up a daily job (sync, payment matching, valuations, the classification
   queue, alerts) and a weekly summary. See [Scheduled reports](plugin-crons.md).
 - **Without Hermes:** run `uv run --project /path/to/hermes-finance finance sync` from your own scheduler (cron,
-  launchd, systemd). Add `finance match-payments` after it if you track manual loans or cards by a match pattern.
+  launchd, systemd). Add `finance match-payments` after it if you track manual loans or cards by a match pattern. `finance sync` exits 1 when any bank failed, so run the next command with `;`, not `&&`.
 
 You can also tap **Sync now** in the dashboard header at any time.
 

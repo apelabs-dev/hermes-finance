@@ -198,10 +198,11 @@ class Pipeline:
             return
         rc, output = self.runner(list(args), timeout)
         status, detail = "ok", ""
-        if rc != 0:
-            status, detail = "failed", f"exit {rc}"
-        elif name == "sync" and (m := SYNCED.search(output)) and int(m[1]) < int(m[2]):
+        m = SYNCED.search(output) if name == "sync" else None
+        if m and 0 < int(m[1]) < int(m[2]):   # `finance sync` exits 1 for any failed item: some synced = partial
             status, detail = "partial", f"{m[1]} of {m[2]} connections synced"
+        elif rc != 0:
+            status, detail = "failed", f"exit {rc}"
         elif name == "alpaca" and "alpaca-sync: none:" in output:
             status, detail = "skipped", "no Alpaca key file"
         elif name == "card autopay suggestions":

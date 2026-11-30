@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from conftest import TOKEN_A, TOKEN_B, account, add_item, err, item_row, page, txn
-from hermes_finance import cli
+from hermes_finance import cli, db
 from hermes_finance.sync import sync_all
 
 SYNC = "/transactions/sync"
@@ -96,18 +96,29 @@ def test_item_login_required_recorded_not_raised(conn, client, fake, capsys, cli
     assert "ERROR ITEM_LOGIN_REQUIRED" in out and "Reconnect" in out
 
 
-def test_one_failing_item_does_not_fail_the_run(conn, fake, capsys, cli_client):
+def test_one_failing_item_fails_the_exit_code(conn, fake, capsys, cli_client):
     add_item(conn, "item_a", "ins_1", token=TOKEN_A)
     add_item(conn, "item_b", "ins_2", name="Amex", token=TOKEN_B)
     fake.on(SYNC, lambda b: err("ITEM_LOGIN_REQUIRED") if b["access_token"] == TOKEN_A
             else page(added=[txn("tb1", 5)], next_cursor="cb"))
 
-    assert cli.main(["sync"]) == 0
+    assert cli.main(["sync"]) == 1   # a failed item is not masked by the good one (issue #33)
     out = capsys.readouterr().out
     assert "Chase: ERROR ITEM_LOGIN_REQUIRED" in out
     assert "Amex: +1 ~0 -0 | balances ok" in out
     assert "synced 1/2" in out
     assert item_row(conn, "item_b")["status"] == "active"
+
+
+def test_sync_all_skips_simplefin_items(conn, client, fake):
+    add_item(conn)
+    with conn:
+        conn.execute("""INSERT INTO items (item_id, institution_id, institution_name, access_token, status,
+                        products, created_at, provider) VALUES ('simplefin:MX-1', 'sf', 'Synthetic Bank', '', 'active',
+                        '[]', ?, 'simplefin')""", (db.now(),))
+    results = sync_all(conn, client)
+    assert [r.item_id for r in results] == ["item_a"]
+    assert conn.execute("SELECT COUNT(*) FROM sync_log WHERE item_id='simplefin:MX-1'").fetchone()[0] == 0
 
 
 def test_successful_sync_clears_previous_error(conn, client):

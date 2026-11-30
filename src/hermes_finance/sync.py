@@ -591,7 +591,7 @@ def _sync_item_body(conn: sqlite3.Connection, client: PlaidClient, item: sqlite3
 
 
 def sync_all(conn: sqlite3.Connection, client: PlaidClient, item_id: str | None = None) -> list[ItemSyncResult]:
-    q = "SELECT * FROM items WHERE removed_at IS NULL"
+    q = "SELECT * FROM items WHERE removed_at IS NULL AND provider = 'plaid'"  # SimpleFIN items have no Plaid token
     args: tuple = ()
     if item_id:
         q, args = q + " AND item_id = ?", (item_id,)

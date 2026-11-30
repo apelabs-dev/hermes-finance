@@ -172,7 +172,7 @@ def cmd_sync(args) -> int:
         if sf.get("message"):
             emit(sf["message"])
         return 1
-    return 0 if ok else 1
+    return 0 if ok == total else 1     # any failed item fails the run; a good SimpleFIN pass no longer hides it
 
 
 def cmd_simplefin_status(args) -> int:

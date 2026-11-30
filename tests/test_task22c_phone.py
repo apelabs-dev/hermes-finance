@@ -221,7 +221,7 @@ def test_cli_mixed_and_nothing_synced(conn, fake, capsys, cli_client):
     fake.on("/transactions/sync", lambda b: err("ITEM_LOGIN_REQUIRED") if b["access_token"] == TOKEN_A
             else page(added=[txn("tb1", 5)], next_cursor="cb"))
     code, out, _ = run_cli(["sync"], capsys)
-    assert code == 0 and out.splitlines()[-3:] == ["synced 1/2 item(s)", "what changed: 1 new transaction",
+    assert code == 1 and out.splitlines()[-3:] == ["synced 1/2 item(s)", "what changed: 1 new transaction",
                                                    "Couldn't sync Chase. Reconnect Chase on Accounts."]
     fake.on("/transactions/sync", err("ITEM_LOGIN_REQUIRED"))
     code, out, _ = run_cli(["sync"], capsys)
