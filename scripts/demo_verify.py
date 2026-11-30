@@ -383,9 +383,18 @@ def flows(run, core, vp):
     run.until(f"JSON.stringify({chips})==={json.dumps(json.dumps(starters, separators=(',', ':')))}", 'starter chips')
     run.check(f'{vp}: Ask shows the starter chips', True, starters)
     bot = "[...document.querySelectorAll('#chat .msg.bot')]"
+    folded = "document.querySelector('#chat .chsug').getAttribute('aria-expanded')==='false' && document.querySelector('#chat .chchips').hidden"
+
+    def reopen(what: str) -> None:
+        """Once the chat has started the suggestions fold behind a toggle (as in the app): open it before tapping a chip."""
+        run.check(f'{vp}: {what}: the suggestions are folded once the chat has started', run.js(folded))
+        run.tap("document.querySelector('#chat .chsug')", 'the Suggestions toggle')
+        run.until("document.querySelector('#chat .chchips') && !document.querySelector('#chat .chchips').hidden", 'suggestions open')
     first = expected['starters'][0]
     for i, pid in enumerate([first, presets[first]['next'][0]]):
         q, n = presets[pid]['question'], i + 1
+        if i:
+            reopen(f'before answer {n}')
         run.tap(f"[...document.querySelectorAll('#chat .fchip')].find(b=>b.textContent==={json.dumps(q)})", q)
         run.until(f"{bot}.length>={n} && {bot}[{n - 1}].classList.contains('hfd-typing')", f'answer {n} streaming')
         typing = run.js(f"{bot}[{n - 1}].querySelector(':scope > p:not(.src)').textContent.length")
@@ -410,6 +419,7 @@ def flows(run, core, vp):
     run.problems(f'{vp} ask')
     run.tap("document.getElementById('hfd-live')", 'the live AI switch')
     run.until("document.getElementById('hfd-live').getAttribute('aria-checked')==='true'", 'live AI on')
+    reopen('before the live fallback')
     run.tap(f"[...document.querySelectorAll('#chat .fchip')].find(b=>b.textContent==={json.dumps(sugg[0])})", sugg[0])
     run.until(f"{bot}.length>=4 && {bot}[3].classList.contains('hfd-shown')", 'live fallback answer', timeout=20)
     c.settled()

@@ -431,7 +431,7 @@ def test_every_real_ticker_held_shows_its_logo(built):
 
 
 def test_every_cashflow_row_of_the_demo_opens_transactions_on_the_numbers_it_showed(built):
-    """A Cash flow row links to Transactions (`#/transactions?...`, a hash route the static demo serves
+    """t_f3d49bfb: a Cash flow row links to Transactions (`#/transactions?...`, a hash route the static demo serves
     itself). For the 30-day window and for the current month, the shim answers each row's query with the row's own
     count and total, and refuses a source it does not know."""
     from urllib.parse import urlencode

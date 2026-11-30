@@ -703,7 +703,7 @@ def _opened_transactions(b, click_selector):
 
 @pytest.mark.parametrize("query", ["", "month=2026-10", "since=30d", "since=2026-10-18&until=2026-11-05", "window=all"])
 def test_a_cashflow_row_opens_transactions_with_its_filter_and_the_reports_time_frame(tmp_path, query):
-    """Cash flow: every income source, every "Refunds over spending" source and every spending group opens
+    """Cash flow (t_f3d49bfb): every income source, every "Refunds over spending" source and every spending group opens
     Transactions with that row's filter and the report's own window (a month, 30 days, From/To or all time). The count
     and the total Transactions shows are the report row's own, so the numbers the row showed are the ones it opens."""
     path = tmp_path / "flow-link.sqlite"

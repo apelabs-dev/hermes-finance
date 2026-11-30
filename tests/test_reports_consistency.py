@@ -24,7 +24,7 @@ import pytest
 
 import agent_tools
 import demo_data
-from hermes_finance import config, db, insights, reads, reports, tooldefs, web
+from hermes_finance import cli, config, db, insights, reads, reports, tooldefs, web
 
 TODAY = date(2026, 11, 26)
 TOL = 0.005
@@ -89,6 +89,7 @@ def books(data_dir, monkeypatch):
                  stamp, stamp))
     conn.close()
     monkeypatch.setattr(tooldefs, "today", lambda: TODAY)
+    monkeypatch.setattr(cli, "_today", lambda: TODAY)   # the CLI surface reads its own clock
     return config.db_path()
 
 

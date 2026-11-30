@@ -1,4 +1,4 @@
-"""QA 0.5 F1 + F2: an imported money-in row is income, not negative Other spending.
+"""Card t_79a866df (QA 0.5, F1 + F2): an imported money-in row is income, not negative Other spending.
 
 A PDF / CSV statement carries no Plaid category and no TRNTYPE (an OFX row does: importer.OFX_INCOME_HINTS). A
 payroll deposit therefore arrived with nothing to file it by, and classify.apply() filed it under Other - a

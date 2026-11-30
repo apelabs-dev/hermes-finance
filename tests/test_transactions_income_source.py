@@ -1,4 +1,4 @@
-"""Transactions `?source=`: one income source of the Cash flow report, so a Cash flow row can open the
+"""Transactions `?source=` (t_f3d49bfb): one income source of the Cash flow report, so a Cash flow row can open the
 rows it counts. The filter is the report's own bucketing (`reports.income_source_sql`, the SQL twin of
 `reports._income_source`): the rows, their count and their total are the report's, for every window.
 
