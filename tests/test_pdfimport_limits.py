@@ -53,12 +53,69 @@ def refused(conn, raw, code, **kw):
 
 # ---------------------------------------------------------------- 1. the caps
 
-def test_a_statement_over_the_page_cap_is_refused_before_any_page_is_read(conn):
-    """12,000 pages in 1.2 MB: refused on the page count, not after walking (and keeping) every page."""
+def _within(fn, bound: float):
+    """(wall seconds, the exception `fn` raised or None), with `fn` run on a daemon thread joined for `bound` seconds.
+
+    An in-process read cannot be killed, so a guard that never returns would hang the suite; this fails the test
+    instead ("still waiting at N s"). Only for calls that touch no SQLite connection (a connection is per-thread).
+    """
+    box: dict = {}
+
+    def run():
+        started = time.monotonic()
+        try:
+            fn()
+        except BaseException as exc:        # noqa: BLE001 - handed back to the test, which asserts on it
+            box["exc"] = exc
+        box["wall"] = time.monotonic() - started
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(bound)
+    assert not worker.is_alive(), f"still waiting at {bound:.0f} s: the read never returned"
+    return box["wall"], box.get("exc")
+
+
+def _overhead() -> float:
+    """Wall seconds of one guarded read of a one-page statement, measured now: the child's start, its imports, one
+    page. A bound built on it moves with the machine's load (a starved runner is slow at this too). The read is
+    itself bounded, at twice the guard's clock: a guard that never returns fails here rather than hanging."""
+    wall, exc = _within(lambda: guard.read(statement(GOOD)), 2 * guard.wall_clock(guard.LIMITS))
+    assert exc is None, repr(exc)
+    return wall
+
+
+def _child_answers(monkeypatch) -> list:
+    """Every answer the guard's child wrote itself (its JSON), in order. A read the parent killed (clock, CPU budget,
+    memory, reply cap) never reaches `_answer`, so it adds nothing here."""
+    seen: list = []
+    real = guard._answer
+
+    def spy(out):
+        with contextlib.suppress(ValueError, TypeError):
+            seen.append(json.loads(out))
+        return real(out)
+
+    monkeypatch.setattr(guard, "_answer", spy)
+    return seen
+
+
+def test_a_statement_over_the_page_cap_is_refused_before_any_page_is_read(monkeypatch):
+    """12,000 pages in 1.2 MB: refused on the page count, not after walking (and keeping) every page.
+
+    The old read walked all 12,000 pages (10.2 s / 1.28 GB), so it ended on one of the guard's kills, never on the
+    child's own answer: that answer is the proof, on any machine. The time is bounded by the guard's deadline plus a
+    one-page read measured just before, not by an absolute number (a Nightly runner 3.3x slower than usual took 5.56 s
+    here against the old `< 5`); a read still running well past both is a guard that never returns.
+    """
+    overhead = _overhead()
+    answers = _child_answers(monkeypatch)
     raw = many_pages_pdf(12_000)
-    started = time.monotonic()
-    refused(conn, raw, "pdf_too_complex")
-    assert time.monotonic() - started < 5          # old code walked all 12,000 pages before refusing
+    deadline = guard.wall_clock(guard.LIMITS)
+    wall, exc = _within(lambda: parse_statement(None, raw, today=date(2026, 9, 28)), 2 * deadline + overhead)
+    assert isinstance(exc, PdfRefused) and exc.code == "pdf_too_complex", repr(exc)
+    assert answers == [{"refused": "pdf_too_complex"}], answers    # the child's own page count, not a kill
+    assert wall < deadline + overhead, f"{wall:.1f} s: past the guard's {deadline:.0f} s clock + {overhead:.1f} s"
 
 
 def test_the_page_cap_is_read_from_the_limits_and_checked_before_extraction():
@@ -237,20 +294,20 @@ print(json.dumps({"outcome": outcome, "wall": time.monotonic() - started,
 _SRC = str(Path(hermes_finance.__file__).resolve().parent.parent)
 
 
-def _one_preview(tmp_path, raw: bytes, mode: str, deadline: float):
-    """(wall seconds, outcome) for one preview in a child process, or None when it is still running at `deadline`.
+def _in_child(tmp_path, script: str, raw: bytes, name: str, deadline: float, *args: str) -> dict | None:
+    """`script`'s last stdout line as JSON, run over `raw` in a killable child process, or None at `deadline`.
 
     The parent-side parse is what the review froze the server with. It holds the GIL, so a storm-watch thread inside
     the same process never gets scheduled to time it out; a child process can be killed, so a regression fails the
-    test in `deadline` seconds instead of hanging the suite.
+    test in `deadline` seconds instead of hanging the suite. `script` gets `raw`'s path and `args` as its argv.
     """
-    pdf = tmp_path / f"{mode}.pdf"
+    pdf = tmp_path / f"{name}.pdf"
     pdf.write_bytes(raw)
-    script = tmp_path / "preview_child.py"
-    script.write_text(_PREVIEW_CHILD)
+    path = tmp_path / f"{name}_child.py"
+    path.write_text(script)
     env = {"PYTHONPATH": _SRC, "PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     kwargs = {"start_new_session": True} if os.name == "posix" else {}
-    proc = subprocess.Popen([sys.executable, str(script), str(pdf), mode], stdout=subprocess.PIPE,
+    proc = subprocess.Popen([sys.executable, str(path), str(pdf), *args], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, **kwargs)
     try:
         out, err = proc.communicate(timeout=deadline)
@@ -263,9 +320,14 @@ def _one_preview(tmp_path, raw: bytes, mode: str, deadline: float):
         proc.communicate()
         return None
     if proc.returncode != 0:
-        pytest.fail(f"the preview child failed: {err.decode()[-800:]}")
-    answer = json.loads(out.decode().strip().splitlines()[-1])
-    return answer["wall"], answer["outcome"]
+        pytest.fail(f"the {name} child failed: {err.decode()[-800:]}")
+    return json.loads(out.decode().strip().splitlines()[-1])
+
+
+def _one_preview(tmp_path, raw: bytes, mode: str, deadline: float):
+    """(wall seconds, outcome) for one preview / ai_view in a child process, or None at `deadline`."""
+    answer = _in_child(tmp_path, _PREVIEW_CHILD, raw, mode, deadline, mode)
+    return (answer["wall"], answer["outcome"]) if answer is not None else None
 
 
 _FREEZE_CASES = {"paren_1000000": lambda: long_word_pdf(1_000_000),
@@ -557,3 +619,143 @@ def test_an_escaped_punctuation_character_is_still_plain_text():
     for pattern, line in ((r"total\ \(net\)", "Total (net)"), (r"1\+1", "1+1"), (r"a\.b", "a.b")):
         cleaned = templates.clean_config({**CFG, "skip_pattern": pattern})["skip_pattern"]
         assert re.search(cleaned, line, re.I), pattern
+
+
+# ---------------------------------------------------------------- 7. the time limit is CPU time, with a wall clock
+# behind it (Nightly 45902688036: a runner 3.3x slower than usual refused a realistic statement on a 10 s wall clock)
+
+_CHILD_CALL = "guard._child(int(sys.argv[4]), int(sys.argv[5]))\n"
+
+
+def _child_with(body: str) -> str:
+    """The real CHILD (its rlimits and its alarm, set exactly as for a read) with `guard._child` swapped for `body`."""
+    assert guard.CHILD.endswith(_CHILD_CALL)
+    return guard.CHILD[: -len(_CHILD_CALL)] + body
+
+
+def _quietly(fn, *args):
+    with contextlib.suppress(OSError):
+        fn(*args)
+
+
+def test_the_time_limit_is_ten_cpu_seconds_with_a_thirty_second_wall_clock(monkeypatch):
+    assert guard.LIMITS.seconds == 10.0
+    if os.name == "posix":
+        assert guard.wall_clock(guard.LIMITS) == 30.0
+    monkeypatch.setattr(guard, "_has_cpu_limit", lambda: False)     # Windows: no RLIMIT_CPU, so the old wall clock
+    assert guard.wall_clock(guard.LIMITS) == 10.0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CPU / RLIMIT_CORE are POSIX")
+def test_the_child_holds_itself_to_the_cpu_budget_and_writes_no_core_file(monkeypatch):
+    """The budget is the child's own RLIMIT_CPU, set before pdfplumber is imported. SIGXCPU, its normal end on macOS,
+    dumps core by default, and a core of this process holds the statement: RLIMIT_CORE is 0."""
+    monkeypatch.setattr(guard, "CHILD", _child_with(
+        "import json, resource\n"
+        "sys.stdin.buffer.read()\n"
+        "limits = [resource.getrlimit(resource.RLIMIT_CORE), resource.getrlimit(resource.RLIMIT_CPU)]\n"
+        "sys.stdout.write(json.dumps({'pages': [], 'sizes': [], 'producer': json.dumps(limits)}))\n"))
+    _pages, _sizes, producer = guard.read(b"%PDF-1.7")
+    assert json.loads(producer) == [[0, 0], [10, 10]]
+
+
+_NO_CPU_BUDGET_CHILD = r'''
+import json, resource, sys
+from datetime import date
+from hermes_finance.pdfimport import PdfRefused, guard, parse_statement
+
+# The read asks for 10 CPU seconds; this process's hard limit is 5, and the read's child inherits it, so the child's
+# own setrlimit(RLIMIT_CPU, (10, 10)) raises ValueError -- as it does on a host (a container, a sandbox) whose hard
+# RLIMIT_CPU is already below the read's budget. The read must answer a refusal, not read the file unbounded.
+resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+guard.LIMITS = guard.Limits(seconds=10.0)
+raw = open(sys.argv[1], "rb").read()
+try:
+    parse_statement(None, raw, today=date(2026, 9, 28))
+    outcome = "ok"
+except PdfRefused as exc:
+    outcome = exc.code
+except Exception as exc:            # noqa: BLE001 - the test must see it, and it must not look like a refusal
+    outcome = "error:" + type(exc).__name__
+print(json.dumps({"outcome": outcome}))
+'''
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CPU is POSIX")
+def test_a_child_that_cannot_set_its_cpu_budget_refuses_the_read(tmp_path):
+    """L2: a failed `setrlimit(RLIMIT_CPU)` was swallowed, and that read then had only the 30 s wall clock.
+
+    The failure is forced the way a host forces it, through the real prelude: this process (the read's parent) drops
+    its hard RLIMIT_CPU below the read's budget, the read's child inherits that hard limit, and the child's own
+    setrlimit(RLIMIT_CPU, (10, 10)) raises ValueError. The child must answer the refusal the parent already maps
+    (`pdf_unreadable`, logged as NoCpuBudget) and exit non-zero, not read the file without a CPU budget. On 4df64ec
+    the same read answers "ok".
+    """
+    answer = _in_child(tmp_path, _NO_CPU_BUDGET_CHILD, statement(GOOD), "no_cpu_budget", 60)
+    assert answer is not None, "the read never returned"
+    assert answer["outcome"] == "pdf_unreadable", answer["outcome"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CPU is POSIX")
+def test_a_read_over_its_cpu_budget_is_ended_by_the_kernel_and_refused(monkeypatch):
+    """A child that spins is ended by its RLIMIT_CPU (SIGXCPU / SIGKILL), with no kill from the parent, and that death
+    is the typed refusal, not `WordReadError`. The wall clock is moved out of the way so only the CPU budget can end
+    it, however loaded the machine is; on the old guard the parent's clock killed it first."""
+    monkeypatch.setattr(guard, "CHILD", _child_with("sys.stdin.buffer.read()\nwhile True:\n    pass\n"))
+    monkeypatch.setattr(guard, "WALL_FACTOR", 60.0)
+    kills: list = []
+    real_kill = guard._kill
+    monkeypatch.setattr(guard, "_kill", lambda proc: kills.append(proc.pid) or real_kill(proc))
+    limits = dataclasses.replace(guard.LIMITS, seconds=1.0)
+    _wall, exc = _within(lambda: guard.read(b"%PDF-1.7", limits=limits), 2 * guard.wall_clock(limits))
+    assert isinstance(exc, words.TooComplex), repr(exc)
+    assert kills == [], "the parent killed the child: it was not its CPU budget that ended it"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and os.kill are POSIX")
+def test_a_child_that_stops_using_cpu_is_killed_at_the_wall_clock(monkeypatch):
+    """A CPU budget never ends a child that sleeps or blocks: the wall clock does, and nothing is left behind.
+
+    The pid is the one the guard's own `Popen` started, not one a file the child writes: a child writes nothing until
+    its prelude is done (`python -I`, the rlimits, `import guard`), and on a loaded machine the 3 s clock fired first,
+    so the old shape failed with `FileNotFoundError: .../pid` instead of checking the kill.
+    """
+    started: list[int] = []
+    real_popen = subprocess.Popen
+
+    class Recorded(real_popen):
+        def __init__(self, args, *a, **kw):
+            super().__init__(args, *a, **kw)
+            if isinstance(args, list) and guard.CHILD in args:
+                started.append(self.pid)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Recorded)
+    monkeypatch.setattr(guard, "CHILD", _child_with("import time\ntime.sleep(600)\n"))
+    limits = dataclasses.replace(guard.LIMITS, seconds=1.0)     # a 3 s clock: room for a starved child to start
+    wall, exc = _within(lambda: guard.read(b"%PDF-1.7", limits=limits), 10 * guard.wall_clock(limits))
+    assert isinstance(exc, words.TooComplex), repr(exc)
+    assert wall >= guard.wall_clock(limits) - 0.05          # it ran to the clock: nothing else could end it
+    assert started, "the guard never started a child: nothing was checked"
+    assert _gone(started[0])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGSTOP / SIGCONT are POSIX")
+def test_a_read_the_machine_slows_down_is_not_refused_under_its_cpu_budget(monkeypatch):
+    """The child is stopped for longer than the CPU budget, as a starved runner stops it (its CPU time does not move),
+    then let go: the read answers, because the budget is CPU, and the wall clock is 3x that. The old 10 s wall clock
+    refused a realistic 41-page statement this way on a Nightly runner 3.3x slower than usual."""
+    limits = dataclasses.replace(guard.LIMITS, seconds=3.0)     # a 9 s clock: the read (~0.3 s CPU) has 5.5 s of it
+    pause = limits.seconds + 0.5
+    real_popen = subprocess.Popen
+
+    class Paused(real_popen):
+        def __init__(self, args, *a, **kw):
+            super().__init__(args, *a, **kw)
+            if isinstance(args, list) and guard.CHILD in args:
+                os.kill(self.pid, signal.SIGSTOP)
+                threading.Timer(pause, _quietly, (os.kill, self.pid, signal.SIGCONT)).start()
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Paused)
+    wall, exc = _within(lambda: guard.read(statement(GOOD), limits=limits), 2 * guard.wall_clock(limits))
+    assert exc is None, repr(exc)
+    assert wall >= pause - 0.05, f"{wall:.2f} s: the child was never held, so this proved nothing"
