@@ -331,7 +331,9 @@ def test_accounts_and_investments_payloads_say_which_logos_exist(served, conn):
 def test_connecting_a_bank_fills_its_logo(conn, client, plaid_insts, monkeypatch):
     plaid_insts.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
     monkeypatch.setattr(logos, "http_get", Web())
-    out = link.exchange(conn, client, "public-production-x", {"institution": {"institution_id": "ins_126339", "name": "Nova"}})
+    out = link.exchange(conn, client, "public-production-x", {
+        "institution": {"institution_id": "ins_126339", "name": "Nova"},
+        "accounts": [{"id": "la1", "mask": "1263", "name": "Nova Savings", "subtype": "savings"}]})
     assert out["sync_ok"] and row(conn, "ins_126339")["logo_source"] == "plaid"
     assert "/link/token/create" not in plaid_insts.paths()
 
@@ -339,7 +341,9 @@ def test_connecting_a_bank_fills_its_logo(conn, client, plaid_insts, monkeypatch
 def test_a_logo_failure_never_fails_the_connection(conn, client, fake, monkeypatch):
     fake.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
     fake.on(GET_BY_ID, (500, {"error_type": "API_ERROR", "error_code": "INTERNAL_SERVER_ERROR", "error_message": "x"}))
-    out = link.exchange(conn, client, "public-production-x", {"institution": {"institution_id": "ins_56", "name": "Chase"}})
+    out = link.exchange(conn, client, "public-production-x", {
+        "institution": {"institution_id": "ins_56", "name": "Chase"},
+        "accounts": [{"id": "la1", "mask": "5601", "name": "Chase Checking", "subtype": "checking"}]})
     assert out["sync_ok"] and out["item_id"] == "item_new" and row(conn, "ins_56") is None
 
 

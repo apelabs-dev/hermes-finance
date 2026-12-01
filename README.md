@@ -105,8 +105,9 @@ Every command is in the [CLI reference](docs/reference/cli.md), generated from `
 
 > **The 10-connection rule.** A Plaid Trial account allows at most 10 Items (bank logins) for the life of the account,
 > and removing one does not give the slot back. The app counts every connection ever made (`slots used: N / 10`),
-> refuses to connect the same bank twice, and offers **Reconnect** (Link's update mode, no new Item) for a broken
-> one. Never connect a bank a second time. Details: [Plaid setup](docs/plaid.md).
+> allows several logins at one bank (each its own connection), and offers **Reconnect** (Link's update mode, no new
+> Item) for a broken one. Linking the *same* login again uses a slot: the app undoes it at once and says so. Details:
+> [Plaid setup](docs/plaid.md).
 
 ## Install as a Hermes plugin
 
@@ -334,8 +335,8 @@ Everything that leaves the computer, and when: [Security model](docs/security.md
   multi-user or multi-account (several people with their own data and permissions) support, and no concurrent-session
   story (two people editing at once are not coordinated beyond SQLite's own locking). These are out of scope.
 - **10 Plaid connections per database, ever.** The cap is fixed in the code at the Trial plan's limit
-  (`config.SLOT_LIMIT`). Every connection ever made counts. Use **Reconnect** for a broken one, never a second
-  connection.
+  (`config.SLOT_LIMIT`). Every connection ever made counts. Use **Reconnect** for a broken one; a second, different
+  login at one bank is fine (it is its own connection), but the same login again only wastes a slot.
 - **US banks only** in Plaid Link. Totals count only accounts in the display currency (Settings → Region); nothing is converted.
 - **SimpleFIN is read-only and balance-only for investments.** It imports balances and transactions, not holdings or
   liability detail, and the account type is a guess you confirm once. It allows 24 requests a day and 6 manual syncs.

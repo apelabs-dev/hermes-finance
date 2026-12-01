@@ -8,11 +8,13 @@ import stat
 
 import pytest
 
-from conftest import TOKEN_A, TOKEN_NEW, add_item, err, item_row, page
+from conftest import TOKEN_A, TOKEN_NEW, account, add_item, err, item_row, page
 from hermes_finance import config, db, link, report
+from hermes_finance.sync import upsert_accounts
 from hermes_finance.web import App
 
 EXCHANGE = "/item/public_token/exchange"
+REMOVE = "/item/remove"
 HOST = {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}
 
 
@@ -38,29 +40,41 @@ def exchange_payload(institution_id="ins_1", name="Chase"):
 
 # --- duplicate guard -------------------------------------------------------------------------
 
-def test_duplicate_guard_blocks_exchange(conn, client, fake):
+def seed_accounts(conn, item_id="item_a"):
+    with conn:   # upsert_accounts leaves the transaction to its caller
+        upsert_accounts(conn, item_id, [account(account_id="acc_chk", name="Checking", mask="1234",
+                                                subtype="checking")])
+
+
+def test_re_linking_the_same_login_removes_the_new_item(conn, client, fake):
     add_item(conn, institution_id="ins_1", name="Chase")
+    seed_accounts(conn)
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
+    fake.on(REMOVE, {"request_id": "req-remove"})
     app = make_app(client)
 
     status, body = post(app, "/api/exchange", exchange_payload("ins_1", "Chase"))
 
     assert status == 409
-    assert "already connected — use Reconnect instead" in body["error"]
-    assert EXCHANGE not in fake.paths()
-    assert db.slots_used(conn) == 1
-    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "duplicate_blocked"
-    # the page warns that Plaid may have counted the blocked Link completion
-    assert "duplicate Link completion" in get(app, "/")[1]
+    assert "already connected" in body["error"] and "use Reconnect instead" in body["error"]
+    assert fake.bodies(REMOVE) == [{"access_token": TOKEN_NEW}]
+    assert item_row(conn, "item_dup") is None
+    assert item_row(conn)["access_token"] == TOKEN_A and item_row(conn)["removed_at"] is None
+    assert db.slots_used(conn) == 2                      # the removed duplicate still used a slot
+    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "duplicate_removed"
+    # the count is known now: no "Plaid may have counted it" warning for this attempt
+    assert db.blocked_duplicates(conn) == 0
+    assert "duplicate Link completion" not in get(app, "/")[1]
 
 
-def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, client, fake):
-    """Plaid confirmed it counted a blocked duplicate (an Item with no access_token): it uses a slot, the
-    'may have counted' warning goes, and the slot cap includes it."""
+def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, client):
+    """Plaid confirmed it counted an old-style blocked duplicate: it uses a slot and the 'may have counted'
+    warning goes. (An existing database may still hold a row from the institution-wide guard this replaces.)"""
     add_item(conn, institution_id="ins_1", name="Chase")
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
+    with conn:
+        conn.execute("""INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome)
+                        VALUES (?, 'ins_1', 'Chase', 'duplicate_blocked')""", (db.now(),))
     app = make_app(client)
-    post(app, "/api/exchange", exchange_payload("ins_1", "Chase"))
     assert (db.slots_used(conn), db.blocked_duplicates(conn)) == (1, 1)
 
     conn.execute("UPDATE link_attempts SET outcome = 'duplicate_counted' WHERE outcome = 'duplicate_blocked'")
@@ -72,11 +86,15 @@ def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, c
     assert "duplicate Link completion" not in get(app, "/")[1]
     assert json.loads(get(app, "/api/status")[1])["slots_used"] == 2
 
-def test_duplicate_guard_blocks_even_when_item_is_in_error(conn, client, fake):
+def test_a_broken_login_is_still_the_same_login(conn, client, fake):
     add_item(conn, institution_id="ins_1", status="login_required")
+    seed_accounts(conn)
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
+    fake.on(REMOVE, {"request_id": "req-remove"})
     with pytest.raises(link.LinkRefused, match="use Reconnect instead"):
         link.exchange(conn, client, "public-x", exchange_payload("ins_1")["metadata"])
-    assert EXCHANGE not in fake.paths()
+    assert REMOVE in fake.paths()
+    assert item_row(conn, "item_dup") is None
 
 
 def test_exchange_refused_without_institution_id(conn, client, fake):
@@ -85,7 +103,7 @@ def test_exchange_refused_without_institution_id(conn, client, fake):
     assert EXCHANGE not in fake.paths()
 
 
-def test_page_has_early_duplicate_guard(conn, client):
+def test_page_confirms_before_a_second_login_at_a_connected_bank(conn, client):
     add_item(conn, institution_id="ins_1")
     app = make_app(client)
     html = get(app, "/")[1]
@@ -96,6 +114,8 @@ def test_page_has_early_duplicate_guard(conn, client):
     assert json.loads(get(app, "/api/accounts")[1])["connected_institution_ids"] == ["ins_1"]
     assert "CONNECTED_INSTITUTIONS = new Set(d.connected_institution_ids)" in js
     assert "SELECT_INSTITUTION" in js and "handler.exit" in js
+    # issue #41: the guard asks (a different login is fine) instead of refusing the bank outright
+    assert "Add a different login" in js and "connectBank({addLogin: true})" in js
     assert "link-initialize.js" in html
 
 

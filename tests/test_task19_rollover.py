@@ -218,10 +218,20 @@ def _no_currency(d, path=""):
             if k not in drop and not (k == "currency" and not keep_currency)}
 
 
+def _no_connection_labels(d):
+    """issue #41: the accounts / status Items carry `connection_label` ("Nova", "Nova · login 2"): a display label the
+    pre-#41 code did not have, not a number. Set it aside wherever it appears; every value that existed is compared."""
+    if isinstance(d, list):
+        return [_no_connection_labels(x) for x in d]
+    if not isinstance(d, dict):
+        return d
+    return {k: _no_connection_labels(v) for k, v in d.items() if k != "connection_label"}
+
+
 def strip_new(d: dict) -> dict:
     out = {k: ({kk: vv for kk, vv in v.items() if kk not in NEW_KEYS.get(k, ()) + TASK22_KEYS.get(k, ())} if isinstance(v, dict) else v)
            for k, v in d.items()}
-    out = _no_currency(out)
+    out = _no_connection_labels(_no_currency(out))
     # the investment / debt account rows' `counted` flag is new too
     for key in ("investments", "debt"):
         blk = out.get(key)

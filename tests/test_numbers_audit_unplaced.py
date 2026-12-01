@@ -206,7 +206,8 @@ def test_slots_count_every_item_ever_exchanged_and_a_duplicate_plaid_counted(con
     _attempt(conn, "exchanged")                                # an attempt that made an Item: counted by the Item
     _attempt(conn, "duplicate_blocked")                        # not confirmed either way: no slot
     _attempt(conn, "duplicate_counted")                        # confirmed counted by Plaid: a slot with no Item row
-    assert an.file_slots(conn) == 9
+    _attempt(conn, "duplicate_removed")                        # a re-link undone at once: Plaid made the Item anyway
+    assert an.file_slots(conn) == 10
     assert an.file_slots(conn) == db.slots_used(conn)           # what the app shows
 
 

@@ -1,8 +1,11 @@
-"""Plaid Link flows: new-Item link token, exchange (with duplicate guard), update-mode reconnect.
+"""Plaid Link flows: new-Item link token, exchange (one login per Item), update-mode reconnect.
 
 Slot safety (Plaid Trial = 10 Items for the life of the account):
   * new link tokens are refused once 10 Items have been exchanged (removed ones still count);
-  * exchange is refused if the institution already has a connected Item ("use Reconnect");
+  * each *login* is its own Item: a second, different login at a bank that is already connected is stored normally;
+  * linking the *same* login again is undone: Link's accounts (mask, name, subtype) are compared with every live Item at
+    that bank, and on a match the new Item is removed at Plaid and never stored (Plaid created it already, so the attempt
+    still uses a slot, and the page says so);
   * Reconnect uses update mode (link token with access_token) and never calls exchange;
   * demo mode (first-run "Try demo", TASK-18) only ever talks to Plaid Sandbox: with a client for any other
     environment, no link token is made and nothing is exchanged, so no Production Item can appear.
@@ -52,10 +55,37 @@ def backup_token(record: dict) -> None:
     os.chmod(path, 0o600)
 
 
-def connected_item_for(conn: sqlite3.Connection, institution_id: str) -> sqlite3.Row | None:
+def _clean(text) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def live_accounts(conn: sqlite3.Connection, institution_id: str) -> list[sqlite3.Row]:
+    """The accounts of every connected (non-removed) Item at one institution: what a new link is compared with."""
     return conn.execute(
-        "SELECT item_id, institution_name FROM items WHERE institution_id=? AND removed_at IS NULL",
-        (institution_id,)).fetchone()
+        """SELECT a.mask, a.name, a.subtype FROM accounts a JOIN items i ON i.item_id = a.item_id
+           WHERE i.institution_id=? AND i.removed_at IS NULL""", (institution_id,)).fetchall()
+
+
+def same_login(metadata_accounts: list[dict], live: list[sqlite3.Row]) -> bool:
+    """True when an account Link just saw is already connected at this bank: same mask and, where Link sent them, the
+    same name and subtype. That is the same login re-linked (a different login has its own account numbers), and it
+    must not become a second Item: the accounts would start counting twice."""
+    for meta in metadata_accounts:
+        if not isinstance(meta, dict):
+            continue
+        mask = str(meta.get("mask") or "").strip()
+        if not mask:
+            continue
+        name, subtype = _clean(meta.get("name")), _clean(meta.get("subtype"))
+        for a in live:
+            if mask != str(a["mask"] or "").strip():
+                continue
+            if name and name != _clean(a["name"]):
+                continue
+            if subtype and subtype != _clean(a["subtype"]):
+                continue
+            return True
+    return False
 
 
 def demo_guard(conn: sqlite3.Connection, client: PlaidClient) -> None:
@@ -86,10 +116,42 @@ def update_link_token(conn: sqlite3.Connection, client: PlaidClient, item_id: st
     return {"link_token": resp["link_token"], "expiration": resp.get("expiration")}
 
 
+def _remove_duplicate(conn: sqlite3.Connection, client: PlaidClient, inst_id: str, inst_name: str | None,
+                      item_id: str, access_token: str) -> None:
+    """Undo a link that turned out to be the same login again, then refuse.
+
+    Plaid creates the Item when the login finishes, before this code runs, so exchanging and removing is the only way to
+    leave no orphan behind. The Item is never stored as a connection; the attempt still counts as a used Plaid slot.
+    """
+    remove_error = None
+    try:
+        client.item_remove(access_token)
+    except Exception as e:   # noqa: BLE001 - the token must not be lost while the Item still exists at Plaid
+        remove_error = getattr(e, "error_code", None) or type(e).__name__
+        log.warning("could not remove duplicate item %s at Plaid: %s", item_id, remove_error)
+        try:  # keep the token for a leftover Item someone has to remove by hand
+            backup_token({"item_id": item_id, "access_token": access_token, "institution_id": inst_id,
+                          "institution_name": inst_name, "created_at": now()})
+        except OSError as be:
+            log.error("token backup write failed for a duplicate: %s", be)
+    _record_attempt(conn, "duplicate_removed", inst_id, inst_name, item_id, error=remove_error)
+    message = (f"{inst_name or inst_id} is already connected — this login's accounts match an existing connection, "
+               f"so the link was not added. To fix a broken connection, use Reconnect instead.")
+    if remove_error:
+        message += f" Removing it from Plaid failed ({remove_error}); its token is in the token backup file."
+    else:
+        message += " The attempt used one Plaid connection slot."
+    raise LinkRefused(message)
+
+
 def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, metadata: dict | None) -> dict:
-    """Duplicate guard -> exchange -> backup token -> store Item -> initial sync."""
+    """Exchange -> duplicate check by accounts -> backup token -> store Item -> initial sync.
+
+    A bank may hold several logins, so the institution alone cannot say "already connected": Link's accounts decide.
+    """
     inst = (metadata or {}).get("institution") or {}
     inst_id, inst_name = inst.get("institution_id"), inst.get("name")
+    accounts = (metadata or {}).get("accounts")
     demo_guard(conn, client)
     with _exchange_lock:
         if not public_token:
@@ -98,11 +160,11 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
             _record_attempt(conn, "rejected", None, inst_name, error="no institution_id in Link metadata")
             raise LinkRefused("Link did not report which institution this is, so the duplicate check "
                               "cannot run; refusing to exchange.", 400)
-        existing = connected_item_for(conn, inst_id)
-        if existing:
-            _record_attempt(conn, "duplicate_blocked", inst_id, inst_name, existing["item_id"])
-            raise LinkRefused(f"{existing['institution_name'] or inst_name} is already connected — "
-                              "use Reconnect instead.")
+        if not isinstance(accounts, list) or not accounts:
+            _record_attempt(conn, "rejected", inst_id, inst_name, error="no accounts in Link metadata")
+            raise LinkRefused("Link did not report the accounts of this login, so an existing connection cannot "
+                              "be told apart; refusing to exchange.", 400)
+        live = live_accounts(conn, inst_id)
 
         try:
             resp = client.item_public_token_exchange(public_token)
@@ -110,6 +172,8 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
             _record_attempt(conn, "error", inst_id, inst_name, error=e.error_code)
             raise
         access_token, item_id = resp["access_token"], resp["item_id"]
+        if same_login(accounts, live):
+            _remove_duplicate(conn, client, inst_id, inst_name, item_id, access_token)
         created = now()
         backup_error = None
         try:

@@ -78,6 +78,7 @@ def test_sync_now_says_what_changed(chase, app, fake):
     assert [(i["item_id"], i["added"]) for i in r["items"]] == [("item_a", 3)]
     assert "refresh_requested" not in r and r["refresh"] == {"allowed": True, "billed": False, "plan": "trial", "sandbox": False,
                                                              "banks": [{"item_id": "item_a", "institution_name": "Chase",
+                                                                        "label": "Chase",   # (issue #41: two logins at a bank)
                                                                         "institution_id": "ins_1", "asked_ago": None,
                                                                         "retry_after": 0}]}   # (TASK-22f: + per bank)
     assert chase.execute("SELECT current_balance FROM accounts WHERE account_id = 'acc_cc'").fetchone()[0] == 0.0
@@ -181,8 +182,8 @@ def test_refresh_asks_then_syncs_right_away(chase, app, fake):
     status, r = post(app, {"refresh": True})
     assert status == 200 and fake.paths() == ["/transactions/refresh", *SYNC]
     assert fake.bodies("/transactions/refresh") == [{"access_token": TOKEN_A}]
-    assert r["refresh_requested"] == [{"item_id": "item_a", "institution_name": "Chase", "products": ["transactions"],
-                                       "ok": True}]
+    assert r["refresh_requested"] == [{"item_id": "item_a", "institution_name": "Chase", "label": "Chase",
+                                       "products": ["transactions"], "ok": True}]
     assert r["note"] == ("Banks asked for fresh data — new items usually land within a few minutes; tap Sync again "
                          "then.")
     assert r["changes"]["new"] == 3

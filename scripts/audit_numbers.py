@@ -2099,16 +2099,18 @@ def check_worth_modes(A: Audit, ov: dict, acc: dict, debt: dict, dom: dict, cli:
 SOURCE_PROVIDER = {"Carfax": "carfax", "Redfin": "redfin", "Photos": "commons"}   # admin.VALUATIONS -> api_usage
 
 
-SLOTS_CHECK = "slots = every Plaid Item ever exchanged + each blocked duplicate Plaid counted (the file)"
+SLOTS_CHECK = "slots = every Plaid Item ever exchanged + each duplicate link Plaid counted (the file)"
 
 
 def file_slots(conn: sqlite3.Connection) -> int:
-    """The Plaid Trial slots used, from the file: every Plaid Item row (a removed one keeps its slot), plus every blocked
-    duplicate the owner confirmed Plaid counted anyway (link_attempts.outcome = 'duplicate_counted': no Item row, no
-    token). A duplicate not confirmed either way ('duplicate_blocked') is a warning, not a slot. (db.slots_used)"""
+    """The Plaid Trial slots used, from the file: every Plaid Item row (a removed one keeps its slot), plus every
+    duplicate link Plaid counted although no Item row was kept: a re-link of the same login removed at once
+    ('duplicate_removed'), and an old-style blocked duplicate the owner confirmed ('duplicate_counted'). A duplicate
+    not confirmed either way ('duplicate_blocked') is a warning, not a slot. (db.slots_used)"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
     items = conn.execute("SELECT COUNT(*) FROM items" + (" WHERE provider = 'plaid'" if "provider" in cols else "")).fetchone()[0]
-    dupes = conn.execute("SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_counted'").fetchone()[0]
+    dupes = conn.execute("SELECT COUNT(*) FROM link_attempts "
+                         "WHERE outcome IN ('duplicate_counted', 'duplicate_removed')").fetchone()[0]
     return items + dupes
 
 
@@ -2117,7 +2119,7 @@ def check_slots(A: Audit, used: int, conn: sqlite3.Connection) -> None:
 
 
 def check_settings(A: Audit, S: Site, d: dict, db: Path | None) -> None:
-    """The Settings page (TASK-18): the Plaid slots it shows = /api/status (= every Plaid Item ever exchanged, plus each blocked duplicate Plaid counted: file_slots);
+    """The Settings page (TASK-18): the Plaid slots it shows = /api/status (= every Plaid Item ever exchanged, plus each duplicate link Plaid counted: file_slots);
     each value source's "Used this month N / cap" and its meter = `finance api-usage` (the calls this month and the cap
     that stops them); a switch = `finance settings` unless the env file sets it (then it's locked and says so); the
     export's count = every transaction the Transactions page counts (= the file's rows not removed)."""

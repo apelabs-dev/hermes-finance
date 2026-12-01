@@ -1604,10 +1604,12 @@ def connect_readonly(path: Path | None = None, timeout: float = 30) -> sqlite3.C
 
 
 def slots_used(conn: sqlite3.Connection) -> int:
-    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every blocked
-    duplicate the owner confirmed Plaid counted anyway (outcome 'duplicate_counted': an Item with no access_token)."""
-    return conn.execute("SELECT (SELECT COUNT(*) FROM items WHERE provider = 'plaid') + "
-                        "(SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_counted')").fetchone()[0]
+    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every re-link of
+    the same login the app removed at once ('duplicate_removed': Plaid created the Item before the check could refuse)
+    and every old-style blocked duplicate the owner confirmed Plaid counted anyway ('duplicate_counted')."""
+    return conn.execute(
+        "SELECT (SELECT COUNT(*) FROM items WHERE provider = 'plaid') + "
+        "(SELECT COUNT(*) FROM link_attempts WHERE outcome IN ('duplicate_counted', 'duplicate_removed'))").fetchone()[0]
 
 
 def blocked_duplicates(conn: sqlite3.Connection) -> int:

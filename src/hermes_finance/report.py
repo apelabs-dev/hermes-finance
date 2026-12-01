@@ -14,11 +14,30 @@ from .money import money
 from .db import blocked_duplicates, slots_used
 
 
+def connection_labels(conn: sqlite3.Connection) -> dict[str, str]:
+    """item_id -> the name a connection is shown with. A bank may hold several logins (issue #41), so the live Items at
+    one institution are numbered in creation order: "Nova", "Nova · login 2". One source for the Accounts page, the
+    sync panel, `finance status` and the finance_status tool."""
+    labels: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for r in conn.execute("SELECT item_id, institution_id, institution_name, removed_at FROM items "
+                          "ORDER BY created_at"):
+        name = r["institution_name"] or r["institution_id"] or r["item_id"]
+        if r["removed_at"] is None and r["institution_id"]:
+            n = seen[r["institution_id"]] = seen.get(r["institution_id"], 0) + 1
+            labels[r["item_id"]] = name if n == 1 else f"{name} · login {n}"
+        else:   # a removed connection keeps its plain name: adding the numbering after a removal would confuse
+            labels[r["item_id"]] = name
+    return labels
+
+
 def status(conn: sqlite3.Connection) -> dict[str, Any]:
     policy = set(insights.excluded_accounts(conn))
+    labels = connection_labels(conn)
     items = []
     for it in conn.execute("SELECT * FROM v_items ORDER BY created_at"):
         item = dict(it)
+        item["connection_label"] = labels.get(it["item_id"]) or item["institution_name"] or item["institution_id"]
         item["products"] = json.loads(item["products"]) if item["products"] else []
         item["accounts"] = [dict(a) for a in conn.execute(
             """SELECT account_id, name, official_name, mask, type, subtype, current_balance,
@@ -100,7 +119,8 @@ def status_text(s: dict[str, Any]) -> str:
         state = "removed" if it["removed_at"] else it["status"]
         err = f"  error={it['error_code']}" if it["error_code"] else ""
         lines.append("")
-        lines.append(f"[{state}] {it['institution_name'] or it['institution_id']}  item={it['item_id']}{err}")
+        lines.append(f"[{state}] {it.get('connection_label') or it['institution_name'] or it['institution_id']}  "
+                     f"item={it['item_id']}{err}")
         lines.append(f"  last sync: {it['last_sync_at'] or 'never'}  transactions: {it['transaction_count']}"
                      + (f" ({it['excluded_transaction_count']} hidden by the account policy)"
                         if it.get("excluded_transaction_count") else "")

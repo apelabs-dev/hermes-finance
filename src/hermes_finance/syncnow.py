@@ -299,10 +299,14 @@ def summary_line(c: dict[str, Any]) -> str:
     return f"what changed: {c['text']}"
 
 
-def _banks(rs: list[ItemSyncResult], room: int) -> str:
+def _label(r: ItemSyncResult, labels: dict[str, str] | None) -> str:
+    return (labels or {}).get(r.item_id) or r.institution_name or "a bank"
+
+
+def _banks(rs: list[ItemSyncResult], room: int, labels: dict[str, str] | None = None) -> str:
     """"Chase", or "3 banks (Chase, Harbor, Amex)": as many names as keep "Couldn't sync …." within `room` characters,
     then "+N" ("8 banks" when not even one fits)."""
-    names = [r.institution_name or "a bank" for r in rs]
+    names = [_label(r, labels) for r in rs]
     if len(names) == 1:
         return names[0]
     best = f"{len(names)} banks"
@@ -315,11 +319,11 @@ def _banks(rs: list[ItemSyncResult], room: int) -> str:
     return best
 
 
-def failure(results: list[ItemSyncResult]) -> dict[str, Any] | None:
+def failure(results: list[ItemSyncResult], labels: dict[str, str] | None = None) -> dict[str, Any] | None:
     """TASK-22c: None when every bank synced. Every bank failed with the same passing error (sync.is_transient: the
     network, Plaid, a rate limit, the bank down): {unreachable: True, lines: [UNREACHABLE]}. Otherwise the banks that
     failed in one line, and those to reconnect (ITEM_LOGIN_REQUIRED only) in another: TOAST_ROOM characters in all (two
-    lines of the toast on a 360px phone)."""
+    lines of the toast on a 360px phone). `labels` (report.connection_labels) tells two logins at one bank apart."""
     bad = [r for r in results if not r.ok]
     if not bad:
         return None
@@ -330,11 +334,11 @@ def failure(results: list[ItemSyncResult]) -> dict[str, Any] | None:
         return {"unreachable": True, "lines": [UNREACHABLE]}
     login, fix = [r for r in bad if r.error_code == "ITEM_LOGIN_REQUIRED"], []
     if login:
-        name = login[0].institution_name or ""
+        name = (labels or {}).get(login[0].item_id) or login[0].institution_name or ""
         who = name if len(login) == 1 and 0 < len(name) <= 24 else f"{len(login)} bank{'s' if len(login) > 1 else ''}"
         fix = [f"Reconnect {who} on Accounts."]
     room = TOAST_ROOM - sum(len(x) + 1 for x in fix)
-    return {"unreachable": False, "lines": [f"Couldn't sync {_banks(bad, room)}.", *fix]}
+    return {"unreachable": False, "lines": [f"Couldn't sync {_banks(bad, room, labels)}.", *fix]}
 
 
 def message(c: dict[str, Any], fail: dict[str, Any] | None) -> str:
@@ -347,14 +351,17 @@ def message(c: dict[str, Any], fail: dict[str, Any] | None) -> str:
 
 # --- a run --------------------------------------------------------------------------------------------------------
 
-def _item_json(r: ItemSyncResult, institution_id: str | None = None) -> dict[str, Any]:
-    return {"item_id": r.item_id, "institution_name": r.institution_name, "institution_id": institution_id,
+def _item_json(r: ItemSyncResult, institution_id: str | None = None,
+               label: str | None = None) -> dict[str, Any]:
+    return {"item_id": r.item_id, "institution_name": r.institution_name, "label": label or r.institution_name,
+            "institution_id": institution_id,
             "ok": r.ok, "added": r.added,
             "modified": r.modified, "removed": r.removed, "error_code": r.error_code,
-            "error": None if r.ok else r.summary(), "extras": r.extras}
+            "error": None if r.ok else r.summary(label), "extras": r.extras}
 
 
-def _ask(plaid: PlaidClient, items: list[sqlite3.Row]) -> tuple[list[dict[str, Any]], set[str]]:
+def _ask(plaid: PlaidClient, items: list[sqlite3.Row],
+         labels: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], set[str]]:
     """Ask these Items' banks for fresh data (each one's refresh endpoints): HOTFIX-1: REFRESH_AT_ONCE calls at a time,
     each given REFRESH_TIMEOUT seconds (13 of them one after another held the live request 40 s or more, and the phone
     dropped it). What each Item was asked for (in the Items' order), and the Items not reached at all for a passing error
@@ -374,7 +381,8 @@ def _ask(plaid: PlaidClient, items: list[sqlite3.Row]) -> tuple[list[dict[str, A
         outcomes = dict(zip([(it["item_id"], product) for it, product in calls], pool.map(one, calls)))
     asked, passing = [], set()
     for it in items:
-        done = {"item_id": it["item_id"], "institution_name": it["institution_name"], "products": [], "ok": True}
+        done = {"item_id": it["item_id"], "institution_name": it["institution_name"],
+                "label": (labels or {}).get(it["item_id"]) or it["institution_name"], "products": [], "ok": True}
         for product in refresh_products(it):
             e = outcomes[(it["item_id"], product)]
             if e is None:
@@ -423,8 +431,9 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
     """The run begin() let through: ask the banks (with refresh), then sync the Items out of their minute; LOCK is
     released at the end. What happened, for the page, finance_sync and the CLI."""
     refresh, plaid = p["refresh_run"], p["plaid"]
+    labels = report.connection_labels(conn)
     try:
-        asked, passing = _ask(plaid, p["refresh"]) if p["refresh"] else ([], set())
+        asked, passing = _ask(plaid, p["refresh"], labels) if p["refresh"] else ([], set())
         if asked:   # (TASK-22c: a bank not reached, for the network or the like, may be asked again right away)
             _log_refresh(conn, [a["item_id"] for a in asked if a["item_id"] not in passing])
         previous = _last_sync(conn)   # TASK-22f: "Nothing new since 6:31 AM."
@@ -443,7 +452,7 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
             conn, mark, [r.item_id for r in results if r.transactions_ok])
     finally:
         _release(p)
-    fail = failure(results)   # (TASK-22c: Plaid out of reach is one line, not one error per bank)
+    fail = failure(results, labels)   # (TASK-22c: Plaid out of reach is one line, not one error per bank)
     inst = {it["item_id"]: it["institution_id"] for it in p["items"]}
     # (TASK-22f: banks = the Plaid banks a sync covers, the panel's "All 8 banks"; previous_sync = the last one before)
     sf_ok = sf is None or not sf.get("connected") or sf.get("ok")
@@ -456,7 +465,8 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
            "simplefin": sf,
            "message": message_text if p["items"] or (sf and sf.get("connected")) else "No bank is connected yet.",
            "unreachable": bool(fail and fail["unreachable"]),
-           "items": [] if fail and fail["unreachable"] else [_item_json(r, inst.get(r.item_id)) for r in results],
+           "items": [] if fail and fail["unreachable"] else [_item_json(r, inst.get(r.item_id),
+                                                                        labels.get(r.item_id)) for r in results],
            "waiting": [{"item_id": i, "retry_after": int(s) + 1} for i, s in p["sync_wait"].items()],
            "changes": c, "errors": fail["lines"] if fail else [],
            "last_sync": _last_sync(conn), "previous_sync": previous,
@@ -601,12 +611,14 @@ def refresh_state(conn: sqlite3.Connection) -> dict[str, Any]:
     (0: now), so the panel can offer "Ask 7 banks for fresh data" and say when the rest are available again."""
     policy = refresh_policy(conn)
     at, asked = clock(), _refresh_log(conn)
+    labels = report.connection_labels(conn)
     banks = []
     for it in _items(conn, None):
         if not refresh_products(it):
             continue
         age = _age(asked.get(it["item_id"]), at)
         banks.append({"item_id": it["item_id"], "institution_name": it["institution_name"],
+                      "label": labels.get(it["item_id"]) or it["institution_name"],
                       "institution_id": it["institution_id"], "asked_ago": None if age == float("inf") else max(0, int(age)),
                       "retry_after": math.ceil(REFRESH_COOLDOWN - age) if age < REFRESH_COOLDOWN else 0})
     return {"allowed": policy["allowed"], "billed": policy["billed"], "plan": policy["plan"], "sandbox": policy["sandbox"],

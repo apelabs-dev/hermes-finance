@@ -18,6 +18,7 @@ def test_secrets_never_in_output(conn, client, fake, capsys, caplog, cli_client)
     add_item(conn, "item_a", "ins_1", token=TOKEN_A)
     fake.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
     fake.on("/link/token/create", {"link_token": "link-production-x", "expiration": "x"})
+    fake.on("/item/remove", {"request_id": "req-remove"})
     fake.on("/transactions/sync", lambda b: page(added=[txn("t_" + b["access_token"][-4:])], next_cursor="c1")
             if b["access_token"] == TOKEN_NEW else err("ITEM_LOGIN_REQUIRED"))
     app = App(config.db_path(), lambda: client, "127.0.0.1", 8765)
@@ -32,7 +33,8 @@ def test_secrets_never_in_output(conn, client, fake, capsys, caplog, cli_client)
     assert call("GET", "/") == 200
     assert call("GET", "/api/status") == 200
     assert call("POST", "/api/link_token") == 200
-    meta = {"institution": {"institution_id": "ins_2", "name": "Amex"}}
+    meta = {"institution": {"institution_id": "ins_2", "name": "Amex"},
+            "accounts": [{"id": "la1", "mask": "1234", "name": "Checking", "subtype": "checking"}]}
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 200
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 409
     assert call("POST", "/api/link_token/update", {"item_id": "item_a"}) == 200
@@ -75,6 +77,8 @@ def test_plaid_error_and_client_repr_do_not_contain_secret(fake):
 def test_link_exchange_logs_contain_no_token(conn, client, fake, caplog):
     caplog.set_level(logging.DEBUG)
     fake.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
-    link.exchange(conn, client, "public-production-p", {"institution": {"institution_id": "ins_3", "name": "X"}})
+    link.exchange(conn, client, "public-production-p", {
+        "institution": {"institution_id": "ins_3", "name": "X"},
+        "accounts": [{"id": "la1", "mask": "3003", "name": "X Checking", "subtype": "checking"}]})
     assert "item_new" in caplog.text
     assert TOKEN_NEW not in caplog.text and FAKE_SECRET not in caplog.text

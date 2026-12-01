@@ -1890,8 +1890,8 @@
     }
     if (wait.length) {  // some asked recently (Hermes' finance_sync can ask one bank): the others, and when those are
       return h('div', {class: 'spfoot'}, ask(`Ask ${plural(ready.length, 'bank')} for fresh data`),
-        wait.map((b) => h('p', {class: 'spwait'}, ia(b.institution_name, '', null, b.institution_id),
-          h('span', {}, h('b', {}, instShort(b.institution_name)), ` · asked ${askedAgo(b)} · available again in ${minutes(b.retry_after)}`))),
+        wait.map((b) => h('p', {class: 'spwait'}, ia(b.label || b.institution_name, '', null, b.institution_id),
+          h('span', {}, h('b', {}, instShort(b.label || b.institution_name)), ` · asked ${askedAgo(b)} · available again in ${minutes(b.retry_after)}`))),
         h('p', {class: 'hint'}, Cost));
     }
     return h('div', {class: 'spfoot'}, ask(ASK),
@@ -1914,12 +1914,12 @@
     const ran = (r.waiting || []).length ? r.items.length : r.banks;
     if (bad.length) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
       const ok = ran - bad.length;
-      const none = r.banks === 1 ? instShort(bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
+      const none = r.banks === 1 ? instShort(bad[0].label || bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
       const kids = [spHead(ok ? 'warn' : 'bad', 'alert', ok ? `Synced ${ok} of ${r.banks} banks` : `Couldn’t sync ${none}`, null)];
       for (const it of bad) {
         const relogin = it.error_code === 'ITEM_LOGIN_REQUIRED';
-        kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.institution_name, '', 'bad', it.institution_id),
-          h('span', {class: 'grow'}, h('b', {}, instShort(it.institution_name) || 'A bank'),
+        kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.label || it.institution_name, '', 'bad', it.institution_id),
+          h('span', {class: 'grow'}, h('b', {}, instShort(it.label || it.institution_name) || 'A bank'),
             h('span', {}, relogin ? 'Needs you to sign in again' : 'Couldn’t sync this time')),
           relogin ? h('button', {class: 'btn sm spre', type: 'button', dataset: {item: it.item_id}}, 'Reconnect') : null));
       }
@@ -1931,7 +1931,7 @@
       if (sf) kids.push(sfLine());
       return [kids, {}];
     }
-    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).institution_name)
+    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
       : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`)];
     if (sf && !sf.ok) {  // Plaid may have synced: say which provider failed, and what it changed
       const failed = [spHead('warn', 'alert', 'Couldn’t sync SimpleFIN', sf.message), sfLine()];
@@ -1961,8 +1961,8 @@
     // (HOTFIX-1) asked within a minute of a sync: nothing was synced again, and the panel says so (never "This sync")
     const skipped = r.sync_skipped;
     const part = !skipped && (r.waiting || []).length ? `${r.items.length} of ${plural(r.banks, 'bank')}` : '';
-    return [[spHead('ok', 'landmark', 'Banks asked for fresh data', asked.length === all ? banksWord(all, asked[0].institution_name)
-      : asked.length === 1 ? instShort(asked[0].institution_name) : `${asked.length} of ${all} banks`),
+    return [[spHead('ok', 'landmark', 'Banks asked for fresh data', asked.length === all ? banksWord(all, asked[0].label || asked[0].institution_name)
+      : asked.length === 1 ? instShort(asked[0].label || asked[0].institution_name) : `${asked.length} of ${all} banks`),
     h('p', {class: 'spsum'}, 'New items usually land within a few minutes. Tap Sync again then.'),
     skipped ? h('p', {class: 'spmore'}, `Not synced again: the last sync was ${Math.max(1, skipped.ago)} s ago.`) : null,
     next.length ? h('p', {class: 'spwait'}, icon('clock'), h('span', {}, `You can ask again in ${minutes(Math.min(...next))}`)) : null,
@@ -2113,8 +2113,10 @@
     const byItem = new Map(d.net_worth.institutions.map((b) => [b.item_id, b]));
     return [...d.items, ...(d.api_items || [])].filter((it) => !it.removed_at).map((it) => {  // TASK-19: + Alpaca (API)
       const nw = byItem.get(it.item_id);
-      return {item: it, id: it.institution_id, name: it.institution_name || it.institution_id || it.item_id, net: nw ? nw.net : 0,
-        accounts: nw ? nw.accounts : [], broken: it.status !== 'active' || Boolean(it.error_code)};
+      const name = it.institution_name || it.institution_id || it.item_id;
+      // issue #41: a bank may hold several logins; the server numbers them ("Nova · login 2")
+      return {item: it, id: it.institution_id, name, label: it.connection_label || name,
+        net: nw ? nw.net : 0, accounts: nw ? nw.accounts : [], broken: it.status !== 'active' || Boolean(it.error_code)};
     });
   }
 
@@ -2171,9 +2173,9 @@
     if (!accts.length) rows.push(h('div', {class: 'ac'}, h('span', {}, 'No accounts yet')));
     rows.push(h('a', {class: 'go', href: hashFor('transactions', {bank: b.name})}, 'View transactions →'));
     return sideGroup(`accts-${b.item.item_id}`, {
-      label: b.name,
-      link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.name}: view transactions`},
-        ia(b.name, 's', b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.name)), h('span', {class: 'v'}, money(b.net))),
+      label: b.label,
+      link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.label}: view transactions`},
+        ia(b.name, 's', b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.label)), h('span', {class: 'v'}, money(b.net))),
       extra: b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
         ? 'Needs a re-login' : `Connection problem (${b.item.error_code || b.item.status})`), reconnectBtn(b.item.item_id)) : null,
     }, rows, open);
@@ -2211,7 +2213,27 @@
     box.appendChild(h('p', {class: 'nc warn linkerr', role: 'alert'}, text));
   }
 
-  async function connectBank() {
+  // Plaid creates (and counts) an Item when the login finishes, before the app can refuse the exchange, so the early
+  // guard is a question, not a closed door: a bank may hold several logins (issue #41), and only the same login again is
+  // wasted. Link has no pause API, so the guard exits Link and asks in the app's own confirm sheet; "Add a different
+  // login" reopens Link with a fresh token and skips the question for that attempt.
+  function askAddLogin(meta) {
+    const {used, limit, full} = slotInfo();
+    const name = meta.institution_name || meta.institution_id;
+    if (full) {
+      show(`All ${limit} Plaid connections are used. Use Reconnect for an existing bank.`, 'error');
+      return;
+    }
+    const left = limit - used;
+    modal(`${name} is already connected`, h('div', {},
+      h('p', {}, 'A different login at the same bank (another online banking profile) is fine: it becomes its own connection.'),
+      h('p', {}, 'The same login again uses a Plaid connection and is undone. To fix a broken connection, use Reconnect.'),
+      h('p', {class: 'mut'}, `${left} of ${limit} Plaid connections ${left === 1 ? 'is' : 'are'} left.`)),
+      [{label: 'Add a different login', primary: true, onclick: () => { closeModal(); connectBank({addLogin: true}); }},
+        {label: 'Cancel', onclick: closeModal}]);
+  }
+
+  async function connectBank(opts = {}) {
     let blocked = null;
     try {
       await loadAccounts();  // fresh connected-institution list for the duplicate guard
@@ -2222,9 +2244,9 @@
       const handler = Plaid.create({
         token: link_token,
         onEvent: (name, meta) => {
-          // Early duplicate guard: close Link before credentials are submitted (before an Item exists).
-          if (name === 'SELECT_INSTITUTION' && CONNECTED_INSTITUTIONS.has(meta.institution_id)) {
-            blocked = meta.institution_name || meta.institution_id;
+          if (name !== 'SELECT_INSTITUTION' || opts.addLogin) return;
+          if (CONNECTED_INSTITUTIONS.has(meta.institution_id)) {
+            blocked = meta;
             handler.exit({force: true});
           }
         },
@@ -2238,7 +2260,7 @@
           } catch (e) { show(e.message, 'error'); }
         },
         onExit: (err) => {
-          if (blocked) show(blocked + ' is already connected — use Reconnect instead.', 'error');
+          if (blocked) askAddLogin(blocked);
           else if (err) show('Link exited: ' + (err.display_message || err.error_message || err.error_code), 'error');
         },
       });
@@ -2380,27 +2402,28 @@
             ['Bridge is a paid service', '24 requests a day, shared with Sync now', 'You confirm each account type once'],
             () => openAdd('simplefin')))], {cls: 'wide'});
     } else if (step === 'plaid') {
-      // Duplicate guard that actually saves the slot: Plaid creates the Item the moment its login finishes, and Link's
-      // SELECT_INSTITUTION event only reaches us at the end of the flow, so nothing inside Link can stop it in time.
-      // This sheet is the last point the app controls: it lists the banks already connected (each with Update, which
-      // reuses the Item) before Plaid opens at all.
+      // The sheet still shows the banks already connected, each with Update (reuses the Item, no slot) before Plaid opens.
+      // Issue #41: a second, different login at one of them is allowed ("Add another account"); only the same login again
+      // wastes a slot, which the exchange undoes and reports.
       const conns = ((S.accounts && S.accounts.items) || []).filter((it) => !it.removed_at);
       const bankLine = (it) => {
         const name = it.institution_name || it.institution_id || it.item_id;
-        return h('div', {class: 'conn'}, ia(name, 's', 'ok', it.institution_id), h('span', {class: 'grow'}, h('b', {title: name}, instShort(name))),
+        const label = it.connection_label || name;
+        return h('div', {class: 'conn'}, ia(name, 's', 'ok', it.institution_id), h('span', {class: 'grow'}, h('b', {title: label}, instShort(label))),
           h('button', {class: 'btn sm ghost upd', type: 'button', onclick: () => { closeModal(); reconnect(it.item_id); },
-            'aria-label': `Update ${instShort(name)} accounts`}, 'Update'));
+            'aria-label': `Update ${instShort(label)} accounts`}, 'Update'));
       };
       const go = h('button', {class: 'btn w', type: 'button', disabled: full,
-        onclick: () => connectBank()}, conns.length ? 'Connect a different bank' : 'Continue to Plaid');
+        onclick: () => connectBank()}, conns.length ? 'Add another account' : 'Continue to Plaid');
       openSheet([h('div', {class: 'shd'}, backBtn(() => openAdd('home')), h('h2', {id: 'sheet-title'}, 'Link a bank or card'), closeBtn()),
         h('div', {class: 'prev'}, ring(used / limit, ACC, 62, 7, h('b', {class: 'v', style: {'font-size': '15px'}}, String(used))),
           h('div', {}, h('b', {}, `${limit - used} of ${limit} connections left`),
             h('div', {class: 'mut', style: {'font-size': '14px'}}, 'Each bank you link uses one for good, even if you log in and back out.'))),
         conns.length ? [
           h('h3', {class: 'duph'}, 'Already connected'),
-          h('p', {class: 'mut dupp'}, 'New card or account at one of these? Use Update. It uses no connection.'),
-          h('div', {class: 'duplist'}, conns.map(bankLine))] : null,
+          h('p', {class: 'mut dupp'}, 'New card or account at one of these? Use Update. It uses no connection. ' +
+            'A second login at the same bank is fine: add it as another account.')] : null,
+        conns.length ? h('div', {class: 'duplist'}, conns.map(bankLine)) : null,
         full ? h('p', {class: 'nc warn'}, `All ${limit} Plaid slots are used. You can still add accounts by hand.`) : null,
         h('div', {class: 'row'}, go, h('button', {class: 'btn ghost', type: 'button', onclick: () => openAdd('home')}, 'Back'))]);
     } else if (has(HOOKS.addSteps, step)) {
@@ -4473,7 +4496,7 @@
     const left = d.slot_limit - d.slots_used;
     const full = left <= 0;
     const simplefinLine = (it) => {
-      const name = it.institution_name || it.item_id;
+      const name = it.connection_label || it.institution_name || it.item_id;
       const sf = d.simplefin || {};
       const revoked = it.error_code === 'SIMPLEFIN_REVOKED' || it.status === 'login_required';
       const quota = it.error_code === 'SIMPLEFIN_QUOTA';
@@ -4494,7 +4517,7 @@
     };
     const line = (it) => it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
-      const name = it.institution_name || it.institution_id || it.item_id;
+      const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)),
           h('span', {}, it.removed_at ? 'Removed · still uses a slot' : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'

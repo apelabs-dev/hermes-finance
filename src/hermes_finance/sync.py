@@ -158,8 +158,8 @@ class ItemSyncResult:
         self.ok = True
         self.error_code = self.error_message = self.error_type = None
 
-    def summary(self) -> str:
-        name = self.institution_name or self.item_id
+    def summary(self, label: str | None = None) -> str:
+        name = label or self.institution_name or self.item_id
         if not self.ok:
             hint = " (open `finance serve` and click Reconnect)" if self.error_code == "ITEM_LOGIN_REQUIRED" else ""
             return f"{name}: ERROR {self.error_code}{hint}"

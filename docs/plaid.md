@@ -56,21 +56,34 @@ bank's line (for example `NOT_READY`). Sync again later.
 
 - `finance status`, Settings → Connections and the Add account sheet all show *slots used: N / 10*.
 - At 10, the server refuses to make a new link token. **Reconnect** keeps working.
-- The count is the number of Items in this database (plus any blocked duplicate connection Plaid counted anyway),
-  whatever the environment or plan. A Sandbox demo connection
+- The count is the number of Items in this database plus any duplicate link Plaid counted and the app undid at once
+  (the same login linked again, below), whatever the environment or plan. A Sandbox demo connection
   counts too. To connect real banks to a clean count, start them in a fresh data directory: stop the app, then move
   `data/` aside, or set `FINANCE_DATA_DIR` to another directory.
-- The app has no *remove* for a Plaid connection, and it never calls Plaid's `/item/remove`.
+- The app has no *remove* for a connection you keep. It calls Plaid's `/item/remove` only to undo a re-link of the
+  same login (below), so a duplicate leaves no orphan behind.
 - The code refuses to call any `/sandbox/*` endpoint. Only the Link flow can create a connection.
 
-### Duplicates {#duplicates}
+### Several logins at one bank {#duplicates}
 
-Never connect the same bank twice: it uses a second slot. Two guards stop it:
+Each login is its own connection (Plaid Item): two different logins at the same bank are two Items, and their accounts
+all show in Accounts, every sync and net worth. Nothing merges them, and linking the second one does not touch the
+first.
 
-1. In the browser: picking a bank that's already connected closes Link before you sign in.
-2. On the server, the guard that decides: before the exchange, it compares Link's institution with the stored ones
-   and refuses ("… is already connected — use Reconnect instead"). Each refusal is recorded, and `finance status`
-   says how many there were.
+What must not happen is the *same* login twice: it would show every account twice and use a second slot. Two guards
+stop it:
+
+1. In the browser: picking a bank that's already connected asks first. Link stays open behind a confirm that says the
+   bank is connected, that a different login is fine, and that Reconnect is the way to fix a broken one. Choose
+   **Add a different login** to go on; Cancel changes nothing.
+2. On the server, the guard that decides: after the exchange, it compares the accounts Link just saw (mask, name,
+   subtype) with the live accounts of every Item at that bank. On a match — the same login — it calls
+   `/item/remove` on the new Item, stores nothing, records `duplicate_removed`, and refuses ("… is already connected —
+   … use Reconnect instead"). Plaid created that Item when the login finished, so the attempt still uses a slot, and
+   the message says so. Each undo is recorded in `link_attempts` (`finance query` shows them).
+
+The comparison needs the accounts Link reports; a Link completion with none is refused before the exchange
+(`rejected` in `link_attempts`), because an existing login cannot be ruled out.
 
 ### Reconnect
 
@@ -103,7 +116,8 @@ and in Sandbox, and off for Paid. On Paid, an agent's `refresh=true` needs your 
 |---|---|
 | `config error: Plaid credentials file not found` or `missing PLAID_CLIENT_ID` | No keys yet: paste them in the wizard or Settings, or add them to the env file. |
 | `All 10 Plaid Trial slots are used` | The [limit](#slots). Reconnect still works. |
-| `… is already connected — use Reconnect instead` | The [duplicate guard](#duplicates) refused a second connection to the same bank. |
+| `… is already connected — this login's accounts match an existing connection …` | The [duplicate guard](#duplicates) undid a re-link of the same login; it used a slot. Add a *different* login, or use Reconnect for a broken one. |
+| `Link did not report the accounts of this login …` | The duplicate check needs Link's accounts. Nothing was exchanged. |
 | `Demo mode only uses Plaid Sandbox, and the saved keys are for Production` | Demo mode is on with Production keys. Choose *Connect real banks* in Settings → Connections. |
 | `Couldn't reach Plaid. Nothing changed; try again in a minute.` | Every bank failed with a network error. |
 | `plaid status NOT_READY` on a sync line | Plaid is still pulling the history. Sync again later. |
