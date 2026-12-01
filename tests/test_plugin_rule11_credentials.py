@@ -1,9 +1,10 @@
 """Hermes plugin catalog rule 11: credentials come through Hermes, never from files.
 
 Under the plugin (register() hands Hermes's get_secret to the app) and in its report jobs (the entry script exports
-HERMES_FINANCE_CREDENTIAL_SOURCE=hermes), the app takes the Plaid and Alpaca keys from Hermes only and never opens, or
-even looks at, the secrets file, the Hermes env file or Alpaca's key file. Every file here is a decoy under tmp_path
-holding its own sentinel, so a leak names its source. No browser, no network.
+HERMES_FINANCE_CREDENTIAL_SOURCE=hermes), the app takes the Plaid and Alpaca keys from Hermes only. It never takes a
+key from a file: the Hermes env file and Alpaca's key file are never opened, and the secrets file is opened for one
+value only, the SimpleFIN access link, which has no Hermes credential name (issue #39). Every file here is a decoy
+under tmp_path holding its own sentinel, so a leak names its source. No browser, no network.
 """
 
 from __future__ import annotations
@@ -183,9 +184,16 @@ def no_sentinel(*texts):
         assert SENTINEL not in text and "AKSENTINELrule11" not in text, text
 
 
+def only_the_secrets_file_opened(opened, decoys) -> None:
+    """The child probe's audit hook: the secrets file may be opened (for the SimpleFIN link); the env file and Alpaca's
+    key file never are, and no other decoy is."""
+    paths = {os.path.abspath(p) for p in opened}
+    assert paths & {os.path.abspath(str(p)) for p in decoys.values()} == {os.path.abspath(str(decoys["secrets"]))}, opened
+
+
 # --- (a) Hermes mode never touches a key file -------------------------------------------------------------------------
 
-def test_hermes_mode_opens_no_key_file_in_process(decoys, conn, monkeypatch):
+def test_hermes_mode_opens_no_key_file_for_a_key_in_process(decoys, conn, monkeypatch):
     for kill in ("HERMES_PLAID", "HERMES_ALPACA"):   # so doctor checks the keys (it makes no call either way)
         monkeypatch.delenv(kill, raising=False)
     config.use_hermes_credentials(lambda name: HERMES.get(name))
@@ -201,7 +209,10 @@ def test_hermes_mode_opens_no_key_file_in_process(decoys, conn, monkeypatch):
         state = alpaca.key_state()
         report = doctor.run()
         checks = [doctor.alpaca_check(), doctor.plaid(values)]
-    assert touched == []
+    # the secrets file may be opened for the SimpleFIN link only: never the env file or Alpaca's key file
+    touched_files = {os.path.abspath(p) for p in touched}
+    assert touched_files == {os.path.abspath(str(decoys["secrets"]))}, touched
+    assert not touched_files & {os.path.abspath(str(decoys["env"])), os.path.abspath(str(decoys["alpaca"]))}
     assert (s.client_id, s.secret, s.env) == (HERMES["PLAID_CLIENT_ID"], HERMES["PLAID_SECRET"], "production")
     assert (s_path.client_id, s_path.secret) == (s.client_id, s.secret)
     assert values == HERMES and mine == {}
@@ -258,11 +269,11 @@ def probe(cmd, env, cwd) -> tuple[dict, str]:
     return json.loads(r.stdout.strip().splitlines()[-1]), r.stdout + r.stderr
 
 
-def test_hermes_mode_opens_no_key_file_in_a_child_process(decoys, tmp_path):
+def test_hermes_mode_opens_no_key_file_for_a_key_in_a_child_process(decoys, tmp_path):
     env = child_env(decoys, tmp_path, HERMES_FINANCE_CREDENTIAL_SOURCE="hermes", PYTHONPATH=str(APP_ROOT / "src"))
     out, text = probe([sys.executable, "-c", PROBE], env, tmp_path)
     assert out["app"].startswith(str(APP_ROOT / "src"))
-    assert not set(out["opened"]) & {str(p) for p in decoys.values()}, out["opened"]
+    only_the_secrets_file_opened(out["opened"], decoys)
     assert out["settings_error"].startswith(NOT_CONFIGURED) and out["key_values"] == {}
     assert out["alpaca"] is None and out["status"]["plaid"]["set"] is False and out["free"]["carfax"] is False
     no_sentinel(text)
@@ -273,7 +284,7 @@ def test_hermes_environment_reaches_a_child_with_the_flag(decoys, tmp_path):
     env = child_env(decoys, tmp_path, HERMES_FINANCE_CREDENTIAL_SOURCE="hermes", PYTHONPATH=str(APP_ROOT / "src"),
                     REDFIN_ENABLED="1", **HERMES)
     out, text = probe([sys.executable, "-c", PROBE], env, tmp_path)
-    assert not set(out["opened"]) & {str(p) for p in decoys.values()}, out["opened"]
+    only_the_secrets_file_opened(out["opened"], decoys)
     assert out["settings"] == [HERMES["PLAID_CLIENT_ID"], HERMES["PLAID_SECRET"], "production"]
     assert out["alpaca"] == [HERMES["APCA_API_KEY_ID"], HERMES["APCA_API_SECRET_KEY"]]
     assert out["free"]["redfin"] is True and out["free"]["carfax"] is False
@@ -298,7 +309,7 @@ def test_the_entry_script_runs_the_app_with_keys_from_hermes(decoys, tmp_path, m
     assert "hermes-finance cron entry script: daily (version 2)" in text
     out, output = probe(["bash", str(script)], child_env(decoys, tmp_path, **HERMES), tmp_path)
     assert out["flag"] == "hermes" and out["app"].startswith(str(APP_ROOT / "src"))
-    assert not set(out["opened"]) & {str(p) for p in decoys.values()}, out["opened"]
+    only_the_secrets_file_opened(out["opened"], decoys)
     assert out["settings"] == [HERMES["PLAID_CLIENT_ID"], HERMES["PLAID_SECRET"], "production"]
     assert "secretsfile" not in output and "envfile" not in output and "alpacafile" not in output
 
