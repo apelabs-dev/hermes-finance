@@ -145,6 +145,11 @@ hermes plugins enable hermes-finance
 hermes plugins list
 ```
 
+Installing from the Hermes desktop or dashboard dialog instead? Paste the subdirectory
+URL, `https://github.com/<owner>/hermes-finance/tree/main/hermes_plugin`. The plugin lives
+in `hermes_plugin/`, not at the repository root, so the bare repository URL fails with
+"No agent or desktop plugin artifacts found in this repository."
+
 For a reproducible install, add `--ref <full-40-character-commit-sha>` to the install
 command, using a reviewed commit from that repository. A private repository needs
 existing Git access. Review any scanner warnings; a dangerous verdict blocks installation.
