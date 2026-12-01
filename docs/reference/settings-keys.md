@@ -37,6 +37,7 @@ Every setting the app stores, one JSON value per key in the database's `settings
 | `access.proxy_header` | `"Tailscale-User-Login"` | internal |
 | `access.allowed_identities` | `[]` | internal |
 | `access.public_urls` | `[]` | internal |
+| `access.proxy_peers` | `[]` | internal |
 | `access.last_proxy` | `null` | internal |
 | `setup.done` | `false` | internal |
 | `plaid.demo` | `false` | internal |

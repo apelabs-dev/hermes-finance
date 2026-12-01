@@ -5,7 +5,7 @@
   POST /api/secrets/plaid            Replace keys: {client_id, secret, env} -> the secrets file
   POST /api/secrets/ai               {key} -> the secrets file (write-only)
   POST /api/access                   {mode}: choose an access mode
-  POST /api/access/proxy             {proxy_header?, public_urls?}
+  POST /api/access/proxy             {proxy_header?, public_urls?, peers?}
   POST /api/access/identities        {add: login} | {remove: id}
   GET  /api/auth/state               signed in? which mode? may this browser set the login up?
   POST /api/auth/login | code | logout | logout-all | password | recovery

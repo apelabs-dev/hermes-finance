@@ -2,25 +2,27 @@
 
   local    "This computer only" (a new install's default): the server binds 127.0.0.1 and answers only requests for
            a localhost Host that came through no proxy. No login.
-  proxy    "Behind your proxy login": a proxy on this computer (Tailscale Serve, Cloudflare Access, Authelia,
-           oauth2-proxy) signs people in and forwards the request with the signed-in identity in a trusted header
-           (default Tailscale-User-Login). Requests for one of the public URLs must carry an allowed identity; the
-           localhost rules are as in `local`. This was the only mode before TASK-18: an install started with
-           --public-url becomes this mode on its first start, its --allow-user / FINANCE_ALLOWED_USERS logins seeding
-           the allowed identities (there is no built-in default login any more).
+  proxy    "Behind your proxy login": a proxy on this computer — or on another machine named as a trusted peer —
+           (Tailscale Serve, Cloudflare Access, Authelia, oauth2-proxy) signs people in and forwards the request with
+           the signed-in identity in a trusted header (default Tailscale-User-Login). Requests for one of the public
+           URLs must carry an allowed identity; the localhost rules are as in `local`. This was the only mode before
+           TASK-18: an install started with --public-url becomes this mode on its first start, its --allow-user /
+           FINANCE_ALLOWED_USERS logins seeding the allowed identities (there is no built-in default login any more).
   builtin  "Built-in login": for public hosting. Every request needs a session from the built-in login (auth.py:
            password + authenticator app), whatever its Host; /mcp needs a bearer token.
 
 The server refuses to start when it would be reachable from other devices (a non-loopback --host, or public URLs that
 proxied requests arrive on) and no mode protects it: the proxy mode needs at least one allowed identity, the built-in
-login a finished set-up. The proxy mode also refuses a non-loopback bind: it trusts a header that anyone reaching the
-port directly could send.
+login a finished set-up. The proxy mode refuses a non-loopback bind unless its proxy is named as a trusted peer
+(`access.proxy_peers`), because otherwise anyone reaching the port directly could forge the identity header; with
+trusted peers configured, every request on a public Host must arrive from loopback or a named peer.
 """
 
 from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import logging
 import sqlite3
 import threading
@@ -62,6 +64,7 @@ class Access:
     public_urls: list[str]
     public_origins: set[str] = field(default_factory=set)
     public_hosts: set[str] = field(default_factory=set)
+    peers: tuple[ipaddress._BaseNetwork, ...] = ()
     saved_mode: str | None = None       # None: never chosen (a new install, or before the first start)
 
     @property
@@ -75,13 +78,25 @@ def canonical_identity(identity: str) -> str:
     return identity.strip().lower()
 
 
+def _parse_ip(host: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP literal (stripping optional IPv6 brackets and unwrapping IPv4-mapped IPv6 addresses)."""
+    if not host or not isinstance(host, str):
+        return None
+    try:
+        addr = ipaddress.ip_address(host.strip().removeprefix("[").removesuffix("]"))
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
 def is_loopback(host: str) -> bool:
+    """Return whether `host` is `localhost` or a loopback IP address (including IPv4-mapped IPv6 loopback)."""
     if host.lower() == "localhost":
         return True
-    try:
-        return ipaddress.ip_address(host.removeprefix("[").removesuffix("]")).is_loopback
-    except ValueError:
-        return False
+    addr = _parse_ip(host)
+    return addr is not None and addr.is_loopback
 
 
 def mask(identity: str) -> str:
@@ -99,6 +114,41 @@ def via(header: str) -> str:
     return VIA.get(header.lower(), header)
 
 
+def peer_allows(acc: Access, client: str | None) -> bool:
+    """Whether `client` is loopback or inside one of `acc.peers`. Refuses None or unparseable addresses so a remote
+    caller that cannot be matched to a named proxy can never forge the trusted identity header."""
+    addr = _parse_ip(client)
+    if addr is None:
+        return False
+    if addr.is_loopback:
+        return True
+    return any(addr in net for net in acc.peers)
+
+
+def _load_peers(conn: sqlite3.Connection) -> tuple[ipaddress._BaseNetwork, ...]:
+    """Read and parse saved `access.proxy_peers` directly so a single corrupt entry logs a warning and is skipped
+    without discarding valid peers or raising."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'access.proxy_peers'").fetchone()
+    if row is None:
+        return ()
+    try:
+        raw = json.loads(row[0])
+    except (TypeError, ValueError):
+        log.warning("ignoring unparseable access.proxy_peers row")
+        return ()
+    if not isinstance(raw, list):
+        log.warning("ignoring non-list access.proxy_peers row: %s", type(raw).__name__)
+        return ()
+    out: list[ipaddress._BaseNetwork] = []
+    for entry in raw:
+        try:
+            clean = prefs._ip_network(entry)
+            out.append(ipaddress.ip_network(clean, strict=True))
+        except (prefs.PrefError, ValueError):
+            log.warning("ignoring unparseable proxy peer %r", entry)
+    return tuple(out)
+
+
 def load(conn: sqlite3.Connection, flag_urls: Iterable[str] = (), flag_users: Iterable[str] = ()) -> Access:
     """The access settings with the command line's --public-url / --allow-user on top (flags are never saved here;
     `startup` saves them once). A mode never chosen is `proxy` when there are public URLs, else `local`."""
@@ -106,9 +156,10 @@ def load(conn: sqlite3.Connection, flag_urls: Iterable[str] = (), flag_users: It
     v = prefs.get_many(conn, ["access.mode", "access.proxy_header", "access.allowed_identities", "access.public_urls"])
     urls = list(dict.fromkeys([*v["access.public_urls"], *flag_urls]))
     users = {canonical_identity(u) for u in [*v["access.allowed_identities"], *flag_users] if u.strip()}
+    peers = _load_peers(conn)
     saved = v["access.mode"]
     mode = saved or ("proxy" if urls else "local")
-    acc = Access(mode, v["access.proxy_header"], users, urls, saved_mode=saved)
+    acc = Access(mode, v["access.proxy_header"], users, urls, peers=peers, saved_mode=saved)
     for url in urls:
         origin, hosts = parse_public_url(url)
         acc.public_origins.add(origin)
@@ -162,10 +213,11 @@ def startup_problems(acc: Access, host: str, login_ready: bool) -> list[str]:
                        "(with at least one allowed identity) or “Built-in login” in Settings → Access & "
                        "security, or start without --public-url.")
     elif acc.mode == "proxy":
-        if exposed:
+        if exposed and not acc.peers:
             out.append(f"refusing to listen on {host}: “Behind your proxy login” trusts the "
-                       f"{acc.header} header, which anyone reaching the port directly could send. Bind 127.0.0.1 and let "
-                       f"the proxy on this computer forward to it (e.g. tailscale serve).")
+                       f"{acc.header} header, which anyone reaching the port directly could send. Bind 127.0.0.1 and "
+                       f"let the proxy on this computer forward to it (e.g. tailscale serve), or name the proxy's "
+                       f"address with `finance access peer <address>`.")
         if not acc.identities:
             out.append("“Behind your proxy login” has no allowed identity, so no proxied request could be "
                        "let in. Pass --allow-user <your login> once (it's saved), run `finance access allow <login>`, "
@@ -218,7 +270,8 @@ def summary(conn: sqlite3.Connection, acc: Access, host: str, port: int) -> dict
             # what the next `finance serve` with these settings would refuse (the red line under the choice)
             "problems": startup_problems(acc, host, auth.configured(conn)),
             "identities": [{"id": identity_id(u), "masked": mask(u)} for u in sorted(acc.identities)],
-            "public_urls": acc.public_urls, "bind": f"{host}:{port}", "exposed": not is_loopback(host),
+            "public_urls": acc.public_urls, "peers": [str(n) for n in acc.peers],
+            "bind": f"{host}:{port}", "exposed": not is_loopback(host),
             "last_proxy": {"via": last.get("via"), "masked": mask(last.get("identity", "")), "at": last.get("at"),
                            "host": last.get("host")} if isinstance(last, dict) and last.get("identity") else None}
 
@@ -237,7 +290,7 @@ def set_mode(conn: sqlite3.Connection, mode: Any, login_ready: bool, acc: Access
 
 
 def set_proxy(conn: sqlite3.Connection, data: dict[str, Any]) -> None:
-    """The proxy mode's fields: the trusted header, the public URLs."""
+    """The proxy mode's fields: the trusted header, the public URLs, the trusted proxy peers."""
     from .web import parse_public_url
     values = {}
     if "proxy_header" in data:
@@ -252,12 +305,47 @@ def set_proxy(conn: sqlite3.Connection, data: dict[str, Any]) -> None:
             except ValueError as e:
                 raise AccessError(str(e), "public_urls") from None
         values["access.public_urls"] = urls
+    if "peers" in data:
+        peers = data["peers"]
+        if not isinstance(peers, list):
+            raise AccessError("peers must be a list of IP addresses or CIDR networks", "peers")
+        values["access.proxy_peers"] = peers
     if not values:
-        raise AccessError("nothing to change (proxy_header, public_urls)")
+        raise AccessError("nothing to change (proxy_header, public_urls, peers)")
     try:
         _save(conn, values)
     except prefs.PrefError as e:
-        raise AccessError(str(e), e.field.split(".")[-1] if e.field else None) from None
+        field_name = e.field.split(".")[-1] if e.field else None
+        if field_name == "proxy_peers":
+            field_name = "peers"
+        raise AccessError(str(e), field_name) from None
+
+
+def add_peer(conn: sqlite3.Connection, address: Any) -> None:
+    """Save a trusted reverse proxy IP or CIDR network so proxy mode can accept requests from it on a network bind."""
+    try:
+        clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
+    except (prefs.PrefError, IndexError) as e:
+        raise AccessError(f"That isn't an IP address or CIDR network: {e}", "peer") from None
+    now_ = [str(n) for n in _load_peers(conn)]
+    if clean in now_:
+        return
+    if len(now_) >= prefs.MAX_LIST:
+        raise AccessError(f"At most {prefs.MAX_LIST} proxy peers.", "peer")
+    _save(conn, {"access.proxy_peers": [*now_, clean]})
+
+
+def remove_peer(conn: sqlite3.Connection, address: Any) -> None:
+    """Remove a trusted reverse proxy IP or CIDR network from the allowed peer list."""
+    try:
+        clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
+    except (prefs.PrefError, IndexError) as e:
+        raise AccessError(f"That isn't an IP address or CIDR network: {e}", "peer") from None
+    now_ = [str(n) for n in _load_peers(conn)]
+    keep = [p for p in now_ if p != clean]
+    if len(keep) == len(now_):
+        raise AccessError(f"No such proxy peer: {clean}", "peer", 404)
+    _save(conn, {"access.proxy_peers": keep})
 
 
 def add_identity(conn: sqlite3.Connection, identity: Any) -> None:

@@ -93,8 +93,9 @@ def cmd_serve(args) -> int:
     if chosen:
         emit(f"access: set to {access.MODE_NAMES[chosen]} (the first start of this version; change it in Settings)")
     if acc.mode == "proxy" and acc.public_origins:
+        peers = f"  peers: {', '.join(str(p) for p in acc.peers)}" if acc.peers else ""
         emit(f"behind your proxy login ({acc.header}): {', '.join(sorted(o + '/' for o in acc.public_origins))}  "
-             f"allowed: {', '.join(access.mask(u) for u in sorted(acc.identities))}")
+             f"allowed: {', '.join(access.mask(u) for u in sorted(acc.identities))}{peers}")
     elif acc.mode == "builtin":
         emit("built-in login: every page needs a sign-in" + ("" if login_ready else
              " (not set up yet: open the page on this computer to set it up)"))
@@ -1666,13 +1667,16 @@ JSON: {sync: {daily_time, weekly_day, weekly_time}, alerts: {cap_80, over_cap, b
 ACCESS_EPILOG = """Who can open the app (Settings -> Access & security):
   local    This computer only: localhost, no login (a new install's default)
   proxy    Behind your proxy login: a proxy on this computer (tailscale serve, Cloudflare Access, ...) signs people in;
-           requests for its public URL (--public-url) need an allowed identity in its header
+           requests for its public URL (--public-url) need an allowed identity in its header. A proxy on another
+           machine needs its address named as a peer before binding a network --host
   builtin  Built-in login: a password and an authenticator app (set it up on the Settings page)
 
   finance access                    show the mode (identities masked)
   finance access mode proxy         choose a mode (proxy needs an identity; builtin a finished set-up)
   finance access allow LOGIN        allow an identity (the proxy's signed-in login, e.g. you@example.com)
   finance access disallow LOGIN
+  finance access peer ADDRESS       trust a proxy on another machine by IP or CIDR (e.g. 192.168.101.9)
+  finance access unpeer ADDRESS     remove a trusted proxy peer
   finance access reset-login        remove the built-in login (password, authenticator, codes, sessions) and go back
                                     to "This computer only": the way back in when you're locked out"""
 
@@ -1719,6 +1723,10 @@ def cmd_access(args) -> int:
                 access.add_identity(conn, args.login)
             elif args.access_command == "disallow":
                 access.remove_identity(conn, access.identity_id(args.login.strip().lower()), acc)
+            elif args.access_command == "peer":
+                access.add_peer(conn, args.address)
+            elif args.access_command == "unpeer":
+                access.remove_peer(conn, args.address)
             elif args.access_command == "reset-login":
                 auth.reset(conn)
                 if acc.mode == "builtin":
@@ -1730,9 +1738,10 @@ def cmd_access(args) -> int:
             return 2
         acc = access.load(conn)
         emit(f"access: {access.MODE_NAMES[acc.mode]}" + ("" if acc.saved_mode else " (not chosen yet: the default)"))
-        if acc.mode == "proxy" or acc.identities:
+        if acc.mode == "proxy" or acc.identities or acc.peers or args.access_command in ("peer", "unpeer"):
             emit(f"  trusted header: {acc.header}; public URLs: {', '.join(acc.public_urls) or 'none'}")
             emit(f"  allowed identities: {', '.join(access.mask(u) for u in sorted(acc.identities)) or 'none'}")
+            emit(f"  proxy peers: {', '.join(str(p) for p in acc.peers) or 'none (this computer only)'}")
         emit(f"  built-in login: {'set up' if auth.configured(conn) else 'not set up'}")
     return 0
 
@@ -1752,6 +1761,10 @@ def _add_settings_commands(sub) -> None:
     s.add_argument("login")
     s = asub.add_parser("disallow", help="remove a proxy identity")
     s.add_argument("login")
+    s = asub.add_parser("peer", help="trust a reverse proxy's IP or CIDR network")
+    s.add_argument("address")
+    s = asub.add_parser("unpeer", help="remove a trusted reverse proxy IP or CIDR network")
+    s.add_argument("address")
     asub.add_parser("reset-login", help="remove the built-in login and go back to this computer only")
 # --- TASK-19 (Batch C): goals, the Alpaca live account ------------------------------------------------------------------
 

@@ -26,7 +26,7 @@ Who may open the dashboard is one setting with three modes: **Settings → Acces
 | Mode | `finance access mode` | Who gets in |
 |---|---|---|
 | **This computer only** (a new install's default) | `local` | Requests to a localhost address that didn't come through a proxy. No login. |
-| **Behind your proxy login** | `proxy` | A proxy on this computer signs you in (Tailscale Serve, Cloudflare Access, Authelia, oauth2-proxy) and forwards the request with your identity in a trusted header (`Tailscale-User-Login` by default; the header name is a setting). The identity must be on your allowed list. |
+| **Behind your proxy login** | `proxy` | A proxy on this computer — or on another machine named as a trusted peer (such as Traefik + Authelia on another host) — signs you in (Tailscale Serve, Cloudflare Access, Authelia, oauth2-proxy) and forwards the request with your identity in a trusted header (`Tailscale-User-Login` by default; the header name is a setting). The identity must be on your allowed list. |
 | **Built-in login** | `builtin` | Every request needs a session from the app's own login. `/mcp` needs a bearer token. |
 
 ### This computer only
@@ -43,13 +43,38 @@ tailscale serve --bg --https=8765 http://127.0.0.1:8765
 uv run finance serve --public-url https://<machine>.<tailnet>.ts.net:8765 --allow-user you@example.com
 ```
 
-- The app still binds loopback only. It refuses a non-loopback `--host` in this mode, because anyone reaching the port
-  directly could send the identity header.
+- By default the app binds loopback only. It refuses a non-loopback `--host` in this mode unless you name the proxy as
+  a trusted peer (below), because otherwise anyone reaching the port directly could send the identity header.
 - A request for a public URL must carry an allowed identity. A localhost request works as in *This computer only*.
   Proxy headers never grant access on their own.
 - The first start with `--public-url` saves the URL and the `--allow-user` logins (or `FINANCE_PUBLIC_URLS` /
   `FINANCE_ALLOWED_USERS`, comma-separated). Manage them later in Settings, or with `finance access allow LOGIN` /
   `finance access disallow LOGIN`. The page and the CLI show identities masked.
+
+#### A proxy on another machine
+
+When your proxy runs on another host (for example Traefik + Authelia on a separate machine), name its IP address or
+CIDR network as a trusted peer before binding a network address:
+
+```sh
+uv run finance access peer 192.168.101.9
+uv run finance access allow you@example.com
+uv run finance access mode proxy
+uv run finance serve --host 0.0.0.0 --public-url https://finance.example.com
+```
+
+- Any caller that does not arrive from loopback or a named peer is refused (`403`), whatever identity or forwarding
+  headers it sends.
+- On a network bind, the peer check uses the real TCP client address, so a direct caller cannot spoof the proxy with
+  `X-Forwarded-For`.
+- Firewall the app's port on this host so only the proxy machine can reach it.
+- The proxy must set the trusted header itself on every request it forwards, overwriting or removing any copy the
+  browser sent. A route that skips the login (for example a Traefik router without the `forwardAuth` middleware) lets
+  anyone send their own identity through the peer.
+- Name the proxy's own address. A NAT, Docker bridge, or load-balancer address as a peer admits everyone behind it.
+- Make sure the trusted header name matches your proxy (in **Settings → Access & security**): Authelia sends
+  `Remote-User`, Cloudflare Access sends `Cf-Access-Authenticated-User-Email`, and oauth2-proxy sends
+  `X-Forwarded-User`. Remove a peer later with `finance access unpeer <address>`.
 
 ### Built-in login
 
@@ -69,7 +94,7 @@ For hosting where a proxy doesn't sign people in. You set it up on the Settings 
 `finance serve` refuses to start (exit 2, with the reason and what to do) when the app would be reachable from other
 devices and nothing protects it:
 
-- a non-loopback `--host` in *This computer only*, or in *Behind your proxy login*;
+- a non-loopback `--host` in *This computer only*, or in *Behind your proxy login* with no trusted proxy peer;
 - public URLs (`--public-url` / `FINANCE_PUBLIC_URLS`) in *This computer only*;
 - *Behind your proxy login* with no allowed identity;
 - *Built-in login* chosen but not set up, with a non-loopback `--host` or public URLs.

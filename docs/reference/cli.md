@@ -1168,13 +1168,15 @@ JSON: {sync: {daily_time, weekly_day, weekly_time}, alerts: {cap_80, over_cap, b
 ## `finance access` {#finance-access}
 
 ```text
-usage: finance access [-h] {mode,allow,disallow,reset-login} ...
+usage: finance access [-h] {mode,allow,disallow,peer,unpeer,reset-login} ...
 
 positional arguments:
-  {mode,allow,disallow,reset-login}
+  {mode,allow,disallow,peer,unpeer,reset-login}
     mode                choose the access mode
     allow               allow a proxy identity
     disallow            remove a proxy identity
+    peer                trust a reverse proxy's IP or CIDR network
+    unpeer              remove a trusted reverse proxy IP or CIDR network
     reset-login         remove the built-in login and go back to this computer only
 
 options:
@@ -1183,13 +1185,16 @@ options:
 Who can open the app (Settings -> Access & security):
   local    This computer only: localhost, no login (a new install's default)
   proxy    Behind your proxy login: a proxy on this computer (tailscale serve, Cloudflare Access, ...) signs people in;
-           requests for its public URL (--public-url) need an allowed identity in its header
+           requests for its public URL (--public-url) need an allowed identity in its header. A proxy on another
+           machine needs its address named as a peer before binding a network --host
   builtin  Built-in login: a password and an authenticator app (set it up on the Settings page)
 
   finance access                    show the mode (identities masked)
   finance access mode proxy         choose a mode (proxy needs an identity; builtin a finished set-up)
   finance access allow LOGIN        allow an identity (the proxy's signed-in login, e.g. you@example.com)
   finance access disallow LOGIN
+  finance access peer ADDRESS       trust a proxy on another machine by IP or CIDR (e.g. 192.168.101.9)
+  finance access unpeer ADDRESS     remove a trusted proxy peer
   finance access reset-login        remove the built-in login (password, authenticator, codes, sessions) and go back
                                     to "This computer only": the way back in when you're locked out
 ```
@@ -1225,6 +1230,30 @@ usage: finance access disallow [-h] login
 
 positional arguments:
   login
+
+options:
+  -h, --help  show this help message and exit
+```
+
+### `finance access peer` {#finance-access-peer}
+
+```text
+usage: finance access peer [-h] address
+
+positional arguments:
+  address
+
+options:
+  -h, --help  show this help message and exit
+```
+
+### `finance access unpeer` {#finance-access-unpeer}
+
+```text
+usage: finance access unpeer [-h] address
+
+positional arguments:
+  address
 
 options:
   -h, --help  show this help message and exit

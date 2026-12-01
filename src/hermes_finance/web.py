@@ -2,12 +2,14 @@
 
 The access token never leaves the server: no endpoint or page ever includes it.
 
-Who may open it is one of three access modes (access.py, TASK-18). "This computer only" and "Behind your proxy login"
-only ever bind loopback. Other devices reach the proxy mode through e.g. `tailscale serve`, which proxies from
-127.0.0.1 with the public Host and a `Tailscale-User-Login` identity header (Serve strips client-sent copies; the
-header's name is a setting). Requests for a configured public host must carry an allowed identity. Serve forwards the
-client's Host unchanged, so a request with proxy headers is never treated as localhost. "Built-in login" needs a
-session (auth.py) on every request but the sign-in page, and a bearer token on /mcp.
+Who may open it is one of three access modes (access.py, TASK-18). "This computer only" only binds loopback. "Behind
+your proxy login" binds loopback by default, or a network address when the proxy's address is named as a trusted peer
+(access.proxy_peers). Other devices reach the proxy mode through e.g. `tailscale serve` on loopback or a reverse proxy
+peer (such as Traefik + Authelia on another host) that forwards the public Host and a signed-in identity header
+(default `Tailscale-User-Login`; the header's name is a setting). Requests for a configured public host must arrive
+from loopback or a trusted peer (when peers or a network bind are active) and carry an allowed identity. A proxy
+forwards the client's Host unchanged, so a request with proxy headers or from a non-loopback client is never treated as
+localhost. "Built-in login" needs a session (auth.py) on every request but the sign-in page, and a bearer token on /mcp.
 """
 
 from __future__ import annotations
@@ -236,11 +238,13 @@ class App:
         return None
 
     def may_bind(self, host: str) -> bool:
-        """A non-loopback address only with the built-in login set up (access.startup_problems)."""
+        """A non-loopback address needs the built-in login set up, or proxy mode with at least one trusted peer so
+        untrusted network callers cannot forge the identity header (access.startup_problems)."""
         if is_loopback(host):
             return True
         with self._conn() as conn:
-            return self.access(conn).mode == "builtin" and auth.configured(conn)
+            acc = self.access(conn)
+            return (acc.mode == "builtin" and auth.configured(conn)) or (acc.mode == "proxy" and bool(acc.peers))
 
     def respond(self, method: str, path: str, headers: dict[str, str], body: bytes,
                 client_ip: str | None = None) -> tuple[int, str, Any, list[tuple[str, str]]]:
@@ -263,19 +267,23 @@ class App:
             acc = self.access(conn)
         host = headers.get("host")
         proxied = bool(self.proxy_headers(acc).intersection(headers))
-        req = admin.Request(method, path, query, headers, body, self._client_ip(client_ip, headers), acc,
-                            plain_local=host in self.allowed_hosts() and not proxied)
+        ip = self._client_ip(client_ip, headers)
+        # Only a real loopback TCP client (or an in-process test bound to loopback) may use the unauthenticated
+        # localhost Host path; otherwise a LAN caller on a 0.0.0.0 bind could spoof `Host: 127.0.0.1:<port>`.
+        from_loopback = is_loopback(self.host) if client_ip is None else is_loopback(client_ip)
+        req = admin.Request(method, path, query, headers, body, ip, acc,
+                            plain_local=from_loopback and host in self.allowed_hosts() and not proxied)
         if acc.mode == "builtin":
             gate = self._builtin_gate(req)
             if gate is not None:
                 return gate
         else:
-            # DNS-rebinding / CSRF protection: localhost Host, or a configured public Host (via the proxy) from an
-            # allowed identity; any Origin must be one of ours. Serve forwards the client's Host unchanged, so a
-            # proxied request never takes the localhost path. Proxy headers only ever refuse.
+            # DNS-rebinding / CSRF protection: localhost Host from loopback, or a configured public Host (via the
+            # proxy) from an allowed identity; any Origin must be one of ours. Serve forwards the client's Host
+            # unchanged, so a proxied request never takes the localhost path. Proxy headers only ever refuse.
             public = host not in self.allowed_hosts()
-            if not public and proxied:
-                if acc.mode == "local":
+            if not public and (proxied or not from_loopback):
+                if acc.mode == "local" and proxied:
                     access.log_refused_proxy(acc, f"Host {host}")
                 return self._json(403, {"error": "forbidden host"})
             if public:
@@ -283,6 +291,15 @@ class App:
                     if acc.mode == "local" and proxied:
                         access.log_refused_proxy(acc, f"Host {host}")
                     return self._json(403, {"error": "forbidden host"})
+                # Check the real TCP peer (never X-Forwarded-For), and keep enforcing on any non-loopback bind even if
+                # the last peer is removed at runtime so the gate fails closed.
+                if acc.mode == "proxy" and (acc.peers or not is_loopback(self.host)):
+                    if not access.peer_allows(acc, client_ip):
+                        return self._forbidden(
+                            method, path,
+                            f"not from your proxy: the request came from {client_ip or 'unknown'} "
+                            "(if that's your proxy's own address, run `finance access peer <address>` on this computer)",
+                        )
                 # /mcp also takes a bearer token instead of the proxy's identity (an agent with no browser login)
                 if not (path == MCP_PATH and self._bearer(headers) is not None):
                     login = headers.get(acc.header_key)
@@ -1052,7 +1069,7 @@ class _Server(ThreadingHTTPServer):
 def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
     if not app.may_bind(host):
         raise ValueError(f"refusing to listen on {host}: only loopback addresses are allowed "
-                         "(a non-loopback address needs the built-in login set up)")
+                         "(a non-loopback address needs the built-in login set up, or proxy mode with a trusted peer)")
     clibrain.install_signal_cleanup()   # main thread: a CLI child a worker starts is covered by SIGTERM/SIGINT
     server = _Server((host, port), make_handler(app))
     app.port = server.server_address[1]
