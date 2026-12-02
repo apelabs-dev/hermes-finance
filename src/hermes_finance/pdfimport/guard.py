@@ -1,10 +1,24 @@
-"""The bounded child process that reads a statement PDF: page/word caps, a wall clock and a memory ceiling.
+"""The bounded child process that reads a statement PDF: page/word caps, a CPU budget, a wall clock, a memory ceiling.
 
 The web routes re-parse a request's file (preview, ai_view and commit each do), and `_check_raw` bounds only the
 file size. pdfminer's decompression and page walk are not bounded by that: the review measured a 0.9 KB double-Flate
 file at 333 MB, a 15.8 KB corrupt-Flate file at 3.9 s / 1.0 GB and 12,000 pages at 10.2 s / 1.28 GB. So `words.read`
 and `words.producer` run in a child process, as the Ask panel's read tools do (`chat._isolated`): the parent holds the
 wall clock, and the child is alone in its own process group, so one kill takes it and anything it started down.
+
+The time limit is CPU time, with a wall clock behind it:
+
+- `Limits.seconds` is the CPU the read may use. The child sets it as its own `RLIMIT_CPU` before it imports pdfplumber,
+  so the kernel ends it (SIGXCPU on macOS, SIGKILL on Linux) however busy the machine is, and the parent reads that
+  death as a refusal. A wall clock alone refused a realistic 41-page statement (about 2 s of CPU) on a Nightly runner
+  3.3x slower than usual: the verdict on a file depended on what else the machine was running.
+- A POSIX child that cannot set that budget (a hard `RLIMIT_CPU` already below it, a sandbox that refuses the call)
+  refuses the read instead: `pdf_unreadable`, typed `NoCpuBudget` in the parent's log, and a non-zero exit. Swallowing
+  the failure read the file under the 30 s wall clock alone: three times the CPU budget, and nothing said.
+- The wall clock is `WALL_FACTOR` x that budget on POSIX (`wall_clock`): the backstop for a child that stops using CPU
+  (stopped, swapping, blocked on a pipe), which a CPU budget alone would never end. On an idle machine a hostile
+  CPU-bound file still ends at `seconds`, as before; on a starved one its slot is held up to `WALL_FACTOR` x longer.
+- Windows has no `RLIMIT_CPU`: the wall clock stays at `seconds` there, the old behaviour.
 
 The memory ceiling is enforced with an RSS sampler on both POSIX systems, plus an address-space backstop on Linux:
 
@@ -49,13 +63,15 @@ SRC = str(Path(__file__).resolve().parent.parent.parent)   # the directory herme
 MAX_OUT = 64 * 1024 * 1024                         # the child's JSON answer (the word cap bounds it well below this)
 SAMPLE = 0.05                                      # seconds between two RSS samples
 SLOTS = 2                                          # reads at once (a macOS child can peak 307-786 MB between samples)
+WALL_FACTOR = 3.0                                  # the wall-clock backstop, as a multiple of the CPU budget (POSIX)
 
 _SLOTS = threading.BoundedSemaphore(SLOTS)
 
 
 @dataclass(frozen=True)
 class Limits:
-    """What one PDF read may use. A real statement is a few dozen pages; measured here at 40 pages: 127 MB, 0.9 s."""
+    """What one PDF read may use. A real statement is a few dozen pages; measured here at 40 pages: 127 MB, 0.9 s, and
+    the 41-page, 1,200-row `long_statement` fixture at about 2 s of CPU. `seconds` is CPU time (see the module doc)."""
     pages: int = 50
     words: int = 40_000
     seconds: float = 10.0
@@ -67,20 +83,36 @@ LIMITS = Limits()
 # What the child runs: set the hard limits first (before pdfplumber is imported), arm its own alarm (it ends even if
 # the parent is gone; SIGALRM is not caught), then run guard._child. `resource` and `signal.alarm` are guarded for
 # Windows, where neither exists: there the parent's clock is the only limit, plus the page and word caps.
+# RLIMIT_CORE is 0 because SIGXCPU, the CPU budget's normal end, dumps core by default, and a core holds the statement.
+# The CPU budget is required on POSIX: a child that cannot set it answers a refusal the parent maps and exits non-zero,
+# instead of reading under the wall clock alone (see the module doc). CORE and AS are best-effort, as before.
 CHILD = (
-    "import sys\n"
+    "import os, sys\n"
+    "def _refuse(_type):\n"
+    "    sys.stdout.write('{\"refused\": \"pdf_unreadable\", \"type\": \"%s\"}' % _type)\n"
+    "    sys.stdout.flush()\n"
+    "    sys.exit(1)\n"
+    "def _limit(_name, _value, _required):\n"
+    "    if _name is None:\n"
+    "        if _required:\n"
+    "            _refuse('NoCpuBudget')\n"
+    "        return\n"
+    "    try:\n"
+    "        resource.setrlimit(_name, (_value, _value))\n"
+    "    except (ValueError, OSError):\n"
+    "        if _required:\n"
+    "            _refuse('NoCpuBudget')\n"
     "try:\n"
     "    import resource\n"
     "except ImportError:\n"
     "    resource = None\n"
-    "if resource is not None:\n"
-    "    for _name, _value in ((getattr(resource, 'RLIMIT_CPU', None), int(sys.argv[3])),\n"
-    "                          (getattr(resource, 'RLIMIT_AS', None), int(sys.argv[2]))):\n"
-    "        if _name is not None:\n"
-    "            try:\n"
-    "                resource.setrlimit(_name, (_value, _value))\n"
-    "            except (ValueError, OSError):\n"
-    "                pass\n"
+    "if resource is None:\n"
+    "    if os.name == 'posix':\n"
+    "        _refuse('NoCpuBudget')\n"
+    "else:\n"
+    "    _limit(getattr(resource, 'RLIMIT_CORE', None), 0, False)\n"
+    "    _limit(getattr(resource, 'RLIMIT_AS', None), int(sys.argv[2]), False)\n"
+    "    _limit(getattr(resource, 'RLIMIT_CPU', None), int(sys.argv[3]), os.name == 'posix')\n"
     "try:\n"
     "    import signal\n"
     "    signal.alarm(int(sys.argv[6]))\n"
@@ -91,6 +123,23 @@ CHILD = (
     "from hermes_finance.pdfimport import guard\n"
     "guard._child(int(sys.argv[4]), int(sys.argv[5]))\n"
 )
+
+
+def _has_cpu_limit() -> bool:
+    """Whether the child holds itself to a CPU budget (`RLIMIT_CPU`: POSIX; Windows has no `resource`)."""
+    return os.name == "posix"
+
+
+def wall_clock(limits: Limits) -> float:
+    """The parent's wall-clock limit for one read: `WALL_FACTOR` x the CPU budget where the child enforces that budget
+    itself, else the budget (on Windows the wall clock is the only time limit, as before)."""
+    seconds = max(0.1, float(limits.seconds))
+    return seconds * WALL_FACTOR if _has_cpu_limit() else seconds
+
+
+# How a child ended by its own limits dies: the CPU budget (SIGXCPU on macOS; SIGKILL on Linux, where the soft and hard
+# limit are one), the kernel's kill, or its own alarm. Such a death is a refusal, not a crash (`WordReadError`).
+_LIMIT_SIGNALS = frozenset(getattr(signal, name) for name in ("SIGXCPU", "SIGKILL", "SIGALRM") if hasattr(signal, name))
 
 
 def _has_memory_sampler() -> bool:
@@ -140,9 +189,11 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
     # RLIMIT_AS is a backstop for the RSS sampler, not the ceiling itself: a Python image's address space (arenas,
     # shared libraries) is already hundreds of MB, so a 256 MB hard AS limit would break every read on Linux.
     addrspace = max(1024, int(limits.memory_mb)) * 1024 * 1024
-    cpu = max(1, int(math.ceil(limits.seconds)) + 1)
+    cpu = max(1, int(math.ceil(limits.seconds)))        # RLIMIT_CPU is whole seconds
+    wall = wall_clock(limits)
+    alarm = int(math.ceil(wall)) + 1                     # the child's own wall clock, just behind the parent's
     argv = [sys.executable, "-I", "-c", CHILD, SRC, str(addrspace), str(cpu), str(max(1, int(limits.pages))),
-            str(max(1, int(limits.words))), str(cpu)]
+            str(max(1, int(limits.words))), str(alarm)]
     kwargs = {"start_new_session": True} if _has_memory_sampler() else {}
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
@@ -193,7 +244,7 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
     timed_out = False
     try:
         try:
-            proc.wait(timeout=max(0.1, limits.seconds))
+            proc.wait(timeout=wall)
         except subprocess.TimeoutExpired:
             timed_out = True
             _kill(proc)
@@ -216,6 +267,8 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
                     stream.close()
     if timed_out or over["memory"] or reply_over.is_set():
         raise words.TooComplex() from None
+    if proc.returncode is not None and -proc.returncode in _LIMIT_SIGNALS:
+        raise words.TooComplex() from None      # it hit its CPU budget (or the kernel's kill, or its own alarm) first
     if len(reply) > MAX_OUT:          # (a reply that finished after the child exited without the chunk check firing)
         raise words.TooComplex() from None
     return _answer(bytes(reply))
