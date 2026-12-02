@@ -326,7 +326,7 @@ def add_peer(conn: sqlite3.Connection, address: Any) -> None:
     try:
         clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
     except (prefs.PrefError, IndexError) as e:
-        raise AccessError(f"Proxy peer {address}: {e}", "peer") from None
+        raise AccessError(f"Proxy peer {address!r}: {e}", "peer") from None
     now_ = [str(n) for n in _load_peers(conn)]
     if clean in now_:
         return
@@ -340,7 +340,7 @@ def remove_peer(conn: sqlite3.Connection, address: Any) -> None:
     try:
         clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
     except (prefs.PrefError, IndexError) as e:
-        raise AccessError(f"Proxy peer {address}: {e}", "peer") from None
+        raise AccessError(f"Proxy peer {address!r}: {e}", "peer") from None
     now_ = [str(n) for n in _load_peers(conn)]
     keep = [p for p in now_ if p != clean]
     if len(keep) == len(now_):
