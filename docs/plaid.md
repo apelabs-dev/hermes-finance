@@ -39,10 +39,12 @@ secret, every access token it has loaded, and anything shaped like a Plaid acces
 
 When Link finishes, the server:
 
-1. checks that the bank isn't connected already (see [duplicates](#duplicates)),
+1. compares the accounts Link reports with the accounts already connected at that bank, before anything is exchanged
+   (see [duplicates](#duplicates)),
 2. exchanges the public token for an access token,
 3. appends the token to `data/tokens.backup.jsonl` (0600, fsync'd) before anything else can fail,
-4. stores the connection (a Plaid *Item*) in the database,
+4. stores the connection (a Plaid *Item*) in the database, with the institution id Plaid reports for the Item — not
+   the one the browser posted,
 5. runs the first sync.
 
 Plaid can take a while to pull a long history. While it does, `finance sync` adds `plaid status <STATUS>` to that
@@ -54,14 +56,16 @@ bank's line (for example `NOT_READY`). Sync again later.
     The app allows **10 Plaid connections for the life of the database**, the limit of Plaid's Trial plan
     (`config.SLOT_LIMIT = 10`). Every connection ever exchanged counts, and none is ever given back.
 
-- `finance status`, Settings → Connections and the Add account sheet all show *slots used: N / 10*.
+- `finance status`, Settings → Connections and the Add account sheet all show *slots used: N / 10*. It is an
+  estimate, not Plaid's own meter: Plaid may count an Item that Link completed but the app never exchanged (a
+  refused overlap), and a Link session still open is not tracked.
 - At 10, the server refuses to make a new link token. **Reconnect** keeps working.
-- The count is the number of Items in this database plus any duplicate link Plaid counted and the app undid at once
-  (the same login linked again, below), whatever the environment or plan. A Sandbox demo connection
-  counts too. To connect real banks to a clean count, start them in a fresh data directory: stop the app, then move
-  `data/` aside, or set `FINANCE_DATA_DIR` to another directory.
-- The app has no *remove* for a connection you keep. It calls Plaid's `/item/remove` only to undo a re-link of the
-  same login (below), so a duplicate leaves no orphan behind.
+- The count is the number of Items in this database, plus any old duplicate link Plaid counted without keeping an
+  Item row (an earlier build's re-link of the same login, or a blocked duplicate the owner confirmed), whatever the
+  environment or plan. A Sandbox demo connection counts too. To connect real banks to a clean count, start them in a
+  fresh data directory: stop the app, then move `data/` aside, or set `FINANCE_DATA_DIR` to another directory.
+- The app never calls Plaid's `/item/remove`: it has no remove for a connection you keep, and it never exchanges a
+  link it suspects is a duplicate (below), so no Item is made just to be undone.
 - The code refuses to call any `/sandbox/*` endpoint. Only the Link flow can create a connection.
 
 ### Several logins at one bank {#duplicates}
@@ -70,17 +74,26 @@ Each login is its own connection (Plaid Item): two different logins at the same 
 all show in Accounts, every sync and net worth. Nothing merges them, and linking the second one does not touch the
 first.
 
-What must not happen is the *same* login twice: it would show every account twice and use a second slot. Two guards
-stop it:
+What must not happen is the *same* login twice: it would show every account twice and use a second slot. The app asks
+instead of guessing:
 
-1. In the browser: picking a bank that's already connected asks first. Link stays open behind a confirm that says the
-   bank is connected, that a different login is fine, and that Reconnect is the way to fix a broken one. Choose
-   **Add a different login** to go on; Cancel changes nothing.
-2. On the server, the guard that decides: after the exchange, it compares the accounts Link just saw (mask, name,
-   subtype) with the live accounts of every Item at that bank. On a match — the same login — it calls
-   `/item/remove` on the new Item, stores nothing, records `duplicate_removed`, and refuses ("… is already connected —
-   … use Reconnect instead"). Plaid created that Item when the login finished, so the attempt still uses a slot, and
-   the message says so. Each undo is recorded in `link_attempts` (`finance query` shows them).
+1. In the app, before Link opens: a bank that is already connected offers **Reconnect <label>** (update mode, no new
+   connection, the way to fix a broken one) or **Add a different login** (a second online banking profile at the same
+   bank: its own connection). Cancel changes nothing. This happens in the app's own sheet because Plaid fires its
+   Link events at the end of the flow, after the login is done — too late to protect a connection.
+2. On the server, before the exchange: it compares the accounts Link just saw (mask; name and subtype as extra
+   detail) with the accounts of every Item at that bank, including an Item whose first sync has not stored its
+   accounts yet (the accounts Link reported are kept on that exchange's `link_attempts` row). No overlap → exchange.
+   Any overlap → `possible_same_login`: nothing is exchanged, and the page says *"These accounts are already
+   connected through <label>. If this is a different login (e.g. a joint account), connect it anyway; otherwise use
+   Reconnect."* Choose **Connect anyway** to re-post the same public token with `confirm_overlap: true`; only then is
+   it exchanged. An overlap is ambiguous, not proof: Plaid documents that masks are not unique, and two logins at one
+   bank can both see the same joint account, so the owner decides.
+
+If you connect the second login anyway, the overlapping accounts appear under **both** logins in Accounts, every sync
+and net worth. To count only one copy, leave the other out with the existing net-worth exclusion: **Custom** net
+worth on the Accounts page (Edit sheet) or `finance networth-custom --exclude <nw_id>`, or out of every read with the
+account policy (`finance account-policy --exclude <id>`). No new mechanism.
 
 The comparison needs the accounts Link reports; a Link completion with none is refused before the exchange
 (`rejected` in `link_attempts`), because an existing login cannot be ruled out.
@@ -116,7 +129,7 @@ and in Sandbox, and off for Paid. On Paid, an agent's `refresh=true` needs your 
 |---|---|
 | `config error: Plaid credentials file not found` or `missing PLAID_CLIENT_ID` | No keys yet: paste them in the wizard or Settings, or add them to the env file. |
 | `All 10 Plaid Trial slots are used` | The [limit](#slots). Reconnect still works. |
-| `… is already connected — this login's accounts match an existing connection …` | The [duplicate guard](#duplicates) undid a re-link of the same login; it used a slot. Add a *different* login, or use Reconnect for a broken one. |
+| `… is already connected through … If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.` | The [overlap check](#duplicates) found accounts already connected at that bank. Nothing was exchanged. Connect anyway if this really is a different login, or use Reconnect for a broken one. |
 | `Link did not report the accounts of this login …` | The duplicate check needs Link's accounts. Nothing was exchanged. |
 | `Demo mode only uses Plaid Sandbox, and the saved keys are for Production` | Demo mode is on with Production keys. Choose *Connect real banks* in Settings → Connections. |
 | `Couldn't reach Plaid. Nothing changed; try again in a minute.` | Every bank failed with a network error. |

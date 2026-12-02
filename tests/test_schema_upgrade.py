@@ -847,7 +847,7 @@ def test_upgrade_from_v23_adds_categories_colour_and_keeps_every_row(data_dir):
     assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 23
 
     conn = db.connect(path)
-    assert db.SCHEMA_VERSION == 25 and conn.execute("PRAGMA user_version").fetchone()[0] == 25
+    assert db.SCHEMA_VERSION == 26 and conn.execute("PRAGMA user_version").fetchone()[0] == 26
     cols = [r[1] for r in conn.execute("PRAGMA table_info(categories)")]
     assert cols[-1] == "colour" and cols.count("colour") == 1
     assert next(r[2:] for r in conn.execute("PRAGMA table_info(categories)") if r[1] == "colour")[:1] == ("TEXT",)
@@ -874,7 +874,7 @@ def test_upgrade_from_v23_adds_categories_colour_and_keeps_every_row(data_dir):
         conn.execute("PRAGMA user_version = 23")                    # as if the run stopped before the version was written
     conn.close()
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 25
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert conn.execute("SELECT colour FROM categories WHERE name = 'Kids'").fetchone()[0] == "#ff7b7b"   # kept, not reset
     assert conn.execute("SELECT COUNT(*) FROM categories WHERE colour IS NOT NULL").fetchone()[0] == 1
     conn.close()

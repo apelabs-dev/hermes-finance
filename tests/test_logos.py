@@ -330,6 +330,7 @@ def test_accounts_and_investments_payloads_say_which_logos_exist(served, conn):
 
 def test_connecting_a_bank_fills_its_logo(conn, client, plaid_insts, monkeypatch):
     plaid_insts.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
+    plaid_insts.on("/item/get", {"item": {"institution_id": "ins_126339", "products": ["transactions"]}})
     monkeypatch.setattr(logos, "http_get", Web())
     out = link.exchange(conn, client, "public-production-x", {
         "institution": {"institution_id": "ins_126339", "name": "Nova"},

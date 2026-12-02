@@ -351,7 +351,12 @@ class App:
                 body["code"] = e.code
             return self._json(e.status, body)
         except link.LinkRefused as e:
-            return self._json(e.status, {"error": str(e)})
+            # extras may add detail (the overlapping accounts of a possible_same_login); the reserved keys come first
+            body = {k: v for k, v in e.extra.items() if k not in ("error", "code")}
+            body["error"] = str(e)
+            if e.code:
+                body["code"] = e.code
+            return self._json(e.status, body)
         except PlaidError as e:
             return self._json(502, {"error": f"Plaid error {e.error_code}: {e.display_message or e.error_message}"})
         except Exception as e:  # never leak a traceback (or anything in it) to the browser
@@ -513,7 +518,8 @@ class App:
         if path == "/api/link_token/update":
             return self._json(200, link.update_link_token(conn, self.client, str(data.get("item_id", ""))))
         if path == "/api/exchange":
-            return self._json(200, link.exchange(conn, self.client, data.get("public_token", ""), data.get("metadata")))
+            return self._json(200, link.exchange(conn, self.client, data.get("public_token", ""), data.get("metadata"),
+                                                 confirm_overlap=data.get("confirm_overlap") is True))
         return self._json(200, link.reconnected(conn, self.client, str(data.get("item_id", ""))))
 
     def _sync(self, conn, data: dict[str, Any]) -> tuple[int, str, bytes]:
@@ -884,7 +890,7 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
     icons = "".join(_icon(name, f' data-icon="{name}"') for name in ICONS)
     notes = []
     if full:
-        notes.append(f'<p class="nc warn">All {limit} Plaid slots are used. Linking a new bank is disabled; '
+        notes.append(f'<p class="nc warn">All {limit} Plaid slots are used (estimated). Linking a new bank is disabled; '
                      f'use Reconnect for existing banks. You can still add accounts by hand.</p>')
     if blocked:
         one = blocked == 1
@@ -934,7 +940,7 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
   <div id="banks"><span class="skel sk-row"></span><span class="skel sk-row"></span><span class="skel sk-row"></span></div>
  </section>
  <div class="foot">
-  <div class="ac slots"><span>Connections</span><span class="v" id="slots">slots used: <b>{used} / {limit}</b></span></div>
+  <div class="ac slots"><span>Connections</span><span class="v" id="slots">slots used: <b>{used} / {limit}</b> (estimated)</span></div>
   <div class="meter" id="meter" role="progressbar" aria-label="Plaid slots used" aria-valuemin="0"
    aria-valuemax="{limit}" aria-valuenow="{used}"><i style="width:{min(used / limit, 1) * 100:.0f}%"></i></div>
   <button class="cbtn" type="button" id="addacct" data-add="home" aria-haspopup="dialog">{_icon('plus')}Add account</button>
@@ -970,7 +976,7 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
 <section class="syncp" id="syncp" role="dialog" aria-labelledby="syncp-title" tabindex="-1" hidden></section>
 <template id="icons">{icons}</template>
 <template id="art">{ART}</template>
-<noscript><p class="noscript">This dashboard needs JavaScript. Slots used: {used} / {limit}.</p></noscript>
+<noscript><p class="noscript">This dashboard needs JavaScript. Slots used (estimated): {used} / {limit}.</p></noscript>
 </body></html>"""
 
 

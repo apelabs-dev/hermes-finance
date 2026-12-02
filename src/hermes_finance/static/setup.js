@@ -202,7 +202,7 @@
       noKeys ? h('p', {class: 'nc warn', id: 'su-nokeys', role: 'status'}, PLAID_SETUP_MSG)
         : h('p', {}, 'Plaid opens in a secure window. Your bank login never touches Hermes.'),
       h('div', {class: 'prev'}, ring(st.slots_used / st.slot_limit, ACC, 62, 7, h('b', {class: 'v', style: {'font-size': '15px'}}, String(st.slots_used))),
-        h('div', {}, h('b', {}, `${left} of ${st.slot_limit} connections left`),
+        h('div', {}, h('b', {}, `${left} of ${st.slot_limit} connections left (estimated)`),
           h('div', {class: 'mut', style: {'font-size': '14px'}}, "Each bank you link uses one. Removing a bank doesn't free its spot."))),
       st.demo ? h('div', {class: 'matchbox none'}, HF.ibadge('info', RGB.acc, 'xs'), h('span', {}, 'Demo: pick any bank. Sign in as ', h('span', {class: 'mono'}, 'user_good'),
         ', password ', h('span', {class: 'mono'}, 'pass_good'), '.')) : null,

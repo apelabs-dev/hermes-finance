@@ -14,7 +14,7 @@ from datetime import date
 
 import pytest
 
-from conftest import add_item, err, page
+from conftest import TOKEN_B, add_item, err, page
 from pngtools import logo_png
 from hermes_finance import alpaca, cli, logos, syncnow
 from hermes_finance.logos import FetchError, Response
@@ -197,12 +197,15 @@ def chase_site():
 def banks(conn, fake):
     """Chase (Plaid has no logo for it: its site's icon), and Nova, whose logo is already stored."""
     add_item(conn, "item_a", "ins_56", "Chase")
-    add_item(conn, "item_b", "ins_126339", "Nova")
+    add_item(conn, "item_b", "ins_126339", "Nova", token=TOKEN_B)
     with conn:
         conn.execute("INSERT INTO institutions VALUES ('ins_126339', 'Nova', ?, 'plaid', '#00a9ce', "
                      "'https://www.novabank.example', '2026-09-01T00:00:00Z')", (PNG,))
     fake.on(GET_BY_ID, lambda b: {"institution": CHASE} if b["institution_id"] == "ins_56" else
             err("INVALID_INSTITUTION", "INVALID_INPUT"))
+    # the Item's own identity comes from Plaid (issue #41): each item's /item/get names its institution
+    fake.on("/item/get", lambda b: {"item": {"institution_id": "ins_126339" if b["access_token"] == TOKEN_B
+                                             else "ins_56", "products": ["transactions"]}})
     return fake
 
 

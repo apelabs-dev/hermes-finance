@@ -26,8 +26,9 @@ const cls=(n,c)=>(n.attrs.class||'').split(' ').includes(c);
 const card=(o,...kids)=>h('section',{},kids),ia=()=>h('i'),ring=()=>h('i'),icon=()=>h('i');
 const RGB={acc:'blue'},ACC='blue',plural=(n,s)=>`${n} ${s}`,syncLabel=x=>x;
 const instShort=x=>x==='JPMorgan Chase Bank, N.A.'?'Chase':x;
-let updated,closed=false;
+let updated,asked=null,closed=false;
 const reconnect=id=>{updated=id},closeModal=()=>{closed=true};
+const askBankChoice=it=>{asked=it};
 const updateBtn=(id,name)=>h('button',{class:'upd','data-item':id,onclick:()=>reconnect(id)},'Update');
 const reconnectBtn=id=>h('button',{onclick:()=>reconnect(id)},'Reconnect');
 const name='International Community Financial Services Federal Credit Union';
@@ -47,9 +48,9 @@ for(const institution_name of [name,'JPMorgan Chase Bank, N.A.']) {
   const linked=bankLine(it), linkName=nodes(linked).find(n=>n.tag==='b');
   assert.equal(linkName.attrs.title,institution_name);
   assert.equal(flat(linkName),instShort(institution_name));
-  updated=null; closed=false;
+  updated=null; asked=null; closed=false;
   nodes(linked).find(n=>cls(n,'upd')).attrs.onclick();
-  assert(closed); assert.equal(updated,item.item_id);
+  assert.equal(asked.item_id, item.item_id); assert(!closed);   // issue #41: the sheet asks Reconnect / add first
 }
 console.log('Connection names and Update actions passed');
 """

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 25  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 26  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -57,6 +57,9 @@ SCHEMA_VERSION = 25  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      #    one of the eight swatches (caticons.COLOURS); _v24_schema keeps only those eight
                      # 25 (PDF import): pdf_templates (teach-once layouts, masked fingerprints, no numbers); imports.kind
                      #    gains 'pdf' (_v25_pdf rebuilds the v11 CHECK when it is still there)
+                     # 26 (Link, issue #41): link_attempts.accounts (ADDED_COLUMNS), the accounts Link reported for a new
+                     #    Item (name, mask and subtype only, JSON), so a second completion or a re-link after a failed
+                     #    first sync is still compared with it. No data step: past attempts never kept that metadata.
 
 # Estimated values of manual vehicles (the Carfax trade-in) and properties (the Redfin Estimate): one row per successful
 # lookup, never updated. Rows 'marketcheck' / 'rentcast' (before TASK-13b) stay as history, never shown or used.
@@ -883,6 +886,8 @@ ADDED_COLUMNS = [
     ("categories", "is_builtin", "INTEGER NOT NULL DEFAULT 0"),                     # v23 (categories)
     ("categories", "is_hidden", "INTEGER NOT NULL DEFAULT 0"),                      # v23 (categories)
     ("categories", "colour", "TEXT"),                                               # v24: NULL = follow the group
+    ("link_attempts", "accounts", "TEXT"),                                          # v26 (issue #41): the accounts
+    # Link reported for an exchanged Item (JSON: name, mask, subtype only; NULL on rows from before this version)
 ]
 
 # v23 (categories): the 36 seeded rows, by name, are built-ins (catops.py's built-in guard reads this).
@@ -1604,9 +1609,11 @@ def connect_readonly(path: Path | None = None, timeout: float = 30) -> sqlite3.C
 
 
 def slots_used(conn: sqlite3.Connection) -> int:
-    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every re-link of
-    the same login the app removed at once ('duplicate_removed': Plaid created the Item before the check could refuse)
-    and every old-style blocked duplicate the owner confirmed Plaid counted anyway ('duplicate_counted')."""
+    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every old-style
+    blocked duplicate the owner confirmed Plaid counted anyway ('duplicate_counted'), and the same-login re-links an
+    older build exchanged and removed ('duplicate_removed': still a slot Plaid counted). The counter is an estimate:
+    an Item Plaid counted at Link completion but never exchanged (a refused overlap, a missing metadata field) is not
+    in it."""
     return conn.execute(
         "SELECT (SELECT COUNT(*) FROM items WHERE provider = 'plaid') + "
         "(SELECT COUNT(*) FROM link_attempts WHERE outcome IN ('duplicate_counted', 'duplicate_removed'))").fetchone()[0]

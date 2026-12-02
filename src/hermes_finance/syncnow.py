@@ -431,8 +431,8 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
     """The run begin() let through: ask the banks (with refresh), then sync the Items out of their minute; LOCK is
     released at the end. What happened, for the page, finance_sync and the CLI."""
     refresh, plaid = p["refresh_run"], p["plaid"]
-    labels = report.connection_labels(conn)
     try:
+        labels = report.connection_labels(conn)
         asked, passing = _ask(plaid, p["refresh"], labels) if p["refresh"] else ([], set())
         if asked:   # (TASK-22c: a bank not reached, for the network or the like, may be asked again right away)
             _log_refresh(conn, [a["item_id"] for a in asked if a["item_id"] not in passing])

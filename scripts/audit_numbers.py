@@ -2099,14 +2099,15 @@ def check_worth_modes(A: Audit, ov: dict, acc: dict, debt: dict, dom: dict, cli:
 SOURCE_PROVIDER = {"Carfax": "carfax", "Redfin": "redfin", "Photos": "commons"}   # admin.VALUATIONS -> api_usage
 
 
-SLOTS_CHECK = "slots = every Plaid Item ever exchanged + each duplicate link Plaid counted (the file)"
+SLOTS_CHECK = "slots = every Plaid Item ever exchanged + each old duplicate link Plaid counted (the file; an estimate)"
 
 
 def file_slots(conn: sqlite3.Connection) -> int:
-    """The Plaid Trial slots used, from the file: every Plaid Item row (a removed one keeps its slot), plus every
-    duplicate link Plaid counted although no Item row was kept: a re-link of the same login removed at once
-    ('duplicate_removed'), and an old-style blocked duplicate the owner confirmed ('duplicate_counted'). A duplicate
-    not confirmed either way ('duplicate_blocked') is a warning, not a slot. (db.slots_used)"""
+    """The estimated Plaid Trial slots used, from the file: every Plaid Item row (a removed one keeps its slot), plus
+    every duplicate link Plaid counted although no Item row was kept: an older build's re-link of the same login,
+    exchanged and removed at once ('duplicate_removed'), and an old-style blocked duplicate the owner confirmed
+    ('duplicate_counted'). A duplicate not confirmed either way ('duplicate_blocked') is a warning, not a slot.
+    (db.slots_used; the count is an estimate: an Item Plaid counted but never exchanged is not in it.)"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
     items = conn.execute("SELECT COUNT(*) FROM items" + (" WHERE provider = 'plaid'" if "provider" in cols else "")).fetchone()[0]
     dupes = conn.execute("SELECT COUNT(*) FROM link_attempts "

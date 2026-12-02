@@ -471,7 +471,7 @@ def test_shell_has_no_inline_script_or_handlers(dash):
     assert "javascript:" not in html
     for key in ("overview", "transactions", "budgets", "recurring", "accounts", "investments", "debt"):
         assert f'href="#/{key}"' in html
-    assert 'id="slots">slots used: <b>3 / 10</b>' in html and "Add account" in html
+    assert 'id="slots">slots used: <b>3 / 10</b> (estimated)' in html and "Add account" in html
 
 
 def test_shell_nav_tabs_icons_and_add_account(dash):

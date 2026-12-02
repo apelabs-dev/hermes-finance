@@ -36,7 +36,7 @@ def request(port, method, path, body=None, headers=None):
 def test_page_renders(server):
     status, html = request(server, "GET", "/")
     assert status == 200
-    assert "Add account" in html and "slots used: <b>0 / 10</b>" in html
+    assert "Add account" in html and "slots used: <b>0 / 10</b> (estimated)" in html
     assert "https://cdn.plaid.com/link/v2/stable/link-initialize.js" in html
 
 

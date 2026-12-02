@@ -18,7 +18,6 @@ def test_secrets_never_in_output(conn, client, fake, capsys, caplog, cli_client)
     add_item(conn, "item_a", "ins_1", token=TOKEN_A)
     fake.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
     fake.on("/link/token/create", {"link_token": "link-production-x", "expiration": "x"})
-    fake.on("/item/remove", {"request_id": "req-remove"})
     fake.on("/transactions/sync", lambda b: page(added=[txn("t_" + b["access_token"][-4:])], next_cursor="c1")
             if b["access_token"] == TOKEN_NEW else err("ITEM_LOGIN_REQUIRED"))
     app = App(config.db_path(), lambda: client, "127.0.0.1", 8765)
@@ -33,9 +32,10 @@ def test_secrets_never_in_output(conn, client, fake, capsys, caplog, cli_client)
     assert call("GET", "/") == 200
     assert call("GET", "/api/status") == 200
     assert call("POST", "/api/link_token") == 200
-    meta = {"institution": {"institution_id": "ins_2", "name": "Amex"},
+    meta = {"institution": {"institution_id": "ins_1", "name": "Chase"},
             "accounts": [{"id": "la1", "mask": "1234", "name": "Checking", "subtype": "checking"}]}
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 200
+    # the same login again: an overlap is asked before anything is exchanged (issue #41)
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 409
     assert call("POST", "/api/link_token/update", {"item_id": "item_a"}) == 200
     assert call("POST", "/api/reconnected", {"item_id": "item_a"}) == 200

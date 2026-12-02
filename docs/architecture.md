@@ -105,7 +105,7 @@ Conventions every query relies on:
 | `api.py`, `admin.py`, `features.py` | JSON routes: dashboard, Settings / setup / backup / import, features |
 | `db.py` | Schema, migrations, read-write and read-only connections |
 | `config.py`, `prefs.py`, `secretstore.py` | Paths and keys; typed settings; the secrets file |
-| `plaid.py`, `link.py`, `sync.py`, `syncnow.py` | Plaid client; Link and the duplicate guard; sync; Sync now and refresh |
+| `plaid.py`, `link.py`, `sync.py`, `syncnow.py` | Plaid client; Link and the overlap check that asks before an exchange; sync; Sync now and refresh |
 | `classify.py`, `rulebook.py`, `ai.py` | Rules and Plaid defaults; the rules manager; the AI queue and apply |
 | `insights.py`, `portfolio.py`, `reads.py` | Budgets, recurring, cash flow, net worth; investments and debt; the read commands |
 | `manual.py`, `importer.py`, `importfile.py` | Manual accounts and loan / card payment matching; CSV, OFX and QFX import |

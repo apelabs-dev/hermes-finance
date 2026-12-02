@@ -223,7 +223,7 @@
       srow('Plaid environment', p.demo ? 'Sandbox demo: fake banks and data. Nothing real is connected.' : 'Real banks / Demo',
         seg([['production', 'Production'], ['sandbox', 'Sandbox']], env, 'Plaid environment', (k) => replaceKeys(k))),
       h('div', {class: 'srow'}, h('span', {class: 'grow'}, h('b', {}, 'Plaid connections'),
-        h('span', {}, `${p.slots_used} of ${p.slot_limit} used · removing a bank doesn't free its slot`),
+        h('span', {}, `${p.slots_used} of ${p.slot_limit} used (estimated) · removing a bank doesn't free its slot`),
         meter(p.slots_used / p.slot_limit, 'Plaid slots used', p.slot_limit, p.slots_used)),
       h('b', {class: 'slotn v'}, `${p.slots_used}/${p.slot_limit}`)),
       // TASK-22: Plaid has no API for the plan; on-demand refresh ("Ask banks for fresh data") is free on Trial only.

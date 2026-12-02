@@ -347,7 +347,7 @@ def _refresh_item_meta(conn, client, item) -> sqlite3.Row:
     if products is None:  # malformed/missing: keep the stored value for _granted_products to validate
         return item
     with conn:
-        conn.execute("UPDATE items SET products=?, institution_id=COALESCE(institution_id, ?) WHERE item_id=?",
+        conn.execute("UPDATE items SET products=?, institution_id=COALESCE(?, institution_id) WHERE item_id=?",
                      (json.dumps(sorted(products)), it.get("institution_id"), item["item_id"]))
     return conn.execute("SELECT * FROM items WHERE item_id=?", (item["item_id"],)).fetchone()
 

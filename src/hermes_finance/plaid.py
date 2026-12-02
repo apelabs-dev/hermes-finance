@@ -130,11 +130,6 @@ class PlaidClient:
     def item_public_token_exchange(self, public_token: str) -> dict[str, Any]:
         return self.post("/item/public_token/exchange", {"public_token": public_token})
 
-    def item_remove(self, access_token: str) -> dict[str, Any]:
-        """Remove an Item at Plaid. Used only to undo a link that turned out to be the same login again: Plaid has
-        already created the Item by then, so exchanging and removing is the only way to leave no orphan behind."""
-        return self.post("/item/remove", {"access_token": access_token})
-
     # --- Item data -----------------------------------------------------------------------------
     def item_get(self, access_token: str) -> dict[str, Any]:
         return self.post("/item/get", {"access_token": access_token})

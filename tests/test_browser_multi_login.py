@@ -1,8 +1,10 @@
 """Issue #41 in headless Chrome: a second login at an already-connected bank, and two logins read as two connections.
 
-Plaid's script never loads here: the stub stands in for it and drives SELECT_INSTITUTION / onExit the way Link does.
-The link-token route is stubbed in the page too (it saves a slot in the real app), so no server Plaid client is needed.
-Synthetic data only.
+Plaid's script never loads here: the stub stands in for it and drives events the way Plaid does — the post-OPEN
+events (SELECT_INSTITUTION and the rest) arrive together with onSuccess, in no guaranteed order — so a page that acts
+on an event to protect a connection is caught. The link-token routes are stubbed in the page too (they save a slot in
+the real app), and /api/exchange answers a fixed possible_same_login then a success, so no server Plaid client is
+needed. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -25,18 +27,52 @@ window.Plaid = {create: (o) => {
     open: () => { window.__link.opens++; window.__calls.push(['open', o.token]); },
     exit: () => { window.__link.exits++; if (o.onExit) o.onExit(null, {}); },
     destroy: () => {},
+    // Plaid fires every post-OPEN event with onSuccess/onExit, in no guaranteed order: 'late' swaps them.
+    finish: (publicToken, meta, late) => {
+      if (late) o.onSuccess && o.onSuccess(publicToken, meta);
+      if (o.onEvent) o.onEvent('SELECT_INSTITUTION', {institution_id: meta.institution.institution_id,
+                                                      institution_name: meta.institution.name});
+      if (!late) o.onSuccess && o.onSuccess(publicToken, meta);
+    },
   };
-  h.select = (id, name) => o.onEvent('SELECT_INSTITUTION', {institution_id: id, institution_name: name});
   window.__link.handlers.push(h);
   return h;
 }};
-window.__select = (id, name) => window.__link.handlers[window.__link.handlers.length - 1].select(id, name);
+window.__finish = (publicToken, meta, late) => window.__link.handlers[window.__link.handlers.length - 1]
+  .finish(publicToken, meta, late);
 const _fetch = window.fetch;
+// The page reloads itself 1.5 s after a successful connect (so the new bank shows). In a test that would navigate
+// away mid-assertion, so a long timer is counted and dropped instead.
+const _setTimeout = window.setTimeout;
+window.__reloads = 0;
+window.setTimeout = (fn, ms, ...rest) => {
+  if (ms >= 1500) { if (/reload/.test(String(fn))) window.__reloads++; return 0; }
+  return _setTimeout(fn, ms, ...rest);
+};
 window.fetch = (url, opts) => {
-  if (String(url).startsWith('/api/link_token')) {
-    window.__calls.push([String(url), opts && opts.body ? JSON.parse(opts.body) : null]);
-    return Promise.resolve(new Response(JSON.stringify({link_token: 'link-test'}), {status: 200,
-      headers: {'Content-Type': 'application/json'}}));
+  const u = String(url);
+  const json = (status, body) => Promise.resolve(new Response(JSON.stringify(body), {status,
+    headers: {'Content-Type': 'application/json'}}));
+  if (u.startsWith('/api/link_token/update')) {
+    window.__calls.push([u, opts && opts.body ? JSON.parse(opts.body) : null]);
+    return json(200, {link_token: 'link-update'});
+  }
+  if (u.startsWith('/api/link_token')) {
+    window.__calls.push([u, opts && opts.body ? JSON.parse(opts.body) : null]);
+    return json(200, {link_token: 'link-test'});
+  }
+  if (u.startsWith('/api/exchange')) {
+    const body = JSON.parse(opts.body);
+    window.__calls.push(['/api/exchange', body]);
+    if (body.confirm_overlap === true) {
+      return json(200, {item_id: 'item_stub', institution_name: 'Chase',
+                        sync: 'Chase: +0 ~0 -0', sync_ok: true});
+    }
+    return json(409, {
+      error: 'These accounts are already connected through Chase. If this is a different login (e.g. a joint ' +
+             'account), connect it anyway; otherwise use Reconnect.',
+      code: 'possible_same_login', connection_label: 'Chase',
+      overlapping: [{name: 'Everyday Checking', mask: '1234'}]});
   }
   return _fetch(url, opts);
 };
@@ -96,7 +132,13 @@ def click(browser, text):
 
 
 def settle(browser, n=1):
-    browser.js(f"(async () => {{ await {SETTLE}; }})()")
+    for _ in range(n):
+        browser.js(f"(async () => {{ await {SETTLE}; }})()")
+
+
+def open_connected_bank(browser, name):
+    browser.js(f"""[...document.querySelectorAll('#sheet .duplist .conn')]
+      .find((r) => r.querySelector('b').textContent === {name!r}).querySelector('button').click()""")
 
 
 def test_the_connection_sheet_offers_add_another_account(browser, site):
@@ -109,56 +151,111 @@ def test_the_connection_sheet_offers_add_another_account(browser, site):
     assert browser.problems() == []
 
 
-def test_a_connected_bank_asks_instead_of_refusing_the_whole_bank(browser, site):
+def test_a_connected_bank_asks_before_link_opens(browser, site):
     accounts(browser, site)
     browser.js(OPEN_LINK_SHEET)
     browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
-    click(browser, "Add another account")
-    settle(browser)
-    assert browser.js("window.__link.opens") == 1
 
-    browser.js("window.__select('ins_demo_chase', 'Chase')")
+    open_connected_bank(browser, "Chase")
     settle(browser)
 
     text = browser.js("document.querySelector('#sheet').innerText")
     assert "Chase is already connected" in text, text
-    assert "Add a different login" in text and "Cancel" in text, text
-    # the copy says what is fine, what is undone, and what Reconnect is for
-    assert "A different login at the same bank" in text, text
-    assert "Reconnect" in text and "undone" in text, text
-    # 3 demo banks + this test's second Nova login = 4 of 10 used
-    assert "6 of 10 Plaid connections are left" in text, text
-    assert browser.js("window.__link.exits") == 1
+    assert "Reconnect Chase" in text and "Add a different login" in text and "Cancel" in text, text
+    assert "an estimate" in text, text
+    # the question comes first: Link was never opened, and no link token was requested
+    assert browser.js("window.__link.opens") == 0
+    assert [c for c in browser.js("window.__calls") if c[0] == "/api/link_token"] == []
 
-    # Cancel: nothing is exchanged and Link never reopens
     click(browser, "Cancel")
     settle(browser)
     assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
-    assert browser.js("window.__link.opens") == 1
-    assert [c for c in browser.js("window.__calls") if c[0] == "/api/exchange"] == []
+    assert browser.js("window.__link.opens") == 0
     assert browser.problems() == []
 
 
-def test_add_a_different_login_reopens_link_without_asking_again(browser, site):
+def test_add_a_different_login_opens_link_from_the_question(browser, site):
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
+
+    open_connected_bank(browser, "Chase")
+    settle(browser)
+    click(browser, "Add a different login")
+    settle(browser, 2)
+
+    assert browser.js("window.__link.opens") == 1
+    assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
+    assert len([c for c in browser.js("window.__calls") if c[0] == "/api/link_token"]) == 1
+    assert browser.problems() == []
+
+
+def test_reconnect_still_uses_update_mode_from_the_question(browser, site):
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
+
+    open_connected_bank(browser, "Chase")
+    settle(browser)
+    click(browser, "Reconnect Chase")
+    settle(browser, 2)
+
+    updates = [c for c in browser.js("window.__calls") if c[0] == "/api/link_token/update"]
+    assert len(updates) == 1 and updates[0][1].get("item_id")
+    assert [c for c in browser.js("window.__calls") if c[0] == "/api/link_token"] == []
+    assert browser.js("window.__link.opens") == 1
+    assert browser.problems() == []
+
+
+OVERLAP_META = """({institution: {institution_id: 'ins_demo_chase', name: 'Chase'},
+  accounts: [{id: 'link_acc', mask: '1234', name: 'Everyday Checking', subtype: 'checking'}]})"""
+
+
+def test_an_overlap_asks_connect_anyway_and_reposts_the_same_token(browser, site):
     accounts(browser, site)
     browser.js(OPEN_LINK_SHEET)
     browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
     click(browser, "Add another account")
     settle(browser)
-    browser.js("window.__select('ins_demo_chase', 'Chase')")
-    settle(browser)
-    click(browser, "Add a different login")
+    assert browser.js("window.__link.opens") == 1
+
+    # Plaid's real order: the events fire together with onSuccess (the stub's late=False)
+    browser.js(f"window.__finish('public-test', {OVERLAP_META}, false)")
     settle(browser, 2)
 
-    assert browser.js("window.__link.opens") == 2
-    assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
-    assert len([c for c in browser.js("window.__calls") if c[0] == "/api/link_token"]) == 2
+    text = browser.js("document.querySelector('#sheet').innerText")
+    assert "These accounts are already connected" in text, text
+    assert "through Chase" in text and "Connect anyway" in text and "Cancel" in text, text
+    assert "Everyday Checking" in text and "1234" in text, text
+    exchanges = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]
+    assert len(exchanges) == 1 and exchanges[0][1]["confirm_overlap"] is False
+    assert exchanges[0][1]["public_token"] == "public-test"
 
-    # this attempt is deliberate: selecting the same bank again goes on to the login, no second dialog
-    browser.js("window.__select('ins_demo_chase', 'Chase')")
+    click(browser, "Connect anyway")
+    settle(browser, 2)
+
+    exchanges = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]
+    assert len(exchanges) == 2, exchanges
+    assert exchanges[1][1]["confirm_overlap"] is True and exchanges[1][1]["public_token"] == "public-test"
+    assert browser.js("window.__reloads") == 1        # the page would refresh to show the new connection
+    assert browser.problems() == []
+
+
+def test_a_late_select_institution_after_success_is_harmless(browser, site):
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
+    click(browser, "Add another account")
     settle(browser)
-    assert browser.js("window.__link.exits") == 1
-    assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
+
+    # onSuccess first, then the event: the round-1 page would exit Link and show its own ask instead
+    browser.js(f"window.__finish('public-test', {OVERLAP_META}, true)")
+    settle(browser, 2)
+
+    assert browser.js("window.__link.exits") == 0
+    text = browser.js("document.querySelector('#sheet').innerText")
+    assert "These accounts are already connected" in text, text
+    assert len([c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]) == 1
     assert browser.problems() == []
 
 

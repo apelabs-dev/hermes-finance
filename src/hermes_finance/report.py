@@ -97,7 +97,7 @@ def account_name(name: str | None, mask: str | None = None) -> str | None:
 
 
 def status_text(s: dict[str, Any]) -> str:
-    lines = [f"Slots used: {s['slots_used']} / {s['slot_limit']}  (Plaid Trial: removed Items still count)"]
+    lines = [f"Slots used (estimated): {s['slots_used']} / {s['slot_limit']}  (Plaid Trial: removed Items still count)"]
     if s["blocked_duplicate_links"]:
         n = s["blocked_duplicate_links"]
         lines.append(f"  note: {n} duplicate Link completion{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} "

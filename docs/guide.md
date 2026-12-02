@@ -66,13 +66,14 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
 
 1. `uv run finance serve`, open http://127.0.0.1:8765/
 2. **Connect a bank** (sidebar footer on every page, or the Accounts page) → a confirmation showing the
-   slots left → Plaid Link (popup; OAuth banks work without a redirect URI).
+   slots left (an estimate) → Plaid Link (popup; OAuth banks work without a redirect URI).
    Requested products: `transactions` (730 days of history); `liabilities` and `investments` are
    optional and are added only if the bank supports them.
-3. On success the server runs the duplicate guard, then:
+3. On success the server checks Link's accounts against the bank's existing connections (before anything is
+   exchanged: an overlap asks the owner first, see [Plaid setup](plaid.md#duplicates)), then:
    - exchanges the token,
    - appends it to `data/tokens.backup.jsonl` (0600, fsync'd) before anything else can fail,
-   - stores the Item in the DB,
+   - stores the Item in the DB, with the institution id Plaid reports for it,
    - runs the first sync.
 
    Plaid often needs a few minutes to pull 730 days of history. If the first sync shows few or no
@@ -179,7 +180,7 @@ type: on a credit card, a purchase is positive and a card payment is negative. I
 | `rules` | `match_field` (`merchant_name`/`name`), `match_type` (`exact` = case-insensitive equality; `regex` = case-insensitive Python `re.search`), `pattern`, `category_id`, `priority` (higher wins; ties go to the older rule), `created_from`. |
 | `holdings`, `liabilities` | Snapshots from the investments / liabilities products (key fields + `raw_json`). |
 | `sync_log` | One row per Item per sync: counts, error, details (balances/liabilities/investments outcome). |
-| `link_attempts` | Every Link completion the server saw: `exchanged`, `duplicate_removed` (the same login linked again: removed at Plaid, never stored), `duplicate_blocked` / `duplicate_counted` (old-style refusals), `rejected`, `error`. |
+| `link_attempts` | Every Link completion the server saw: `exchanged` (with `accounts`: the name, mask and subtype Link reported, so a second completion or a re-link after a failed first sync is compared with it too), `possible_same_login` (accounts overlap an existing login: nothing was exchanged; the page asks), `duplicate_blocked` / `duplicate_counted` (old-style refusals), older `duplicate_removed` rows (a re-link an earlier build exchanged and removed), `rejected`, `error`. |
 | `balance_snapshots` | `(account_id, date, current, available, iso_currency)`, PK `(account_id, date)`. One row per account per local day, upserted at the end of every successful sync. Net worth history comes only from these (never back-filled). |
 | `ai_runs` | One row per `ai-queue`: `run_id` (`ai-YYYYmmdd-HHMMSS`, UTC), `created_at`, `applied_at` (NULL until applied), `queued_groups`, `queued_txns`, `summary_json` (the `ai-apply` output). |
 | `ai_run_groups` | The queue snapshot, PK `(run_id, group_id)`: `merchant`, `rule_field`, `rule_pattern`, `transaction_ids_json`. `ai-apply` only touches transactions listed here. |

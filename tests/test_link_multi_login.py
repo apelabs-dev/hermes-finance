@@ -1,8 +1,10 @@
 """Issue #41: one Item per login, not one per institution.
 
-A second login at a bank that is already connected is its own Item (accounts, sync and net worth cover both), while
-linking the *same* login again is undone at once: the exchange is kept only long enough to call Plaid's /item/remove,
-nothing is stored, and the attempt is recorded as a used slot (Plaid created an Item either way).
+A second login at a bank that is already connected is its own Item (accounts, sync and net worth cover both). A
+suspected duplicate is never exchanged: the accounts Link reports are compared with every live connection *before* the
+public token is exchanged, and an overlap asks the owner (409 possible_same_login, Connect anyway / Cancel). The
+accounts Link reported are kept on the exchanged attempt row, so a second completion in another tab — or a re-link
+after a failed first sync — is compared with them too.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ import json
 import pytest
 
 from conftest import TOKEN_A, TOKEN_B, TOKEN_NEW, account, add_item, err, item_row, page
-from hermes_finance import config, db, link, report
+from hermes_finance import config, db, report
 from hermes_finance.sync import upsert_accounts
 from hermes_finance.web import App
 
@@ -43,8 +45,11 @@ def meta(institution_id="ins_1", name="Nova", accounts=(("1234", "Everyday Check
 
 
 def payload(institution_id="ins_1", name="Nova", accounts=(("1234", "Everyday Checking", "checking"),),
-            public_token="public-production-11111111-2222-3333-4444-555555555555"):
-    return {"public_token": public_token, "metadata": meta(institution_id, name, accounts)}
+            public_token="public-production-11111111-2222-3333-4444-555555555555", confirm=False):
+    out = {"public_token": public_token, "metadata": meta(institution_id, name, accounts)}
+    if confirm:
+        out["confirm_overlap"] = True
+    return out
 
 
 def seed_login(conn, item_id="item_a", institution_id="ins_1", name="Nova", token=TOKEN_A,
@@ -58,6 +63,12 @@ def seed_login(conn, item_id="item_a", institution_id="ins_1", name="Nova", toke
 
 def outcomes(conn):
     return [tuple(r) for r in conn.execute("SELECT outcome, item_id FROM link_attempts")]
+
+
+def stored_accounts(conn, item_id="item_b"):
+    row = conn.execute("SELECT accounts FROM link_attempts WHERE item_id=? AND outcome='exchanged'",
+                       (item_id,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def test_a_second_login_at_the_same_bank_is_its_own_item(conn, client, fake):
@@ -79,6 +90,8 @@ def test_a_second_login_at_the_same_bank_is_its_own_item(conn, client, fake):
     assert REMOVE not in fake.paths()
     assert db.slots_used(conn) == 2
     assert outcomes(conn) == [("exchanged", "item_b")]
+    # what Link reported is kept (name, mask, subtype only): the next completion is compared with it too
+    assert stored_accounts(conn) == [{"name": "Second Login Checking", "mask": "2222", "subtype": "checking"}]
 
     # both logins' accounts are in the app: two Items, each with its own accounts, and net worth counts both
     s = report.status(conn)
@@ -105,42 +118,73 @@ def test_net_worth_counts_both_logins(conn, client, fake):
     assert [b["institution_name"] for b in nw["institutions"]] == ["Nova", "Nova"]
 
 
-def test_linking_the_same_login_again_removes_it_and_keeps_the_first(conn, client, fake):
+# --- an overlap asks, and only an explicit confirm exchanges ------------------------------------
+
+def test_an_overlap_asks_before_exchanging_anything(conn, client, fake):
     seed_login(conn)
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
-    fake.on(REMOVE, {"request_id": "req-remove"})
     app = make_app(client)
 
-    status, body = post(app, "/api/exchange", payload())
+    status, body = post(app, "/api/exchange", payload())          # the same login again
 
-    assert status == 409
-    assert "already connected" in body["error"] and "Reconnect" in body["error"]
-    assert "one Plaid connection" in body["error"]
-    assert fake.paths() == [EXCHANGE, REMOVE]
-    assert fake.bodies(REMOVE) == [{"access_token": TOKEN_NEW}]
-    assert fake.bodies(EXCHANGE)  # the exchange happened: the Item existed at Plaid and had to be removed
+    assert status == 409, body
+    assert body["code"] == "possible_same_login"
+    assert body["connection_label"] == "Nova"
+    assert body["overlapping"] == [{"name": "Everyday Checking", "mask": "1234"}]
+    assert body["error"].startswith("These accounts are already connected through Nova.")
+    assert "different login" in body["error"] and "Reconnect" in body["error"]
+    assert EXCHANGE not in fake.paths() and REMOVE not in fake.paths()   # nothing was exchanged
     assert item_row(conn, "item_dup") is None
-    first = item_row(conn)
-    assert (first["item_id"], first["access_token"], first["removed_at"]) == ("item_a", TOKEN_A, None)
-    assert db.slots_used(conn) == 2                     # the removed link still used a Plaid slot
-    assert outcomes(conn) == [("duplicate_removed", "item_dup")]
-    assert not config.token_backup_path().exists()      # a token we never keep is never backed up
+    assert item_row(conn)["access_token"] == TOKEN_A
+    assert db.slots_used(conn) == 1
+    assert not config.token_backup_path().exists()               # no token to back up: none was made
+    assert outcomes(conn) == [("possible_same_login", None)]
 
 
-def test_a_partial_overlap_means_the_same_login(conn, client, fake):
+def test_the_overlapping_accounts_are_labels_with_no_ids_or_tokens(conn, client, fake):
+    seed_login(conn)
+    status, body = post(make_app(client), "/api/exchange", payload())
+    assert status == 409
+    text = json.dumps(body)
+    assert "link_acc_0" not in text and "acc_chk" not in text and TOKEN_A not in text
+    assert set(body["overlapping"][0]) == {"name", "mask"}
+
+
+def test_connect_anyway_exchanges_the_same_public_token(conn, client, fake):
+    seed_login(conn)
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    app = make_app(client)
+    body = payload()   # one public token, posted twice: the first attempt did not use it
+
+    status, asked = post(app, "/api/exchange", body)
+    assert status == 409 and asked["code"] == "possible_same_login"
+    assert EXCHANGE not in fake.paths()
+
+    status, out = post(app, "/api/exchange", dict(body, confirm_overlap=True))
+
+    assert status == 200, out
+    assert out["item_id"] == "item_b"
+    assert fake.paths().count(EXCHANGE) == 1
+    assert item_row(conn, "item_b")["access_token"] == TOKEN_NEW
+    assert REMOVE not in fake.paths()
+    assert outcomes(conn) == [("possible_same_login", None), ("exchanged", "item_b")]
+    assert db.slots_used(conn) == 2
+
+
+def test_a_partial_overlap_also_asks(conn, client, fake):
+    """One account that is already connected is enough to ask (overlap is not proof of the same login either)."""
     seed_login(conn, rows=(("acc_chk", "Everyday Checking", "1234", "depository", "checking", 1000.0),
                            ("acc_sav", "Savings", "9999", "depository", "savings", 500.0)))
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
-    fake.on(REMOVE, {"request_id": "req-remove"})
+    app = make_app(client)
 
-    status, body = post(make_app(client), "/api/exchange",
+    status, body = post(app, "/api/exchange",
                         payload(accounts=(("4444", "A New Card", "credit card"),
                                           ("9999", "Savings", "savings"))))
 
-    assert status == 409 and "already connected" in body["error"]
-    assert fake.bodies(REMOVE) == [{"access_token": TOKEN_NEW}]
+    assert status == 409 and body["code"] == "possible_same_login"
+    assert body["overlapping"] == [{"name": "Savings", "mask": "9999"}]
+    assert EXCHANGE not in fake.paths()
     assert item_row(conn, "item_dup") is None
-    assert db.slots_used(conn) == 2
+    assert db.slots_used(conn) == 1
 
 
 def test_missing_accounts_metadata_is_refused_before_the_exchange(conn, client, fake):
@@ -163,9 +207,21 @@ def test_an_empty_accounts_list_is_refused_too(conn, client, fake):
     assert EXCHANGE not in fake.paths()
 
 
+def test_accounts_that_are_not_objects_are_refused_too(conn, client, fake):
+    """A list of junk is not account metadata: the comparison cannot run, so nothing is exchanged."""
+    body = {"public_token": "public-x", "metadata": {"institution": {"institution_id": "ins_1", "name": "Nova"},
+                                                     "accounts": ["1234", None, 7]}}
+    status, out = post(make_app(client), "/api/exchange", body)
+    assert status == 400 and "refusing to exchange" in out["error"]
+    assert EXCHANGE not in fake.paths()
+    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "rejected"
+
+
 def test_new_bank_still_connects_normally(conn, client, fake):
     """No Item at that institution: the account check has nothing to compare against."""
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
+    fake.on("/item/get", {"item": {"item_id": "item_new", "institution_id": "ins_9",
+                                   "products": ["transactions"]}})
     status, body = post(make_app(client), "/api/exchange", payload("ins_9", "Harbor"))
     assert status == 200, body
     assert REMOVE not in fake.paths()
@@ -173,32 +229,63 @@ def test_new_bank_still_connects_normally(conn, client, fake):
     assert db.slots_used(conn) == 1
 
 
-def test_an_existing_login_with_no_accounts_cannot_be_compared_so_the_link_is_kept(conn, client, fake):
-    """The last sync never stored accounts (it failed): nothing to match, and refusing every link would block a real
-    second login. The link is kept; Reconnect is still the way to repair the broken one."""
-    add_item(conn, "item_a", "ins_1", name="Nova")
+# --- a first sync that stored no accounts is still compared with what Link reported ------------
+
+def failing_first_sync(fake):
+    """The Item is stored, but its first sync delivers no accounts (transactions fail fatally): the accounts table has
+    nothing to compare the next link with, so the attempt row's copy is what must catch it."""
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
-    status, body = post(make_app(client), "/api/exchange", payload())
-    assert status == 200, body
-    assert REMOVE not in fake.paths()
-    assert db.slots_used(conn) == 2
+    fake.on("/transactions/sync", err("INTERNAL_SERVER_ERROR", "API_ERROR", 500))
 
 
-def test_a_failed_remove_keeps_the_new_token_in_the_backup(conn, client, fake):
-    seed_login(conn)
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
-    fake.on(REMOVE, err("ITEM_NOT_FOUND", "ITEM_ERROR"))
+def test_a_relink_after_a_failed_first_sync_is_caught_by_the_stored_accounts(conn, client, fake):
+    failing_first_sync(fake)
+    app = make_app(client)
 
-    status, body = post(make_app(client), "/api/exchange", payload())
+    status, out = post(app, "/api/exchange", payload())
+    assert status == 200 and out["sync_ok"] is False
+    assert conn.execute("SELECT COUNT(*) FROM accounts WHERE item_id='item_b'").fetchone()[0] == 0
+    assert stored_accounts(conn) == [{"name": "Everyday Checking", "mask": "1234", "subtype": "checking"}]
 
-    assert status == 409 and "already connected" in body["error"]
-    assert "ITEM_NOT_FOUND" in body["error"]                    # says why the undo did not happen
-    assert item_row(conn, "item_dup") is None                    # never stored as a connection
-    assert config.token_backup_path().exists()
+    # the same login again, before the first one ever stored an account: the attempt row catches it
+    fake.on(EXCHANGE, {"access_token": "access-production-second", "item_id": "item_c"})
+    status, body = post(app, "/api/exchange", payload())
+    assert status == 409 and body["code"] == "possible_same_login"
+    assert body["connection_label"] == "Nova"
+    assert fake.paths().count(EXCHANGE) == 1
+    assert item_row(conn, "item_c") is None
+
+
+def test_two_overlapping_completions_are_both_compared(conn, client, fake):
+    """Two tabs, both finishing before either sync stored an account (the second asks, then its confirm is stored)."""
+    failing_first_sync(fake)
+    app = make_app(client)
+
+    assert post(app, "/api/exchange", payload())[0] == 200
+    assert post(app, "/api/exchange", payload())[0] == 409
+    fake.on(EXCHANGE, {"access_token": "access-production-second", "item_id": "item_c"})
+    status, out = post(app, "/api/exchange", payload(confirm=True))
+
+    assert status == 200 and out["item_id"] == "item_c"
+    assert [r["item_id"] for r in conn.execute("SELECT item_id FROM items ORDER BY created_at")] == ["item_b", "item_c"]
+    assert fake.paths().count(EXCHANGE) == 2
+    assert outcomes(conn) == [("exchanged", "item_b"), ("possible_same_login", None), ("exchanged", "item_c")]
+
+
+# --- the institution id is the one Plaid reports, never the browser's --------------------------
+
+def test_the_institution_id_comes_from_plaid_not_the_browser(conn, client, fake, data_dir):
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_real", "products": ["transactions"]}})
+
+    status, out = post(make_app(client), "/api/exchange",
+                       payload("ins_posted", "Nova", (("2222", "Second Login Checking", "checking"),)))
+
+    assert status == 200, out
+    assert item_row(conn, "item_b")["institution_id"] == "ins_real"
     lines = [json.loads(line) for line in config.token_backup_path().read_text().splitlines()]
-    assert [(l["item_id"], l["access_token"]) for l in lines] == [("item_dup", TOKEN_NEW)]
-    assert outcomes(conn) == [("duplicate_removed", "item_dup")]
-    assert conn.execute("SELECT error FROM link_attempts").fetchone()[0] == "ITEM_NOT_FOUND"
+    assert lines == [{"item_id": "item_b", "access_token": TOKEN_NEW, "institution_id": "ins_real",
+                      "institution_name": "Nova", "created_at": lines[0]["created_at"]}]
 
 
 # --- labels: two Items at one bank never read as one connection --------------------------------

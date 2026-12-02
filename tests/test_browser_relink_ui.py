@@ -120,12 +120,17 @@ def test_link_sheet_lists_connected_banks_before_plaid_opens(browser, site, widt
     assert browser.problems() == []
 
 
-def test_update_in_the_sheet_reuses_the_item(browser, site):
+def test_update_in_the_sheet_asks_then_reuses_the_item(browser, site):
     accounts(browser, site)
     browser.js("window.__calls = []")
     browser.js(OPEN_LINK_SHEET)
     browser.js("[...document.querySelectorAll('#sheet .duplist .conn')].find((r) => "
                "r.querySelector('.grow b').textContent === 'Nova').querySelector('button').click()")
+    browser.js(f"(async () => {{ await {SETTLE}; }})()")
+    # issue #41: the question comes before Link, and nothing has been asked of Plaid yet
+    assert "Nova is already connected" in browser.js("document.querySelector('#sheet').innerText")
+    assert browser.js("window.__calls") == []
+    browser.js("[...document.querySelectorAll('#sheet button')].find((b) => b.textContent === 'Reconnect Nova').click()")
     browser.js(f"(async () => {{ await {SETTLE}; }})()")
     calls = browser.js("window.__calls")
     assert calls[0] == ["/api/link_token/update", {"item_id": "demo_nova"}]

@@ -14,7 +14,6 @@ from hermes_finance.sync import upsert_accounts
 from hermes_finance.web import App
 
 EXCHANGE = "/item/public_token/exchange"
-REMOVE = "/item/remove"
 HOST = {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}
 
 
@@ -46,24 +45,22 @@ def seed_accounts(conn, item_id="item_a"):
                                                 subtype="checking")])
 
 
-def test_re_linking_the_same_login_removes_the_new_item(conn, client, fake):
+def test_re_linking_the_same_login_is_refused_before_the_exchange(conn, client, fake):
     add_item(conn, institution_id="ins_1", name="Chase")
     seed_accounts(conn)
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
-    fake.on(REMOVE, {"request_id": "req-remove"})
     app = make_app(client)
 
     status, body = post(app, "/api/exchange", exchange_payload("ins_1", "Chase"))
 
-    assert status == 409
-    assert "already connected" in body["error"] and "use Reconnect instead" in body["error"]
-    assert fake.bodies(REMOVE) == [{"access_token": TOKEN_NEW}]
-    assert item_row(conn, "item_dup") is None
-    assert item_row(conn)["access_token"] == TOKEN_A and item_row(conn)["removed_at"] is None
-    assert db.slots_used(conn) == 2                      # the removed duplicate still used a slot
-    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "duplicate_removed"
-    # the count is known now: no "Plaid may have counted it" warning for this attempt
+    assert status == 409 and body["code"] == "possible_same_login"
+    assert "already connected" in body["error"] and "Reconnect" in body["error"]
+    assert EXCHANGE not in fake.paths()                   # no public token was exchanged
+    assert item_row(conn, "item_a")["access_token"] == TOKEN_A and item_row(conn)["removed_at"] is None
+    assert db.slots_used(conn) == 1                       # no Item was made: no slot used
+    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "possible_same_login"
+    # the count is known: no "Plaid may have counted it" warning for this attempt
     assert db.blocked_duplicates(conn) == 0
+    assert not config.token_backup_path().exists()
     assert "duplicate Link completion" not in get(app, "/")[1]
 
 
@@ -86,14 +83,11 @@ def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, c
     assert "duplicate Link completion" not in get(app, "/")[1]
     assert json.loads(get(app, "/api/status")[1])["slots_used"] == 2
 
-def test_a_broken_login_is_still_the_same_login(conn, client, fake):
+def test_a_broken_login_is_still_the_same_login(conn, client):
     add_item(conn, institution_id="ins_1", status="login_required")
     seed_accounts(conn)
-    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_dup"})
-    fake.on(REMOVE, {"request_id": "req-remove"})
-    with pytest.raises(link.LinkRefused, match="use Reconnect instead"):
+    with pytest.raises(link.LinkRefused, match="already connected"):
         link.exchange(conn, client, "public-x", exchange_payload("ins_1")["metadata"])
-    assert REMOVE in fake.paths()
     assert item_row(conn, "item_dup") is None
 
 
@@ -103,7 +97,7 @@ def test_exchange_refused_without_institution_id(conn, client, fake):
     assert EXCHANGE not in fake.paths()
 
 
-def test_page_confirms_before_a_second_login_at_a_connected_bank(conn, client):
+def test_page_asks_before_link_opens(conn, client):
     add_item(conn, institution_id="ins_1")
     app = make_app(client)
     html = get(app, "/")[1]
@@ -112,16 +106,20 @@ def test_page_confirms_before_a_second_login_at_a_connected_bank(conn, client):
     js = get(app, "/static/app.js")[1]
     assert '<script src="/static/app.js"' in html
     assert json.loads(get(app, "/api/accounts")[1])["connected_institution_ids"] == ["ins_1"]
-    assert "CONNECTED_INSTITUTIONS = new Set(d.connected_institution_ids)" in js
-    assert "SELECT_INSTITUTION" in js and "handler.exit" in js
-    # issue #41: the guard asks (a different login is fine) instead of refusing the bank outright
-    assert "Add a different login" in js and "connectBank({addLogin: true})" in js
+    # issue #41 round 2: a bank that is already connected asks in the app's own sheet before Link opens (Reconnect
+    # or a different login), and an overlap the server finds is a question with Connect anyway / Cancel
+    assert "askBankChoice" in js and "Add a different login" in js and "Reconnect ${instShort(label)}" in js
+    assert "onEvent: () => {}" in js                       # Plaid's late events are never acted on
+    assert "possible_same_login" in js and "Connect anyway" in js and "confirm_overlap" in js
+    assert "handler.exit" not in js and "CONNECTED_INSTITUTIONS" not in js
     assert "link-initialize.js" in html
 
 
 def test_new_institution_is_exchanged_and_synced(conn, client, fake):
     add_item(conn, institution_id="ins_1")
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
+    fake.on("/item/get", {"item": {"item_id": "item_new", "institution_id": "ins_2",
+                                   "products": ["transactions"]}})
     status, body = post(make_app(client), "/api/exchange", exchange_payload("ins_2", "Amex"))
     assert status == 200, body
     assert body["item_id"] == "item_new" and body["sync_ok"]
@@ -142,7 +140,7 @@ def test_slot_counter_counts_removed_items(conn, client):
     assert db.slots_used(conn) == 3
     assert report.status(conn)["slots_used"] == 3
     app = make_app(client)
-    assert "slots used: <b>3 / 10</b>" in get(app, "/")[1]
+    assert "slots used: <b>3 / 10</b> (estimated)" in get(app, "/")[1]
     assert json.loads(get(app, "/api/status")[1])["slots_used"] == 3
 
 
@@ -213,6 +211,8 @@ def test_update_token_for_unknown_item_is_404(conn, client, fake):
 
 def test_token_backup_written_before_sync(conn, client, fake, data_dir):
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
+    fake.on("/item/get", {"item": {"item_id": "item_new", "institution_id": "ins_9",
+                                   "products": ["transactions"]}})
     seen = {}
 
     def sync_handler(body):
@@ -256,10 +256,13 @@ def test_backup_is_append_only(conn, client, fake):
 
 def test_initial_sync_failure_still_keeps_item(conn, client, fake):
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
+    fake.on("/item/get", {"item": {"item_id": "item_new", "institution_id": "ins_5",
+                                   "products": ["transactions"]}})
     fake.on("/transactions/sync", err("INTERNAL_SERVER_ERROR", "API_ERROR", 500))
     result = link.exchange(conn, client, "public-x", exchange_payload("ins_5")["metadata"])
     assert result["sync_ok"] is False
     assert item_row(conn, "item_new")["access_token"] == TOKEN_NEW
+    assert item_row(conn, "item_new")["institution_id"] == "ins_5"
 
 
 def test_failed_exchange_is_recorded_and_stores_nothing(conn, client, fake):

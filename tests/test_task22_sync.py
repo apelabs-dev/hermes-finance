@@ -120,6 +120,22 @@ def test_a_second_sync_while_one_runs_gets_409(chase, app, fake):
     assert first[0][0] == 200 and not syncnow.LOCK.locked()
 
 
+def test_a_label_lookup_failure_releases_the_sync_lock(chase, client, monkeypatch):
+    """finish() takes the label read inside its try/finally: a failure there must not leave LOCK held, or every later
+    sync in the same process (finance_sync, the CLI) answers Busy."""
+    def boom(conn):
+        raise RuntimeError("label lookup failed")
+
+    monkeypatch.setattr(report, "connection_labels", boom)
+    with pytest.raises(RuntimeError, match="label lookup failed"):
+        syncnow.run(chase, lambda: client)
+    assert not syncnow.LOCK.locked()
+
+    monkeypatch.undo()
+    out = syncnow.run(chase, lambda: client)       # admitted, not Busy
+    assert out["ok"] is True and out["synced"] == 1
+
+
 def test_the_cooldown_is_60_seconds_per_bank(chase, app, fake, monkeypatch):
     assert post(app, {})[0] == 200
     status, r = post(app, {})
