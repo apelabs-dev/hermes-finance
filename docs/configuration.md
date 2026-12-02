@@ -18,6 +18,7 @@ there, and is the only place the three valuation flags are read from (see below)
 | kind | read from, in precedence order | read by |
 |---|---|---|
 | Keys: `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, `AI_API_KEY` | 1. the secrets file; 2. the env file. A key with an empty value counts as not set. **The process environment is not read for these.** | `config.key_values()` (and `config.load_settings()` for Plaid: the same files) |
+| SimpleFIN's access link: `SIMPLEFIN_ACCESS_URL` | the secrets file only (never the env file, the database or the process environment) | `secretstore.simplefin_url()` |
 | Valuation flags: `CARFAX_ENABLED`, `REDFIN_ENABLED`, `PHOTOS_ENABLED` (`0` / `false` / `off` / `no` = off, anything else = on) | 1. the env file; 2. the Settings page's switch (database setting `valuations.*`); 3. the default: Carfax and Redfin off on a new install (on for an install upgraded from before this setting existed), photos on. Not the secrets file, not the process environment. | `config.free_sources()` |
 | Alpaca's key: `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY`, `APCA_ENV` (must be `live`), optional `APCA_API_BASE_URL` / `APCA_BASE_URL` (must be the live host) | its own key file only: `HERMES_ALPACA_KEY_FILE`, default `~/.config/hermes-finance/alpaca-live.env` (the Connect form writes it after one read-only check). A paper key (`PK…`) is refused. | `alpaca.load_keys()` |
 | Paths and switches (process environment) | the process environment only | see the next table |
@@ -26,8 +27,10 @@ there, and is the only place the three valuation flags are read from (see below)
 **Under the Hermes plugin** (its tools, and its report jobs, whose entry script sets
 `HERMES_FINANCE_CREDENTIAL_SOURCE=hermes`) the rows above change: the Plaid and Alpaca keys come from Hermes only
 (`hermes config set NAME VALUE`, read with Hermes's `get_secret`, or the environment Hermes runs a report job with),
-and the valuation flags from the process environment. The secrets file, the env file and Alpaca's key file are never
-opened. The Settings page can't change keys there, and a missing Plaid key reads "Plaid not configured in Hermes
+and the valuation flags from the process environment. The env file and Alpaca's key file are never opened, and the
+secrets file is opened for one value only: `SIMPLEFIN_ACCESS_URL`, the SimpleFIN access link, which has no Hermes
+credential name and is what the daily job's SimpleFIN sync reads. The Settings page can't change keys there, and a
+missing Plaid key reads "Plaid not configured in Hermes
 (...)". Without the plugin or the variable, everything is as in the table.
 
 ### Process environment variables
@@ -38,7 +41,7 @@ opened. The Settings page can't change keys there, and a missing Plaid key reads
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | the env file |
 | `FINANCE_SECRETS_FILE` | `~/.config/hermes-finance/secrets.env` | the secrets file |
 | `HERMES_ALPACA_KEY_FILE` | `~/.config/hermes-finance/alpaca-live.env` | Alpaca's key file |
-| `HERMES_FINANCE_CREDENTIAL_SOURCE` | none | `hermes`: keys come from the process environment only and no key file is opened (the plugin's report jobs set it) |
+| `HERMES_FINANCE_CREDENTIAL_SOURCE` | none | `hermes`: keys come from the process environment only; no key file is opened except the secrets file's SimpleFIN access link (the plugin's report jobs set it) |
 | `FINANCE_PUBLIC_URLS`, `FINANCE_ALLOWED_USERS` | none | comma-separated; merged with `finance serve --public-url` / `--allow-user` (see [Access modes](guide.md#access-modes)) |
 | `FINANCE_HERMES_BIN` | `$HERMES_HOME/hermes-agent/venv/bin/hermes` | the Hermes executable the Ask panel's bridge runs (AI mode `hermes`) |
 | `HERMES_HOME` | `~/.hermes` | where Hermes is installed (only its existence and its executable are looked at; nothing in it is read) |

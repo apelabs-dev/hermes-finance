@@ -34,6 +34,12 @@ CAPS = {"Groceries": 400, "Eating Out": 150, "Other Transport": 800, "Other Heal
 SHOTS = Path(os.environ["GROUP_DETAILS_SHOTS"]) if os.environ.get("GROUP_DETAILS_SHOTS") else None
 WIDTHS = pytest.mark.parametrize("width", [1280, 390])
 
+# A fixed day, never date.today(): a Details popover test needs a group with a bill still due, and on the last days of a
+# month demo data has none (they have all cleared), so a Nightly that ran on the 29th or 30th failed all four. On
+# 2026-10-15 three groups (Transport, Bills, Leisure) have bills still due. The page's clock is pinned to it too (site()),
+# so the month it draws is the month the fixture has.
+TODAY = date(2026, 10, 15)
+
 SIZES = r"""((sel) => {
   const scopes = sel ? [...document.querySelectorAll(sel)] : [document.getElementById('page')];
   if (!sel && document.getElementById('modal').classList.contains('on')) scopes.push(document.getElementById('sheet'));
@@ -103,10 +109,11 @@ def build(path: Path, today: date, food: float | None = None) -> Path:
 
 @contextmanager
 def site(path: Path, width: int):
-    today = date.today()
+    today = TODAY
     server = Server(path, today=today)
     try:
         with Chrome() as b:
+            b.pin_clock(today)   # the page reads its month from the browser clock: the server uses the same day
             b.size(width, 900 if width == 1280 else 844, scale=1 if width == 1280 else 2)
             b.goto(f"{server.url}/#/budgets")
             b.settle()
@@ -168,7 +175,7 @@ PANEL = '.help-panel.detail'
 @WIDTHS
 @pytest.mark.parametrize("food", [None, 500], ids=["caps-sum", "group-budget"])
 def test_a_groups_details_popover(tmp_path, width, food):
-    path = build(tmp_path / "synthetic.sqlite", date.today(), food=food)
+    path = build(tmp_path / "synthetic.sqlite", TODAY, food=food)
     with site(path, width) as (b, url):
         d = get_json(b, "/api/budgets")
         g = group(d, "Food")
@@ -243,8 +250,8 @@ def test_a_groups_details_popover(tmp_path, width, food):
 
 @WIDTHS
 def test_the_group_name_opens_its_transactions(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
-    month = date.today().strftime("%Y-%m")
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
+    month = TODAY.strftime("%Y-%m")
     with site(path, width) as (b, url):
         link = f'{FOOD} a.nml'
         assert q(b, link, "el.getAttribute('href')") == "#/transactions?group=Food"
@@ -262,7 +269,7 @@ def test_the_group_name_opens_its_transactions(tmp_path, width):
 
 @WIDTHS
 def test_the_chevron_still_folds_and_is_remembered(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, width) as (b, url):
         def folded():
             return b.js(f"""(() => {{ const t = document.querySelector('tbody[data-group="Food"]');
@@ -283,7 +290,7 @@ def test_the_chevron_still_folds_and_is_remembered(tmp_path, width):
 def test_on_a_phone_every_group_count_and_details_sit_the_same_distance_from_its_name(tmp_path):
     """A short name (Food) must not push its count and (i) further out than a long one (Transport): the 44px hit box
     comes from the link's ::after, never from a min-width that pads the link itself."""
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, 390) as (b, url):
         rows = b.js("""[...document.querySelectorAll('.ghl')].filter((l) => l.offsetParent).map((l) => {
           const a = l.querySelector('a.gn'), rg = document.createRange(); rg.selectNodeContents(a);
@@ -300,7 +307,7 @@ def test_on_a_phone_every_group_count_and_details_sit_the_same_distance_from_its
 
 
 def test_on_a_phone_the_fold_and_the_name_do_not_overlap(tmp_path):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, 390) as (b, url):
         btn = b.js(f"{HIT}({json.dumps(FOOD + ' .gbtn')})")
         name = b.js(f"{HIT}({json.dumps(FOOD + ' a.nml')})")

@@ -461,6 +461,50 @@ def test_proxy_peer_validation_dedupe_and_removal(conn, caplog):
     assert "ignoring unparseable access.proxy_peers row" in caplog.text
 
 
+def test_a_refused_peer_says_what_is_wrong(conn):
+    """The peer refusals name the value and the reason: a typo with host bits, or a catch-all prefix."""
+    with pytest.raises(access.AccessError) as exc:
+        access.add_peer(conn, "192.168.101.9/24")
+    message = str(exc.value)
+    assert "192.168.101.9/24" in message and "host bits" in message
+    assert "name one address (192.168.101.9)" in message
+
+    with pytest.raises(access.AccessError) as exc:
+        access.add_peer(conn, "0.0.0.0/0")
+    message = str(exc.value)
+    assert "0.0.0.0/0" in message and "can't be every address" in message
+    assert "That isn't an IP address or CIDR network" not in message
+
+    with pytest.raises(access.AccessError) as exc:
+        access.remove_peer(conn, "192.168.101.9/24")
+    assert "192.168.101.9/24" in str(exc.value) and "host bits" in str(exc.value)
+
+
+def test_a_blank_peer_is_quoted_in_the_refusal(conn):
+    """A blank, whitespace-only or non-printing peer is shown quoted, so the refusal names exactly what was sent."""
+    for blank in ("", "   ", "\t\n"):
+        for refuse in (access.add_peer, access.remove_peer):
+            with pytest.raises(access.AccessError) as exc:
+                refuse(conn, blank)
+            message = str(exc.value)
+            assert f"Proxy peer {blank!r}:" in message, (refuse.__name__, blank)
+            assert "must be an IP address or CIDR network" in message
+
+    # A normal-looking value is quoted the same way, so the format does not depend on the value
+    with pytest.raises(access.AccessError) as exc:
+        access.add_peer(conn, "192.168.101.9/24")
+    assert "Proxy peer '192.168.101.9/24':" in str(exc.value)
+
+
+def test_finance_access_peer_refuses_a_blank_address_by_name(data_dir, capsys):
+    """`finance access peer ""` prints the submitted value quoted instead of `Proxy peer : ...`."""
+    assert cli.main(["access", "peer", ""]) == 2
+    assert "error: Proxy peer '': must be an IP address or CIDR network" in capsys.readouterr().err
+
+    assert cli.main(["access", "unpeer", "   "]) == 2
+    assert "error: Proxy peer '   ': must be an IP address or CIDR network" in capsys.readouterr().err
+
+
 def test_finance_access_peer_cli(data_dir, capsys):
     """CLI `finance access peer` prints normalized /32, rejects junk with exit 2, and `unpeer` prints none."""
     assert cli.main(["access", "peer", "192.168.101.9"]) == 0

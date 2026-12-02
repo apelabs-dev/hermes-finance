@@ -72,8 +72,9 @@ The import stops with one specific reason and imports nothing. The main ones:
 - The PDF is too large or too complex to read safely (`pdf_too_complex`): a file over 10 MB, a statement over 50
   pages, 40,000 words or 2,000,000 characters of text (a single "word" over 200 characters counts as too complex
   too, unless it is a drawn rule or dot leader — those are layout, not data), or one whose read would take more than
-  10 seconds or 256 MB. The read runs in a separate process so those limits stop it (a decompression bomb is one
-  example); download a shorter date range, or CSV, OFX or QFX instead.
+  10 seconds of processor time, 30 seconds on the clock, or 256 MB on macOS and Linux. On Windows, the read has a
+  10-second wall-clock limit but no memory ceiling. The read runs in a separate process; try a shorter date range, or
+  download CSV, OFX or QFX instead.
 - The PDF is a scan, so there's no text to read.
 - It looks like a credit-card statement, or it has more than one account.
 - The transaction table wasn't recognized, or it has no transactions.

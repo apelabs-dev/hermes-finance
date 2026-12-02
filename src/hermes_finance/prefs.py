@@ -178,7 +178,14 @@ def _ip_network(v: Any) -> str:
     try:
         net = ipaddress.ip_network(v.strip(), strict=True)
     except ValueError:
-        raise PrefError("must be an IP address or CIDR network (e.g. 192.168.101.9 or 10.0.0.0/24)") from None
+        try:
+            ipaddress.ip_network(v.strip(), strict=False)
+        except ValueError:
+            raise PrefError("must be an IP address or CIDR network (e.g. 192.168.101.9 "
+                            "or 10.0.0.0/24)") from None
+        addr = v.strip().partition("/")[0]
+        raise PrefError(f"has host bits set: name one address ({addr}) or a network address "
+                        f"(e.g. 10.0.0.0/24)") from None
     if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None:
         if net.prefixlen <= 96:
             raise PrefError("a proxy peer can't be every address: name the proxy's own address or network")

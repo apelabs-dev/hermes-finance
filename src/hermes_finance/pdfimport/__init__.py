@@ -266,8 +266,8 @@ def _check_raw(raw) -> None:
 
 
 def _read_pages(raw: bytes, password):
-    """(pages, sizes, producer) through the guard's child process: its page/word caps, wall clock and memory ceiling.
-    Any raw pdfminer failure is already a WordReadError there; a limit hit is TooComplex."""
+    """(pages, sizes, producer) through the guard's child process: its page/word caps, CPU budget, wall clock and
+    memory ceiling. Any raw pdfminer failure is already a WordReadError there; a limit hit is TooComplex."""
     try:
         return guard.read(raw, password)
     except words.PasswordRequired:

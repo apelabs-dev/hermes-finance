@@ -30,12 +30,18 @@ PAGES = ["overview", "budgets", "accounts", "debt", "recurring", "goals", "setti
 DESKTOP = [1440, 1280, 1024]
 PHONE = [360, 390, 430, 768]
 
+# A fixed day, never date.today(): several tests need Budgets rows with AND without bills still due, and on the last days
+# of a month the features DB has no row with a bill due (they have all cleared by then), so a Nightly that ran on the
+# 29th or 30th failed nine of these tests. 2026-10-15 has four capped rows with bills still due and thirty without. The
+# page's clock is pinned to it too (the chrome fixture), so the month it draws is the month the fixture has.
+TODAY = date(2026, 10, 15)
+
 
 @pytest.fixture(scope="module")
 def site(tmp_path_factory):
     path = tmp_path_factory.mktemp("helpa") / "finance.db"
-    gate_dbs.build("features", path, date.today())
-    srv = Server(path, today=date.today())
+    gate_dbs.build("features", path, TODAY)
+    srv = Server(path, today=TODAY)
     try:
         yield srv
     finally:
@@ -45,6 +51,7 @@ def site(tmp_path_factory):
 @pytest.fixture(scope="module")
 def chrome():
     with Chrome() as b:
+        b.pin_clock(TODAY)   # the page reads its month from the browser clock: the server uses the same day
         yield b
 
 

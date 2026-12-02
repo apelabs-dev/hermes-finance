@@ -2,9 +2,10 @@
 
 Hermes mode (catalog rule 11): under the Hermes plugin (it calls use_hermes_credentials() with Hermes's get_secret) and
 in its report jobs (their entry script sets HERMES_FINANCE_CREDENTIAL_SOURCE=hermes), the keys come from Hermes only:
-the provider, else the environment Hermes runs the job with. Then no key file is opened or even looked at (the env
-file, the secrets file, Alpaca's key file), and nothing falls back to them. Without either, the app reads its files
-as before."""
+the provider, else the environment Hermes runs the job with. Then no key file is opened for a key (the env file,
+Alpaca's key file, or the secrets file's Plaid and AI lines), and nothing falls back to them. The secrets file is
+opened for one value only, the SimpleFIN access link, which has no Hermes credential name (secretstore.py). Without
+either, the app reads its files as before."""
 
 from __future__ import annotations
 
