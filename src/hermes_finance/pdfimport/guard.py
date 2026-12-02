@@ -15,6 +15,9 @@ The time limit is CPU time, with a wall clock behind it:
 - A POSIX child that cannot set that budget (a hard `RLIMIT_CPU` already below it, a sandbox that refuses the call)
   refuses the read instead: `pdf_unreadable`, typed `NoCpuBudget` in the parent's log, and a non-zero exit. Swallowing
   the failure read the file under the 30 s wall clock alone: three times the CPU budget, and nothing said.
+- The child also turns core dumps off (`RLIMIT_CORE` 0) before pdfplumber is imported, and on POSIX a child that
+  cannot set it refuses the read the same way (`NoCoreLimit`): SIGXCPU, the budget's normal end on macOS, dumps core
+  by default, and a core file holds the statement. Windows has no such limit, so this is POSIX-only.
 - The wall clock is `WALL_FACTOR` x that budget on POSIX (`wall_clock`): the backstop for a child that stops using CPU
   (stopped, swapping, blocked on a pipe), which a CPU budget alone would never end. On an idle machine a hostile
   CPU-bound file still ends at `seconds`, as before; on a starved one its slot is held up to `WALL_FACTOR` x longer.
@@ -37,6 +40,11 @@ At most `SLOTS` reads run at once: the review measured 6 simultaneous uploads as
 not the 256 MB ceiling: on macOS the review measured 307-786 MB, because a fast inflate outruns one 50 ms `ps`
 sample and there is no `RLIMIT_AS` backstop there (above).
 
+The child has one lifecycle owner: the thread that runs `_read_now` is the only one that waits for it, signals its
+process group and reaps it. The reply reader and the RSS sampler never signal; they set a flag, and the owner kills on
+its next check (at most `CHECK_INTERVAL` later). A `wait()` that has returned has reaped the child, so a signal from
+the owner can never land after a reap, when the pid (and its process-group id) may belong to someone else.
+
 Every limit hit raises `words.TooComplex`, which the importer turns into the product's `pdf_too_complex` refusal.
 """
 
@@ -52,6 +60,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +71,7 @@ log = logging.getLogger(__name__)
 SRC = str(Path(__file__).resolve().parent.parent.parent)   # the directory hermes_finance is imported from
 MAX_OUT = 64 * 1024 * 1024                         # the child's JSON answer (the word cap bounds it well below this)
 SAMPLE = 0.05                                      # seconds between two RSS samples
+CHECK_INTERVAL = 0.02                              # how often the lifecycle thread checks for a monitor's abort
 SLOTS = 2                                          # reads at once (a macOS child can peak 307-786 MB between samples)
 WALL_FACTOR = 3.0                                  # the wall-clock backstop, as a multiple of the CPU budget (POSIX)
 
@@ -84,24 +94,24 @@ LIMITS = Limits()
 # the parent is gone; SIGALRM is not caught), then run guard._child. `resource` and `signal.alarm` are guarded for
 # Windows, where neither exists: there the parent's clock is the only limit, plus the page and word caps.
 # RLIMIT_CORE is 0 because SIGXCPU, the CPU budget's normal end, dumps core by default, and a core holds the statement.
-# The CPU budget is required on POSIX: a child that cannot set it answers a refusal the parent maps and exits non-zero,
-# instead of reading under the wall clock alone (see the module doc). CORE and AS are best-effort, as before.
+# On POSIX CORE and CPU are required: a child that cannot set either answers a refusal the parent maps, and exits
+# non-zero, instead of reading under limits the OS refused (`NoCoreLimit`, `NoCpuBudget`). AS is best-effort.
 CHILD = (
     "import os, sys\n"
     "def _refuse(_type):\n"
     "    sys.stdout.write('{\"refused\": \"pdf_unreadable\", \"type\": \"%s\"}' % _type)\n"
     "    sys.stdout.flush()\n"
     "    sys.exit(1)\n"
-    "def _limit(_name, _value, _required):\n"
+    "def _limit(_name, _value, _refusal):\n"
     "    if _name is None:\n"
-    "        if _required:\n"
-    "            _refuse('NoCpuBudget')\n"
+    "        if _refusal:\n"
+    "            _refuse(_refusal)\n"
     "        return\n"
     "    try:\n"
     "        resource.setrlimit(_name, (_value, _value))\n"
     "    except (ValueError, OSError):\n"
-    "        if _required:\n"
-    "            _refuse('NoCpuBudget')\n"
+    "        if _refusal:\n"
+    "            _refuse(_refusal)\n"
     "try:\n"
     "    import resource\n"
     "except ImportError:\n"
@@ -110,9 +120,10 @@ CHILD = (
     "    if os.name == 'posix':\n"
     "        _refuse('NoCpuBudget')\n"
     "else:\n"
-    "    _limit(getattr(resource, 'RLIMIT_CORE', None), 0, False)\n"
-    "    _limit(getattr(resource, 'RLIMIT_AS', None), int(sys.argv[2]), False)\n"
-    "    _limit(getattr(resource, 'RLIMIT_CPU', None), int(sys.argv[3]), os.name == 'posix')\n"
+    "    _posix = os.name == 'posix'\n"
+    "    _limit(getattr(resource, 'RLIMIT_CORE', None), 0, 'NoCoreLimit' if _posix else None)\n"
+    "    _limit(getattr(resource, 'RLIMIT_AS', None), int(sys.argv[2]), None)\n"
+    "    _limit(getattr(resource, 'RLIMIT_CPU', None), int(sys.argv[3]), 'NoCpuBudget' if _posix else None)\n"
     "try:\n"
     "    import signal\n"
     "    signal.alarm(int(sys.argv[6]))\n"
@@ -181,9 +192,13 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
     """One read: build the request, run the child under the clock and the sampler, answer or raise.
 
     The reply is read in 64 KiB chunks while a writer thread feeds the request: the parent never holds more than
-    `MAX_OUT` plus one chunk of the child's answer, and a reply that passes `MAX_OUT` is killed at its process group
-    as it is read, not after `communicate()` has buffered all of it. The writer is a thread because the request is up
-    to ~13 MB (a 10 MB file, base64): a single-threaded chunked read would deadlock once the child's stdin pipe filled.
+    `MAX_OUT` plus one chunk of the child's answer, and a reply that passes `MAX_OUT` is reported by the reader and
+    killed at its process group by this thread, not after `communicate()` has buffered all of it. The writer is a
+    thread because the request is up to ~13 MB (a 10 MB file, base64): a single-threaded chunked read would deadlock
+    once the child's stdin pipe filled.
+
+    This thread owns the child's lifecycle (see the module doc): it waits, signals and reaps; the reader and the
+    sampler only set flags, and `_wait_or_abort` acts on them within `CHECK_INTERVAL`.
     """
     body = json.dumps({"raw": base64.b64encode(raw).decode("ascii"), "password": password}).encode()
     # RLIMIT_AS is a backstop for the RSS sampler, not the ceiling itself: a Python image's address space (arenas,
@@ -200,14 +215,15 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
     except OSError as exc:
         words.log_failure(type(exc).__name__)
         raise words.WordReadError() from None
-    over = {"memory": False}
+    over = {"memory": False}            # the sampler's report to the lifecycle thread
+    reply_over = threading.Event()      # the reader's report to it
+    aborted = threading.Event()         # either report: what this thread's wait watches for
     stop = threading.Event()
     watch = None
     if _has_memory_sampler():
-        watch = threading.Thread(target=_sample_memory, args=(proc, limits.memory_mb, stop, over), daemon=True)
+        watch = threading.Thread(target=_sample_memory, args=(proc, limits.memory_mb, stop, over, aborted), daemon=True)
         watch.start()
     reply = bytearray()
-    reply_over = threading.Event()
 
     def feed() -> None:
         """Write the whole request, then close stdin: the child reads it to EOF before it answers."""
@@ -219,7 +235,7 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
             pass        # the child was killed (or closed its end) first: its reply or the kill is the answer
 
     def drain() -> None:
-        """Read the reply in 64 KiB chunks; kill the group once it passes MAX_OUT, before buffering any more.
+        """Read the reply in 64 KiB chunks; report it once it passes MAX_OUT, for the lifecycle thread to kill.
 
         `read1`, not `read`: `read(n)` waits for n bytes, so a child that passes the cap and then goes quiet would
         keep the parent waiting for a full chunk (to the clock) instead of being killed at the cap.
@@ -232,7 +248,7 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
                 reply.extend(chunk)
                 if len(reply) > MAX_OUT:
                     reply_over.set()
-                    _kill(proc)
+                    aborted.set()
                     return
         except (OSError, ValueError):
             return
@@ -241,12 +257,10 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
     reader = threading.Thread(target=drain, daemon=True)
     writer.start()
     reader.start()
-    timed_out = False
+    killed = False
     try:
-        try:
-            proc.wait(timeout=wall)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        killed = _wait_or_abort(proc, wall, aborted)
+        if killed:
             _kill(proc)
     finally:
         stop.set()
@@ -265,7 +279,7 @@ def _read_now(raw: bytes, password: str | None, limits: Limits):
             if not thread.is_alive():
                 with contextlib.suppress(Exception):
                     stream.close()
-    if timed_out or over["memory"] or reply_over.is_set():
+    if killed or over["memory"] or reply_over.is_set():
         raise words.TooComplex() from None
     if proc.returncode is not None and -proc.returncode in _LIMIT_SIGNALS:
         raise words.TooComplex() from None      # it hit its CPU budget (or the kernel's kill, or its own alarm) first
@@ -301,7 +315,37 @@ def _answer(out: bytes):
     return pages, [(float(w), float(h)) for w, h in sizes], producer
 
 
+def _wait_or_abort(proc: subprocess.Popen, wall: float, aborted: threading.Event) -> bool:
+    """Wait for the child from the read's lifecycle thread; True when it must be killed (the clock, or a monitor).
+
+    The wait is taken in `CHECK_INTERVAL` slices, not one `wall`-second call: a monitor's flag (the reply cap, the
+    memory sampler) has to be acted on in that interval, and this is the only thread allowed to act on it. A `wait()`
+    that returns has reaped the child; a `TimeoutExpired` leaves it un-reaped, so the `_kill` that follows a True
+    here can never fire after a reap, when the pid (and its process-group id) may have been reused.
+    """
+    deadline = time.monotonic() + wall
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        try:
+            proc.wait(timeout=min(remaining, CHECK_INTERVAL))
+            return False
+        except subprocess.TimeoutExpired:
+            if aborted.is_set():
+                return True
+
+
 def _kill(proc: subprocess.Popen) -> None:
+    """SIGKILL the child's process group, from the read's lifecycle thread only, and never after it was reaped.
+
+    On POSIX the signal goes to `proc.pid` as a process-group id (the child leads its own session). Once a `wait()`
+    has reaped the child, that number can be reused for an unrelated process or group, so the flag monitors never
+    signal (they report, see `_sample_memory` and `drain`) and the owner only signals while `returncode is None`. The
+    check is also the last line of defence for the final cleanup, which runs after a `poll()` that may have reaped.
+    """
+    if proc.returncode is not None:
+        return
     if os.name == "posix":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -310,16 +354,19 @@ def _kill(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
-def _sample_memory(proc: subprocess.Popen, limit_mb: int, stop: threading.Event, over: dict) -> None:
-    """Kill the child's group once its RSS passes the ceiling (the macOS route; a Linux backstop). `poll()` first, so
-    the pid can't have been reaped and reused between a sample and the kill."""
+def _sample_memory(proc: subprocess.Popen, limit_mb: int, stop: threading.Event, over: dict,
+                   aborted: threading.Event) -> None:
+    """Report the child over its ceiling; the read's lifecycle thread does the killing. `returncode` is read, not
+    `poll()`ed: a poll from this thread would reap the child, and after a reap the pid (and its process-group id) can
+    be reused -- the sampler could then read, and the owner signal, a stranger. Once the owner has waited the child,
+    `returncode` is set and this loop stops before it samples a number that may no longer be the child's."""
     while not stop.wait(SAMPLE):
-        if proc.poll() is not None:
+        if proc.returncode is not None:
             return
         kb = _rss_kb(proc.pid)
-        if kb is not None and kb > limit_mb * 1024 and proc.poll() is None:
+        if kb is not None and kb > limit_mb * 1024 and proc.returncode is None:
             over["memory"] = True
-            _kill(proc)
+            aborted.set()
             return
 
 
