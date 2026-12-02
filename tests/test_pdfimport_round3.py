@@ -408,6 +408,7 @@ time.sleep(600)
 _REAPED_THEN_HANG = _CHILD_HEAD + _REAPED_SHIM + _NOTE + r'''
 raw = open(sys.argv[1], "rb").read()
 parse_statement(None, raw, today=date(2026, 11, 24))
+open(sys.argv[1] + ".read-done", "w", encoding="ascii").close()   # the read returned; the reader was reaped
 time.sleep(600)
 '''
 
@@ -473,7 +474,9 @@ def test_a_reader_reaped_before_a_timeout_is_never_signalled(tmp_path, monkeypat
     pids = _reader_pids(tmp_path / "reaped.pdf")
     assert len(pids) == 1, f"the harness child never started the guard's read child: {pids}"
     stale = pids[0]
-    assert _gone(stale), "the read child had not been reaped before the timeout: this proves nothing"
+    assert (tmp_path / "reaped.pdf.read-done").exists(), \
+        "the read never returned before the timeout: this proves nothing"
+    assert _gone(stale), f"reader {stale} is still running"
     assert stale not in signalled, f"cleanup signalled the reaped reader's pid {stale} (signalled: {signalled})"
 
 

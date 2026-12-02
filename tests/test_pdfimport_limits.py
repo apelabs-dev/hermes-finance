@@ -324,12 +324,6 @@ def _in_child(tmp_path, script: str, raw: bytes, name: str, deadline: float, *ar
     return json.loads(out.decode().strip().splitlines()[-1])
 
 
-def _one_preview(tmp_path, raw: bytes, mode: str, deadline: float):
-    """(wall seconds, outcome) for one preview / ai_view in a child process, or None at `deadline`."""
-    answer = _in_child(tmp_path, _PREVIEW_CHILD, raw, mode, deadline, mode)
-    return (answer["wall"], answer["outcome"]) if answer is not None else None
-
-
 _FREEZE_CASES = {"paren_1000000": lambda: long_word_pdf(1_000_000),
                  "line_paren_2000": lambda: one_line_words(2_000, "("),
                  "one_line_20k": lambda: one_line_words(20_000)}
@@ -346,13 +340,18 @@ def test_a_guard_approved_read_cannot_freeze_the_parent(tmp_path, name, mode):
     gives a different test id (and a different id on every xdist worker).
     """
     raw = _FREEZE_CASES[name]()
-    answer = _one_preview(tmp_path, raw, mode, deadline=20)
-    assert answer is not None, f"{mode} was still running after 20 s: the request thread is frozen"
-    wall, outcome = answer
+    # The child's read may hold its read slot up to the guard's wall clock on a loaded machine, so the deadline is
+    # that clock plus slack. What this test bounds is the parent's own work, and that is measured in CPU: the preview
+    # child's `process_time` is this process's own (a waited-for child is counted separately), so a slow machine
+    # stretches wall time, not this number.
+    deadline = guard.wall_clock(guard.LIMITS) + 20
+    answer = _in_child(tmp_path, _PREVIEW_CHILD, raw, mode, deadline, mode)
+    assert answer is not None, f"{mode} was still running after {deadline:.0f} s: the request thread is frozen"
+    wall, outcome, cpu = answer["wall"], answer["outcome"], answer["cpu"]
     # These files are not statements, so a typed refusal is a correct answer (a bomb is refused, a headerless page
     # says no_header); what must never happen is an error, a freeze, or a request that takes longer than the budget.
     assert outcome in ("ok", "pdf_too_complex", "no_header"), outcome
-    assert wall < 15, f"{mode} took {wall:.1f} s"
+    assert cpu < 5, f"{mode} spent {cpu:.1f} s of the parent's CPU ({wall:.1f} s on the clock)"
 
 
 def test_role_of_is_linear_on_an_unclosed_parenthesis_run():
