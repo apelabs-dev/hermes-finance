@@ -690,6 +690,48 @@ def test_a_child_that_cannot_set_its_cpu_budget_refuses_the_read(tmp_path):
     assert answer["outcome"] == "pdf_unreadable", answer["outcome"]
 
 
+# RLIMIT_CORE cannot be failed the way RLIMIT_CPU can: lowering it to 0 is always allowed, whatever the hard limit, so
+# a sandbox that refuses the call cannot be simulated through this process's own limits. This preamble is prepended to
+# the module's own prelude inside the child, and refuses only RLIMIT_CORE.
+_CORE_REFUSED = (
+    "import resource as _resource\n"
+    "_real_setrlimit = _resource.setrlimit\n"
+    "def _setrlimit(_name, _value):\n"
+    "    if _name == _resource.RLIMIT_CORE:\n"
+    "        raise ValueError('RLIMIT_CORE refused')\n"
+    "    _real_setrlimit(_name, _value)\n"
+    "_resource.setrlimit = _setrlimit\n"
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CORE is POSIX")
+def test_a_child_that_cannot_disable_core_dumps_refuses_the_read(monkeypatch, caplog):
+    """L2 (PR #43 security review, finding 2): `RLIMIT_CORE` was best effort. When that call fails while RLIMIT_CPU
+    succeeds, SIGXCPU -- the budget's normal end on macOS -- dumps core by default, and the core holds the statement.
+
+    The failure is forced inside the real prelude (the module's `guard.CHILD` verbatim, with `resource.setrlimit`
+    refusing only RLIMIT_CORE): a host's own hard RLIMIT_CORE cannot make the call fail, because 0 is always allowed.
+    The child must answer the refusal the parent already maps (`pdf_unreadable`, logged as NoCoreLimit) and exit
+    non-zero, not read the file with core dumps on. On a3bdcd7 the same read answers with the statement.
+    """
+    real_popen = subprocess.Popen
+
+    class RefusingCore(real_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, list) and len(args) > 3 and args[1:3] == ["-I", "-c"] and args[3] == guard.CHILD:
+                args = [*args]
+                args[3] = _CORE_REFUSED + args[3]
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", RefusingCore)
+    with caplog.at_level(logging.WARNING, logger="hermes_finance.pdfimport.words"):
+        with pytest.raises(words.WordReadError) as caught:
+            guard.read(statement(GOOD))
+    assert type(caught.value) is words.WordReadError, repr(caught.value)      # the refusal, not a limit kill
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "NoCoreLimit" in logged, logged
+
+
 @pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CPU is POSIX")
 def test_a_read_over_its_cpu_budget_is_ended_by_the_kernel_and_refused(monkeypatch):
     """A child that spins is ended by its RLIMIT_CPU (SIGXCPU / SIGKILL), with no kill from the parent, and that death
@@ -774,3 +816,54 @@ def test_a_read_the_machine_slows_down_is_not_refused_under_its_cpu_budget(monke
             child._resumer.join(5)
     assert exc is None, repr(exc)
     assert wall >= pause - 0.05, f"{wall:.2f} s: the child was never held, so this proved nothing"
+
+
+# ------------------------------------------------------------------ 8. one lifecycle owner (signalling vs reaping)
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and os.killpg are POSIX")
+def test_a_monitor_never_signals_the_group_after_the_child_was_reaped(monkeypatch):
+    """L1 (PR #43 security review, finding 1): the RSS sampler signalled the child's group from its own thread.
+
+    Its `poll()` and its `os.killpg(proc.pid)` were two steps: the read's thread could reap the child in between, and
+    once reaped, that number (and its process-group id) may belong to an unrelated process. Here the reaper is held
+    inside `wait()` right after the reap, and the sampler gets its turn while the read is still there, seeing what the
+    race window saw: a child that looks alive at every check (`poll()` says None) and an RSS over the ceiling. No
+    signal may go out once the child has been reaped. On a3bdcd7 the sampler signals the dead pid here; with one
+    lifecycle owner the monitors only report, and the owner's own signal would still be safe before a reap.
+    """
+    reaped = threading.Event()
+    signalled: list[int] = []
+    real_popen = subprocess.Popen
+
+    class Held(real_popen):
+        """The read's child: `wait()` reaps it, then holds the reaper so the sampler runs after the reap."""
+
+        def __init__(self, args, *a, **kw):
+            super().__init__(args, *a, **kw)
+            self.guarded = isinstance(args, list) and guard.CHILD in args
+
+        def wait(self, timeout=None):
+            code = super().wait(timeout)
+            if getattr(self, "guarded", False) and not reaped.is_set():
+                reaped.set()
+                time.sleep(0.3)                 # the sampler's turn, with the child already reaped
+            return code
+
+        def poll(self):
+            if getattr(self, "guarded", False) and reaped.is_set():
+                return None                     # the race window's view: "alive" at every check after the reap
+            return super().poll()
+
+    def over_rss(pid):
+        assert reaped.wait(10), "the read never reaped its child: the race was not driven"
+        return guard.LIMITS.memory_mb * 1024 + 1
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Held)
+    monkeypatch.setattr(guard, "CHILD", _child_with("sys.stdin.buffer.read()\n"))
+    monkeypatch.setattr(guard, "_rss_kb", over_rss)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append(pgid))
+    limits = dataclasses.replace(guard.LIMITS, seconds=8.0)
+    with contextlib.suppress(words.WordReadError, words.TooComplex):
+        guard.read(statement(GOOD), limits=limits)
+    assert reaped.is_set(), "the read never reaped its child: the race was not driven"
+    assert signalled == [], f"a monitor signalled a reaped child's process group: {signalled}"
