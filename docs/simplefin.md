@@ -20,6 +20,12 @@ logged: it is registered with the redactor the moment it is read. A token Bridge
 already used) gets the message *SimpleFIN Bridge didn't accept this token. It may be mistyped or already used: create a
 new one at SimpleFIN Bridge.*
 
+**Under Hermes** (the plugin's report jobs, whose entry script sets `HERMES_FINANCE_CREDENTIAL_SOURCE=hermes`) the
+Plaid and AI keys come from Hermes and the secrets file is not their source. The access link is the exception: it has
+no Hermes credential name, so it still lives in this file, and the daily job's `finance sync --scheduled` reads it
+there. That is what makes the daily SimpleFIN request happen. Connect, reconnect or remove SimpleFIN in the app: a
+process that takes its keys from Hermes reads the saved link but does not write the secrets file.
+
 ## Confirm the account types
 
 SimpleFIN does not send an account type, so the app guesses one from the account's name, whether it carries holdings,

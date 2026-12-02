@@ -361,8 +361,8 @@ def claim(conn: sqlite3.Connection, token: str, transport: simplefin.Transport |
     """Trade a setup token, keep the access URL in secretstore, and fetch the newest 89-day window for the confirm
     sheet. One request is counted before it is made. A token that can't be claimed never touches the store."""
     if config.hermes_credentials():
-        raise SimpleFinRefused("SimpleFIN keeps its access link in this app's secrets file, which isn't used while "
-                               "the keys come from Hermes.")
+        raise SimpleFinRefused("Connect or retry SimpleFIN in the app: a process that takes its keys from Hermes "
+                               "reads the saved access link but never writes the secrets file.")
     _check(conn, "confirm")
     url = simplefin.claim(token, transport=transport, resolve=resolve)
     secretstore.write({secretstore.SIMPLEFIN: url})
@@ -406,8 +406,8 @@ def retry(conn: sqlite3.Connection, transport: simplefin.Transport | None = None
     made, exactly like a claim; a failure leaves the URL stored, so the same retry can run again. Never asks for a new
     setup token."""
     if config.hermes_credentials():
-        raise SimpleFinRefused("SimpleFIN keeps its access link in this app's secrets file, which isn't used while "
-                               "the keys come from Hermes.")
+        raise SimpleFinRefused("Connect or retry SimpleFIN in the app: a process that takes its keys from Hermes "
+                               "reads the saved access link but never writes the secrets file.")
     if connected(conn):
         raise SimpleFinRefused("SimpleFIN is already connected.")
     url = access_url()

@@ -13,8 +13,10 @@ written atomically (a temp file in the same directory, then a rename). Values ar
 printed and never logged: status() says only whether a key is set, and every value read or written is registered with
 redact so it's scrubbed from any output that could carry it. A backup of the database never includes this file.
 
-Hermes mode (config.hermes_credentials(), catalog rule 11): the keys are kept in Hermes. Then this file is never opened
-or looked at: read() is empty, write() is refused, and status() says what Hermes has.
+Hermes mode (config.hermes_credentials(), catalog rule 11): the Plaid, Alpaca and AI keys are kept in Hermes. This file
+is then opened for one key only, the SimpleFIN access link: it has no Hermes credential name, so this file is its only
+home and a sync run by a Hermes job has to read it. read() returns just that line, write() is refused (the app, not a
+Hermes-run job, saves the link), and status() says what Hermes has plus whether the link is set.
 """
 
 from __future__ import annotations
@@ -55,10 +57,15 @@ def shown_path(p: Path | None = None) -> str:
 
 
 def read() -> dict[str, str]:
-    if config.hermes_credentials():
-        return {}
+    """The secrets file's values; in Hermes mode, only the SimpleFIN access link.
+
+    The link has no Hermes credential name, so this file is its only home and the daily Hermes job must read it. The
+    Plaid, Alpaca and AI keys never come from here in Hermes mode (config.key_values() reads those from Hermes).
+    """
     p = path()
     values = config.parse_env_file(p) if p.exists() else {}
+    if config.hermes_credentials():
+        values = {SIMPLEFIN: values[SIMPLEFIN]} if values.get(SIMPLEFIN) else {}
     for k, v in values.items():
         if k != "PLAID_ENV":
             redact.register(v)
@@ -121,8 +128,9 @@ def write(updates: dict[str, str | None]) -> None:
 
 def status() -> dict:
     """What the Settings page may know: which keys are set (never a value) and where they're kept."""
-    if config.hermes_credentials():   # no file is looked at
+    if config.hermes_credentials():   # the keys are Hermes's; the file is opened for the SimpleFIN link only
         values = config.key_values()
+        link = simplefin_url()
         plaid_set = bool(values.get("PLAID_CLIENT_ID") and values.get("PLAID_SECRET"))
         return {
             "path": "Hermes",
@@ -131,8 +139,8 @@ def status() -> dict:
             "ai_key": {"set": bool(values.get(AI_KEY)), "where": "Hermes"},
             "alpaca": {"set": bool(values.get("APCA_API_KEY_ID") and values.get("APCA_API_SECRET_KEY")),
                        "where": "Hermes"},
-            # SimpleFIN's access link has no Hermes credential name: in Hermes mode the local secrets file is not read
-            "simplefin": {"set": False, "where": None},
+            # the access link has no Hermes credential name, so it stays in this app's secrets file even here
+            "simplefin": {"set": bool(link), "where": shown_path() if link else None},
         }
     env_file = config.env_file_path()
     env_values = config.parse_env_file(env_file) if env_file.exists() else {}
