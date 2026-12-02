@@ -52,33 +52,55 @@ def kids():
     return usage.ru_utime + usage.ru_stime
 '''
 
-# The guard's read child runs in a session of its own, so a harness timeout that kills only this process's group leaves
-# it running (for up to its 120 s CPU budget / 360 s wall clock, holding a slot and up to 786 MB). This process is the
-# only one that knows its pid: it records the pid of every process it starts in its own session, and `_run` kills those
-# groups on a timeout.
-_RECORD_GUARD_PID = r'''
+# The guard puts its read child in a session of its own (`start_new_session=True`), so a harness timeout that killed
+# only this process's group left it running for up to its 120 s CPU budget / 360 s wall clock, holding a read slot and
+# up to 786 MB. A pid recorded in a file is not ownership of that child: once `guard.read` has reaped it the number can
+# be reused, and a timeout that lands before the record is written misses it. Here the read child stays in this
+# process's group instead -- the group `_run` created for this process -- so `_run` owns one group from spawn to reap,
+# signals that group through the `Popen` it still holds (un-reaped, so the id cannot be reused), and never signals a
+# number from a file. `guard._kill` is the guard's own abort (a timeout, the memory sampler): it signals only the child
+# it owns, so the harness stays the group's one owner.
+_SAME_GROUP = r'''
 _real_popen = subprocess.Popen
 
 
-def _record_guard(args, *a, **kw):
-    """Start a process, then record its pid if it was put in a session of its own: that is the guard's read child.
+def _same_group(args, *a, **kw):
+    """Start the guard's read child in this process's group, not in a session of its own."""
+    kw.pop("start_new_session", None)
+    return _real_popen(args, *a, **kw)
 
-    The memory sampler's `ps` (a `subprocess.run` every 50 ms) is not one, and must not be killed by group.
-    """
-    proc = _real_popen(args, *a, **kw)
-    if kw.get("start_new_session"):
+
+def _kill_own(proc):
+    """The guard's own abort (a timeout, the memory sampler): the child it owns, not the harness's whole group."""
+    proc.kill()
+
+
+subprocess.Popen = _same_group
+guard._kill = _kill_own
+'''
+
+# For a test to look at, never for cleanup: the pid of each read child this process starts, in a sidecar next to the
+# PDF. Cleanup above cannot read it, so a missing or duplicated line cannot make it signal the wrong thing.
+_NOTE = r'''
+_started = subprocess.Popen
+
+
+def _noted(args, *a, **kw):
+    """Start the process, and note the pid when the command is the guard's read child (`-I -c <CHILD> ...`)."""
+    proc = _started(args, *a, **kw)
+    if isinstance(args, list) and "-I" in args and "-c" in args:
         try:
-            with open(os.environ["ROUND3_GUARD_PIDS"], "a", encoding="ascii") as fh:
+            with open(sys.argv[1] + ".reader-pids", "a", encoding="ascii") as fh:
                 fh.write(f"{proc.pid}\n")
-        except (KeyError, OSError):
+        except (OSError, IndexError):
             pass
     return proc
 
 
-subprocess.Popen = _record_guard
+subprocess.Popen = _noted
 '''
 
-_CHILD = _CHILD_HEAD + _RECORD_GUARD_PID + r'''
+_CHILD = _CHILD_HEAD + _SAME_GROUP + r'''
 raw = open(sys.argv[1], "rb").read()
 started, cpu, child_cpu = time.monotonic(), time.process_time(), kids()
 try:
@@ -96,19 +118,37 @@ print(json.dumps({"outcome": outcome, "wall": time.monotonic() - started,
 '''
 
 
-def _kill_recorded(pids: Path) -> None:
-    """SIGKILL the process group of every read child a timed-out harness child started; quiet if one is already gone.
+def _kill_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the group `proc` leads, while `proc` is still un-reaped: until it is, neither its pid nor its group id
+    can be reused, so the signal can only reach the tree this `_run` call created."""
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        proc.kill()
 
-    A guard child is a session leader of its own (`start_new_session`), so it survives the harness child's group kill
-    and is reparented when that child dies -- and while it runs, its pid cannot be reused. The harness child only
-    reaches its own cleanup on a clean exit, where `guard.read` has already waited for the read child: a timeout is
-    the one path where a recorded pid can still be live.
-    """
-    if os.name != "posix" or not pids.exists():
-        return
-    for token in pids.read_text(encoding="ascii").split():
-        with contextlib.suppress(ValueError, ProcessLookupError, PermissionError):
-            os.killpg(int(token), signal.SIGKILL)
+
+def _reap(proc: subprocess.Popen, bound: float = 10.0) -> None:
+    """Reap `proc` after `_kill_group`, within `bound` seconds: a drain that never ends must fail the test, not hang."""
+    try:
+        proc.communicate(timeout=bound)
+    except subprocess.TimeoutExpired:
+        for stream in (proc.stdout, proc.stderr):
+            with contextlib.suppress(Exception):
+                stream.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=bound)
+        pytest.fail(f"the harness child did not drain within {bound:.0f} s of its group kill")
+
+
+def _reader_pid_file(pdf: Path) -> Path:
+    """Where the harness child notes the pid of each read child it starts: for a test to observe, never to signal."""
+    return pdf.with_name(pdf.name + ".reader-pids")
+
+
+def _reader_pids(pdf: Path) -> list[int]:
+    path = _reader_pid_file(pdf)
+    return [int(token) for token in path.read_text(encoding="ascii").split()] if path.exists() else []
 
 
 def _gone(pid: int) -> bool:
@@ -130,30 +170,28 @@ def _run(tmp_path, raw: bytes, mode: str, deadline: float, name: str = "case"):
     `cpu` is the parent-side time (`process_time` of this child process, not of the guard's own read child): that is
     the share these tests bound. The child raises the read clock (its files pass the content caps), so a loaded
     machine cannot turn the read into a refusal ahead of the step under test; a regression is killed at `deadline`
-    instead of hanging the suite. A timeout also kills the read child the harness child recorded (above).
+    instead of hanging the suite.
+
+    This call creates the child's session, and the child keeps the guard's read child in it (`_SAME_GROUP`), so the
+    tree has one owner: on a timeout this side kills that one group through the `Popen` it still holds -- before
+    reaping it -- and a reader that was already reaped is never signalled.
     """
     pdf = tmp_path / f"{name}.pdf"
     pdf.write_bytes(raw)
     script = tmp_path / "round3_child.py"
     script.write_text(_CHILD)
-    pids = tmp_path / f"{name}.guard-pids"
     with contextlib.suppress(FileNotFoundError):
-        pids.unlink()               # a second run under the same name starts with nothing recorded
+        _reader_pid_file(pdf).unlink()      # a second run under the same name starts with nothing noted
     env = {"PYTHONPATH": SRC, "PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path),
-           "PYTHONDONTWRITEBYTECODE": "1", "ROUND3_GUARD_PIDS": str(pids)}
+           "PYTHONDONTWRITEBYTECODE": "1"}
     kwargs = {"start_new_session": True} if os.name == "posix" else {}
     proc = subprocess.Popen([sys.executable, str(script), str(pdf), mode], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, **kwargs)
     try:
         out, err = proc.communicate(timeout=deadline)
     except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-        _kill_recorded(pids)
-        proc.communicate()
+        _kill_group(proc)
+        _reap(proc)
         return None
     if proc.returncode != 0:
         pytest.fail(f"the {mode} child failed: {err.decode()[-800:]}")
@@ -161,6 +199,16 @@ def _run(tmp_path, raw: bytes, mode: str, deadline: float, name: str = "case"):
 
 
 PACE_DEADLINE = 60.0    # the pace read: one page, about 0.3 s here; still running past this, the guard never returns
+OUTER_CAP = 120.0      # the fixed ceiling on any one harness deadline, whatever the pace read measured
+
+
+def _outer(budget: float, pace: float) -> float:
+    """The harness deadline for one run: twice its load-relative budget, but never past `OUTER_CAP`.
+
+    `pace` is measured on the machine, so one slow baseline read would otherwise stretch every later deadline without
+    bound. A stuck read must fail here, in seconds, not at the CI job's timeout.
+    """
+    return min(2 * budget * pace, OUTER_CAP)
 
 
 def _pace(tmp_path) -> float:
@@ -178,14 +226,16 @@ def _one(tmp_path, raw: bytes, mode: str, budget: float, name: str):
     """One preview / ai_view under a time budget (wall seconds on an unloaded machine) scaled by the measured pace.
 
     Two separate bounds, so a slow runner fails neither and a regression still fails one: the run's own wall time
-    must fit `budget x pace`, and a run still going at twice that is killed and fails as stuck (a read that never
-    returns is caught in seconds, not at the job's limit). Absolute bounds lost to a runner 3.3x slower than usual
-    (Nightly 45902688036: "runs_6000 ai_view was still running after 30 s").
+    must fit `budget x pace`, and a run still going at twice that -- or at `OUTER_CAP`, whichever comes first -- is
+    killed and fails as stuck (a read that never returns is caught in seconds, not at the job's limit). Absolute
+    bounds lost to a runner 3.3x slower than usual (Nightly 45902688036: "runs_6000 ai_view was still running after
+    30 s").
     """
     pace = _pace(tmp_path)
     allowed = budget * pace
-    answer = _run(tmp_path, raw, mode, 2 * allowed, name)
-    assert answer is not None, (f"{name} {mode} was still running after {2 * allowed:.0f} s ({budget} s at pace "
+    outer = _outer(budget, pace)
+    answer = _run(tmp_path, raw, mode, outer, name)
+    assert answer is not None, (f"{name} {mode} was still running after {outer:.0f} s ({budget} s at pace "
                                 f"{pace:.1f}): the request thread is stuck")
     assert not answer["outcome"].startswith("error:"), answer["outcome"]
     assert answer["wall"] < allowed, (f"{name} {mode} took {answer['wall']:.1f} s, past its {budget} s budget at pace "
@@ -341,9 +391,35 @@ def test_a_plain_statement_is_unchanged(conn):
 
 # ---------------------------------------------------------------- 5. a harness timeout reaps the read child
 
-_HANGING_CHILD = _CHILD_HEAD + _RECORD_GUARD_PID + r'''
+# The two regression shims: on this branch the read child joins the harness's own group (`_SAME_GROUP`), so the group
+# kill in `_run` reaches it whether or not anything was written down. The fail-first run of these two tests (dece5ea,
+# see the card) swaps the shims for that commit's record-a-pid design, which is what makes them fail there.
+_REAPED_SHIM = _SAME_GROUP
+_LATE_SHIM = _SAME_GROUP
+
+_HANGING_CHILD = _CHILD_HEAD + _SAME_GROUP + _NOTE + r'''
 guard.CHILD = "import sys, time\nsys.stdin.buffer.read()\ntime.sleep(600)\n"
 guard.read(b"%PDF-1.7")         # blocks here: the read child sleeps far past any deadline set below
+time.sleep(600)
+'''
+
+# Test (a): a whole read completes -- `guard.read` starts its child and reaps it -- and then the harness child hangs.
+# The reader's number is in the sidecar, and it is dead by the time cleanup runs. Cleanup must never signal it.
+_REAPED_THEN_HANG = _CHILD_HEAD + _REAPED_SHIM + _NOTE + r'''
+raw = open(sys.argv[1], "rb").read()
+parse_statement(None, raw, today=date(2026, 11, 24))
+time.sleep(600)
+'''
+
+# Test (b): the read starts a quarter second before the harness deadline, the window in which the old design had not
+# recorded the child yet. `_LATE_SHIM` on dece5ea delays that record past the deadline; here the child is already in
+# the harness's group, so nothing has to be written down for cleanup to reach it.
+_LATE_START = _CHILD_HEAD + _LATE_SHIM + _NOTE + r'''
+spawn_at = float(open(sys.argv[1] + ".spawn-at", encoding="ascii").read())
+while time.time() < spawn_at:
+    time.sleep(0.01)
+guard.CHILD = "import sys, time\nsys.stdin.buffer.read()\ntime.sleep(600)\n"
+guard.read(b"%PDF-1.7")         # the read child starts just before the deadline, then both wait
 time.sleep(600)
 '''
 
@@ -352,9 +428,9 @@ time.sleep(600)
 def test_a_harness_timeout_does_not_leave_the_read_child_running(tmp_path, monkeypatch):
     """L3: the harness killed its own session, but the guard's read child is a session of its own and ran on.
 
-    It outlives the test for up to its 120 s CPU budget / 360 s wall clock, holding a read slot and up to 786 MB. The
-    harness child now records each process it starts, and a timeout kills those groups too. The deadline is a multiple
-    of one cheap round trip measured here, so the read child has started (and been recorded) before it fires, on a
+    It outlived the test for up to its 120 s CPU budget / 360 s wall clock, holding a read slot and up to 786 MB. The
+    read child now stays in the group this `_run` call created, and a timeout kills that group before reaping it. The
+    deadline is a multiple of one cheap round trip measured here, so the read child has started before it fires, on a
     slow runner as well.
     """
     baseline = _run(tmp_path, statement([("05/03/2024", "Coffee", "10.00", "", "90.00")]), "ai_view", PACE_DEADLINE,
@@ -363,9 +439,64 @@ def test_a_harness_timeout_does_not_leave_the_read_child_running(tmp_path, monke
     monkeypatch.setattr(sys.modules[__name__], "_CHILD", _HANGING_CHILD)
     deadline = max(3.0, 5 * baseline["wall"])
     assert _run(tmp_path, b"%PDF-1.7", "preview", deadline, "hang") is None, "the harness child did not hang"
-    pids = tmp_path / "hang.guard-pids"
-    assert pids.exists(), "the harness child never started the guard's read child"
-    recorded = [int(pid) for pid in pids.read_text(encoding="ascii").split()]
-    assert len(recorded) == 1, recorded        # one read, one read child
-    strays = [pid for pid in recorded if not _gone(pid)]
+    started = _reader_pids(tmp_path / "hang.pdf")
+    assert len(started) == 1, f"the harness child never started the guard's read child: {started}"
+    strays = [pid for pid in started if not _gone(pid)]
     assert strays == [], f"the harness timeout left read child(s) {strays} running"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and os.kill are POSIX")
+def test_a_reader_reaped_before_a_timeout_is_never_signalled(tmp_path, monkeypatch):
+    """A recorded pid is history, not ownership: the old cleanup killpg'd every number in its file at a timeout, and
+    by then this reader had been reaped by `guard.read`, so the number could belong to anything.
+
+    Here the read completes (the reader is reaped: checked), the harness child then hangs, and cleanup runs. No
+    `os.killpg`/`os.kill` from this process may carry the dead reader's number.
+    """
+    monkeypatch.setattr(sys.modules[__name__], "_CHILD", _REAPED_THEN_HANG)
+    signalled: list[int] = []
+    real_killpg, real_kill = os.killpg, os.kill
+
+    def killpg(pgid, sig):
+        signalled.append(pgid)
+        return real_killpg(pgid, sig)
+
+    def kill(pid, sig):
+        if sig:                                    # signal 0 is the liveness probe in `_gone`, not a signal
+            signalled.append(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(os, "kill", kill)
+    small = statement([("05/03/2024", "Coffee", "10.00", "", "90.00")])
+    assert _run(tmp_path, small, "preview", 8.0, "reaped") is None, "the harness child did not hang"
+    pids = _reader_pids(tmp_path / "reaped.pdf")
+    assert len(pids) == 1, f"the harness child never started the guard's read child: {pids}"
+    stale = pids[0]
+    assert _gone(stale), "the read child had not been reaped before the timeout: this proves nothing"
+    assert stale not in signalled, f"cleanup signalled the reaped reader's pid {stale} (signalled: {signalled})"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and os.kill are POSIX")
+def test_a_harness_timeout_reaps_a_reader_started_just_before_it_fires(tmp_path, monkeypatch):
+    """The window the old design missed: a timeout that lands after the read child starts and before its record lands.
+
+    The child waits until a quarter second before the deadline, then starts a read that never answers. On the old
+    harness the record was written after a delay, so cleanup found nothing and the reader ran on; here the reader is
+    already in the harness's group, and the group kill ends it.
+    """
+    monkeypatch.setattr(sys.modules[__name__], "_CHILD", _LATE_START)
+    deadline = 6.0
+    (tmp_path / "late.pdf.spawn-at").write_text(f"{time.time() + deadline - 0.25:.3f}", encoding="ascii")
+    assert _run(tmp_path, b"%PDF-1.7", "preview", deadline, "late") is None, "the harness child did not hang"
+    pids = _reader_pids(tmp_path / "late.pdf")
+    assert len(pids) == 1, f"the harness child never started the guard's read child: {pids}"
+    assert _gone(pids[0]), f"the harness timeout left read child {pids[0]} running"
+
+
+def test_the_harness_deadline_has_a_fixed_outer_cap():
+    """`2 x budget x pace` grew with the pace read: one slow baseline stretched every later deadline without bound,
+    so a stuck read ran until the CI job's timeout. The cap is fixed, and only ever lowers the deadline."""
+    assert _outer(20, 1.5) == 60.0
+    assert _outer(45, 10.0) == OUTER_CAP
+    assert _outer(45, 1e6) == OUTER_CAP

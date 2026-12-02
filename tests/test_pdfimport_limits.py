@@ -633,11 +633,6 @@ def _child_with(body: str) -> str:
     return guard.CHILD[: -len(_CHILD_CALL)] + body
 
 
-def _quietly(fn, *args):
-    with contextlib.suppress(OSError):
-        fn(*args)
-
-
 def test_the_time_limit_is_ten_cpu_seconds_with_a_thirty_second_wall_clock(monkeypatch):
     assert guard.LIMITS.seconds == 10.0
     if os.name == "posix":
@@ -747,15 +742,36 @@ def test_a_read_the_machine_slows_down_is_not_refused_under_its_cpu_budget(monke
     limits = dataclasses.replace(guard.LIMITS, seconds=3.0)     # a 9 s clock: the read (~0.3 s CPU) has 5.5 s of it
     pause = limits.seconds + 0.5
     real_popen = subprocess.Popen
+    paused: list[Paused] = []
 
     class Paused(real_popen):
         def __init__(self, args, *a, **kw):
             super().__init__(args, *a, **kw)
             if isinstance(args, list) and guard.CHILD in args:
+                self._let_go = threading.Event()
                 os.kill(self.pid, signal.SIGSTOP)
-                threading.Timer(pause, _quietly, (os.kill, self.pid, signal.SIGCONT)).start()
+                self._resumer = threading.Thread(target=self._resume, daemon=True)
+                self._resumer.start()
+                paused.append(self)
+
+        def _resume(self):
+            """Let the stopped child go after `pause`, through this handle and only while it is un-reaped.
+
+            A timer holding `os.kill(pid, SIGCONT)` outlived the child: if `guard.read` had already waited it, the
+            number could belong to another process. `send_signal` polls the handle first and does nothing once the
+            child is gone, and the test cancels and joins this thread in a `finally` before returning.
+            """
+            if self._let_go.wait(pause):
+                return
+            with contextlib.suppress(OSError):
+                self.send_signal(signal.SIGCONT)
 
     monkeypatch.setattr(guard.subprocess, "Popen", Paused)
-    wall, exc = _within(lambda: guard.read(statement(GOOD), limits=limits), 2 * guard.wall_clock(limits))
+    try:
+        wall, exc = _within(lambda: guard.read(statement(GOOD), limits=limits), 2 * guard.wall_clock(limits))
+    finally:
+        for child in paused:            # no SIGCONT in flight once the test returns: cancel, then join
+            child._let_go.set()
+            child._resumer.join(5)
     assert exc is None, repr(exc)
     assert wall >= pause - 0.05, f"{wall:.2f} s: the child was never held, so this proved nothing"
