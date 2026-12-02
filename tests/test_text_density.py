@@ -16,12 +16,19 @@ from cdp import Chrome, Server, find_chrome, tap
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
 WIDTHS = [360, 390, 430, 768, 1024, 1280, 1440]
 
+# A fixed day, never date.today(): the budget tests need rows with AND without bills still due (the features DB has no
+# row with a bill due on the last days of a month), and on the 29th or 30th the overview's "Left to spend" card carries
+# no bills trigger. 2026-10-15 has four capped rows with bills still due and thirty without. It stays in October because
+# test_card_headers_stay_one_line names "Spent in October": a November day would quietly switch that check off. The
+# page's clock is pinned to the day too (the chrome fixture), so the month it draws is the month the fixture has.
+TODAY = date(2026, 10, 15)
+
 
 @pytest.fixture(scope="module")
 def site(tmp_path_factory):
     path = tmp_path_factory.mktemp("density") / "finance.db"
-    gate_dbs.build("features", path, date.today())
-    srv = Server(path, today=date.today())
+    gate_dbs.build("features", path, TODAY)
+    srv = Server(path, today=TODAY)
     try:
         yield srv
     finally:
@@ -31,6 +38,7 @@ def site(tmp_path_factory):
 @pytest.fixture(scope="module")
 def chrome():
     with Chrome() as b:
+        b.pin_clock(TODAY)   # the page reads its month from the browser clock: the server uses the same day
         yield b
 
 
@@ -293,9 +301,9 @@ def test_manual_loan_freshness_remains_visible(chrome, tmp_path):
     path = tmp_path / "freshness.db"
     conn = db.connect(path)
     manual.create(conn, {"kind": "loan", "subtype": "personal", "name": "Freshness loan", "institution": "Fixture lender",
-                         "balance": 500, "original_amount": 1000, "monthly_payment": 100}, date.today())
+                         "balance": 500, "original_amount": 1000, "monthly_payment": 100}, TODAY)
     conn.close()
-    srv = Server(path, today=date.today())
+    srv = Server(path, today=TODAY)
     try:
         go(chrome, srv, "accounts", 1440)
         row = chrome.js("""[...document.querySelectorAll('#page .account-entry')]
