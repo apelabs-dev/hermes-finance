@@ -57,9 +57,22 @@ window.fetch = (url, opts) => {
     window.__calls.push([u, opts && opts.body ? JSON.parse(opts.body) : null]);
     return json(200, {link_token: 'link-update'});
   }
+  if (u.startsWith('/api/accounts')) {
+    window.__calls.push(['/api/accounts', null]);   // recorded, then the real server answers
+    return _fetch(url, opts);
+  }
   if (u.startsWith('/api/link_token')) {
     window.__calls.push([u, opts && opts.body ? JSON.parse(opts.body) : null]);
     return json(200, {link_token: 'link-test'});
+  }
+  if (u.startsWith('/api/exchange/verify') || u.startsWith('/api/exchange/decline')) {
+    const body = JSON.parse(opts.body);
+    window.__calls.push([u.split('?')[0], body]);
+    if (u.startsWith('/api/exchange/verify')) {
+      return json(200, {item_id: body.item_id, institution_name: 'Chase', sync: 'Chase: +0 ~0 -0',
+                        sync_ok: true});
+    }
+    return json(200, {ok: true});
   }
   if (u.startsWith('/api/exchange')) {
     const body = JSON.parse(opts.body);
@@ -68,11 +81,15 @@ window.fetch = (url, opts) => {
       return json(200, {item_id: 'item_stub', institution_name: 'Chase',
                         sync: 'Chase: +0 ~0 -0', sync_ok: true});
     }
+    // an Item that Plaid has not confirmed yet is stored first, and its question names that Item
+    const pending = !!(body.metadata && body.metadata.institution.institution_id === 'ins_pending');
     return json(409, {
       error: 'These accounts are already connected through Chase. If this is a different login (e.g. a joint ' +
-             'account), connect it anyway; otherwise use Reconnect.',
+             'account), connect it anyway; otherwise use Reconnect. Continuing can count shared accounts twice ' +
+             'in your totals.',
       code: 'possible_same_login', connection_label: 'Chase',
-      overlapping: [{name: 'Everyday Checking', mask: '1234'}]});
+      overlapping: [{name: 'Everyday Checking', mask: '1234'}],
+      attempt_id: 7, attempt_token: 'tok-one-use', pending_item_id: pending ? 'item_stub' : null});
   }
   return _fetch(url, opts);
 };
@@ -97,6 +114,11 @@ def site(tmp_path_factory):
             """INSERT INTO accounts (account_id, item_id, name, mask, type, subtype, current_balance, iso_currency,
                    updated_at) VALUES ('acc_nova_chk2', 'demo_nova_2', 'Second Login Checking', '5150',
                    'depository', 'checking', 750.0, 'USD', ?)""", (db.now(),))
+        # A connection whose evidence is not resolved yet (issue #41): stored, out of totals, with Check again.
+        conn.execute(
+            """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, products,
+                   created_at) VALUES ('demo_harbor_pending', 'ins_demo_harbor', 'Harbor',
+                   'access-production-demo-harbor', 'pending_verification', '["transactions"]', ?)""", (db.now(),))
     conn.close()
     srv = Server(path, today=today)
     yield srv
@@ -227,6 +249,7 @@ def test_an_overlap_asks_connect_anyway_and_reposts_the_same_token(browser, site
     assert "These accounts are already connected" in text, text
     assert "through Chase" in text and "Connect anyway" in text and "Cancel" in text, text
     assert "Everyday Checking" in text and "1234" in text, text
+    assert "twice" in text, text                 # says plainly that continuing can double-count shared accounts
     exchanges = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]
     assert len(exchanges) == 1 and exchanges[0][1]["confirm_overlap"] is False
     assert exchanges[0][1]["public_token"] == "public-test"
@@ -237,7 +260,72 @@ def test_an_overlap_asks_connect_anyway_and_reposts_the_same_token(browser, site
     exchanges = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]
     assert len(exchanges) == 2, exchanges
     assert exchanges[1][1]["confirm_overlap"] is True and exchanges[1][1]["public_token"] == "public-test"
+    # the answer presents that exact question: its id and its one-use token (the server refuses anything else)
+    assert exchanges[1][1]["attempt_id"] == 7 and exchanges[1][1]["attempt_token"] == "tok-one-use"
     assert browser.js("window.__reloads") == 1        # the page would refresh to show the new connection
+    assert browser.problems() == []
+
+
+def test_cancel_answers_the_question_with_a_decline(browser, site):
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0")
+    click(browser, "Add another account")
+    settle(browser)
+    browser.js(f"window.__finish('public-test', {OVERLAP_META}, false)")
+    settle(browser, 2)
+
+    click(browser, "Cancel")
+    settle(browser, 2)
+
+    declines = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/decline"]
+    assert len(declines) == 1, declines
+    assert declines[0][1]["attempt_id"] == 7 and declines[0][1]["attempt_token"] == "tok-one-use"
+    assert declines[0][1]["item_id"] is None          # no Item was stored: the question came before the exchange
+    assert browser.problems() == []
+
+
+PENDING_META = """({institution: {institution_id: 'ins_pending', name: 'Harbor'},
+  accounts: [{id: 'link_acc', mask: '2222', name: 'Harbor Checking', subtype: 'checking'}]})"""
+
+
+def test_a_stored_pending_item_is_confirmed_through_verify(browser, site):
+    """The 409 can name an Item the server already stored but did not activate; Connect anyway must then answer that
+    Item through verify, never re-post the public token it already used."""
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__link.exits = 0; window.__reloads = 0")
+    click(browser, "Add another account")
+    settle(browser)
+    browser.js(f"window.__finish('public-test', {PENDING_META}, false)")
+    settle(browser, 2)
+
+    assert "These accounts are already connected" in browser.js("document.querySelector('#sheet').innerText")
+    click(browser, "Connect anyway")
+    settle(browser, 2)
+
+    verifies = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/verify"]
+    assert len(verifies) == 1, verifies
+    assert verifies[0][1] == {"item_id": "item_stub", "confirm_overlap": True,
+                              "attempt_id": 7, "attempt_token": "tok-one-use"}
+    assert len([c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]) == 1   # token not re-posted
+    calls = browser.js("window.__calls")
+    at = next(i for i, c in enumerate(calls) if c[0] == "/api/exchange/verify")
+    assert any(c[0] == "/api/accounts" for c in calls[at + 1:]), calls   # re-rendered in place
+    assert browser.js("window.__reloads") == 0                    # …not with a page reload
+    assert browser.problems() == []
+
+
+def test_a_pending_connection_says_so_and_offers_check_again(browser, site):
+    accounts(browser, site)
+    browser.js("window.__calls = []")
+    row = browser.js("[...document.querySelectorAll('#page .conn')].find((r) => r.querySelector('b')"
+                     ".textContent === 'Harbor').innerText")
+    assert "Waiting for verification" in row and "not in totals" in row, row
+    browser.js("document.querySelector('#page .conn button[data-verifyitem]').click()")
+    settle(browser, 2)
+    verifies = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/verify"]
+    assert len(verifies) == 1 and verifies[0][1]["item_id"] == "demo_harbor_pending"
     assert browser.problems() == []
 
 
@@ -267,5 +355,5 @@ def test_two_logins_at_one_bank_read_as_two_connections(browser, site):
     assert "Nova" in side and "Nova · login 2" in side, side
     browser.js(OPEN_LINK_SHEET)
     names = browser.js("[...document.querySelectorAll('#sheet .duplist .conn .grow b')].map((b) => b.textContent)")
-    assert sorted(names) == ["Chase", "Nova", "Nova · login 2", "U.S. Bank"], names
+    assert sorted(names) == ["Chase", "Harbor", "Nova", "Nova · login 2", "U.S. Bank"], names
     assert browser.problems() == []

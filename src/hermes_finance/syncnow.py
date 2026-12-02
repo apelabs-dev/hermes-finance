@@ -165,9 +165,12 @@ def _log_refresh(conn: sqlite3.Connection, item_ids: list[str]) -> None:
 
 
 def _items(conn: sqlite3.Connection, item_id: str | None) -> list[sqlite3.Row]:
+    from .sync import PENDING_VERIFICATION   # a linked Item whose evidence is unresolved: not a sync target
     q, args = "SELECT * FROM items WHERE removed_at IS NULL AND provider = 'plaid'", ()
-    if item_id is not None:
+    if item_id is not None:   # an explicit ask reaches sync_item, which answers VERIFICATION_PENDING for such an Item
         q, args = q + " AND item_id = ?", (item_id,)
+    else:
+        q = q + f" AND status <> '{PENDING_VERIFICATION}'"
     rows = conn.execute(q + " ORDER BY created_at", args).fetchall()
     if item_id is not None and not rows:
         raise UnknownItem(f"no connected bank with item_id {str(item_id)[:80]!r}")

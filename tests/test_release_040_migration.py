@@ -128,13 +128,13 @@ def migrated(request, data_dir, tmp_path):
     conn.close()
 
 
-def test_schema_version_is_26():
-    assert db.SCHEMA_VERSION == 26, "this proof follows the current schema; update it with the next migration"
+def test_schema_version_is_27():
+    assert db.SCHEMA_VERSION == 27, "this proof follows the current schema; update it with the next migration"
 
 
 def test_every_start_keeps_every_row_and_ends_with_the_36_built_ins(migrated):
     start, old, conn = migrated
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 26, start
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 27, start
     after = counts(conn)
     for table, n in old["counts"].items():
         assert after.get(table) == n, f"{start}: table {table} had {n} rows, has {after.get(table)}"

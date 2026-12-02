@@ -68,6 +68,10 @@ V22_COLUMNS = {("manual_accounts", "currency"): ("TEXT", 0, None)}
 # and on to 26 (Link, issue #41): link_attempts gains accounts (the accounts Link reported; NULL on every old row)
 V26_CHANGED = {("table", "link_attempts")}
 V26_COLUMNS = {("link_attempts", "accounts"): ("TEXT", 0, None)}
+# v27 adds the question's binding columns to the same table (all nullable, all TEXT)
+V27_COLUMNS = {("link_attempts", c): ("TEXT", 0, None) for c in
+               ("owner", "challenge_hash", "challenge_expires_at", "public_token_hash", "evidence_hash",
+                "settled_at", "settled_how")}
 ADDED_OBJECTS = {"chat": {("table", "rule_deletions"), ("trigger", "trg_classifications_detached_changed")} | V21_OBJECTS,
                  "rules": V21_OBJECTS}
 CHANGED_OBJECTS = {"chat": {("table", "classifications")} | V21_CHANGED,
@@ -368,7 +372,7 @@ def _assert_converged(conn: sqlite3.Connection, lane: str, before: dict, fresh: 
                                               CHANGED_OBJECTS[lane] | V20_OBJECTS | V22_CHANGED | V25_CHANGED
                                               | V26_CHANGED | {("table", "categories"), ("table", "goals")})
     columns = {**{k: v[:3] for k, v in ADDED_COLUMNS[lane].items()}, **V16_COLUMNS, **V17_COLUMNS, **V22_COLUMNS,
-               **V23_COLUMNS, **V24_COLUMNS, **V26_COLUMNS}
+               **V23_COLUMNS, **V24_COLUMNS, **V26_COLUMNS, **V27_COLUMNS}
     for kind, table in (CHANGED_OBJECTS[lane] | V20_OBJECTS | V22_CHANGED | V25_CHANGED
                         | V26_CHANGED | {("table", "categories"), ("table", "goals")}):
         if kind != "table":

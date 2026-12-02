@@ -8,6 +8,7 @@ never upgrades it; a fresh v26 database has the same shape.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -16,6 +17,12 @@ import pytest
 from hermes_finance import db, tooldefs
 
 V25 = (Path(__file__).parent / "fixtures" / "schema_v25.sql").read_text()
+
+
+def _ddl(conn: sqlite3.Connection, name: str) -> str:
+    """The table's shape: comments and whitespace are documentation and may change, the columns may not."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
+    return " ".join(re.sub(r"--[^\n]*", "", sql).split())
 
 
 def _v25_db(path: Path) -> None:
@@ -35,7 +42,7 @@ def _rows(conn: sqlite3.Connection, cols: dict[str, list[str]]) -> dict[str, lis
             for t, c in cols.items()}
 
 
-def test_v25_upgrades_to_v26_and_keeps_every_row(tmp_path):
+def test_v25_upgrades_and_keeps_every_row(tmp_path):
     path = tmp_path / "v25.db"
     _v25_db(path)
     raw = sqlite3.connect(path)
@@ -49,10 +56,10 @@ def test_v25_upgrades_to_v26_and_keeps_every_row(tmp_path):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 26
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION >= 26
     assert _rows(conn, cols) == before                       # every table, every row, every value: unchanged
     link_cols = [r[1] for r in conn.execute("PRAGMA table_info(link_attempts)")]
-    assert link_cols[-1] == "accounts" and link_cols.count("accounts") == 1
+    assert link_cols.count("accounts") == 1                  # the v26 step's column (v27 adds its own after it)
     assert next(r[2:] for r in conn.execute("PRAGMA table_info(link_attempts)") if r[1] == "accounts")[0] == "TEXT"
     assert [r[0] for r in conn.execute("SELECT accounts FROM link_attempts")] == [None, None]
 
@@ -76,13 +83,13 @@ def test_the_upgrade_is_idempotent_and_keeps_a_rerun_schema(tmp_path):
     master = sorted(tuple(r) for r in conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master"))
     rows = _rows(conn, {t: [r[1] for r in conn.execute(f"PRAGMA table_info({t})")] for t in _tables(conn)})
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert sorted(tuple(r) for r in conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")) == master
     assert _rows(conn, {t: [r[1] for r in conn.execute(f"PRAGMA table_info({t})")] for t in _tables(conn)}) == rows
     conn.close()
 
 
-def test_an_upgraded_v25_database_has_a_fresh_v26_shape(tmp_path):
+def test_an_upgraded_v25_database_has_a_fresh_current_shape(tmp_path):
     path = tmp_path / "v25.db"
     _v25_db(path)
     upgraded = db.connect(path)
@@ -90,8 +97,7 @@ def test_an_upgraded_v25_database_has_a_fresh_v26_shape(tmp_path):
     try:
         shape = lambda c: {t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")] for t in _tables(c)}
         assert shape(upgraded) == shape(fresh)
-        assert upgraded.execute("SELECT sql FROM sqlite_master WHERE name = 'link_attempts'").fetchone()[0] == \
-            fresh.execute("SELECT sql FROM sqlite_master WHERE name = 'link_attempts'").fetchone()[0]
+        assert _ddl(upgraded, "link_attempts") == _ddl(fresh, "link_attempts")
         db.init_schema(upgraded)
         assert shape(upgraded) == shape(fresh)
     finally:

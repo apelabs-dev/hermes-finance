@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 26  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 27  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -60,6 +60,10 @@ SCHEMA_VERSION = 26  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      # 26 (Link, issue #41): link_attempts.accounts (ADDED_COLUMNS), the accounts Link reported for a new
                      #    Item (name, mask and subtype only, JSON), so a second completion or a re-link after a failed
                      #    first sync is still compared with it. No data step: past attempts never kept that metadata.
+                     # 27 (Link review): link_attempts' owner / challenge_hash / challenge_expires_at /
+                     #    public_token_hash / evidence_hash / settled_at / settled_how (ADDED_COLUMNS). A possible
+                     #    same-login question is a one-use, attempt-bound confirmation; a declined or expired one keeps
+                     #    the slot warning, a confirmed one settles it. No data step.
 
 # Estimated values of manual vehicles (the Carfax trade-in) and properties (the Redfin Estimate): one row per successful
 # lookup, never updated. Rows 'marketcheck' / 'rentcast' (before TASK-13b) stay as history, never shown or used.
@@ -496,7 +500,8 @@ CREATE TABLE IF NOT EXISTS link_attempts (
     created_at       TEXT NOT NULL,
     institution_id   TEXT,
     institution_name TEXT,
-    outcome          TEXT NOT NULL,           -- exchanged | duplicate_blocked | duplicate_counted | rejected | error
+    outcome          TEXT NOT NULL,           -- exchanged | exchanged_pending | possible_same_login | duplicate_blocked |
+                                              -- duplicate_counted | duplicate_removed | rejected | error
     item_id          TEXT,
     error            TEXT
 );
@@ -888,6 +893,17 @@ ADDED_COLUMNS = [
     ("categories", "colour", "TEXT"),                                               # v24: NULL = follow the group
     ("link_attempts", "accounts", "TEXT"),                                          # v26 (issue #41): the accounts
     # Link reported for an exchanged Item (JSON: name, mask, subtype only; NULL on rows from before this version)
+    ("link_attempts", "owner", "TEXT"),                                             # v27: the session / proxy owner the
+    # question was asked of (NULL on a local app); a confirmation from another one is refused
+    ("link_attempts", "challenge_hash", "TEXT"),                                    # v27: SHA-256 of the one-use token
+    # issued with a 409 (never the token itself)
+    ("link_attempts", "challenge_expires_at", "TEXT"),                              # v27: when the question lapses
+    ("link_attempts", "public_token_hash", "TEXT"),                                 # v27: the public token the question
+    # is bound to (SHA-256): a confirmation may not exchange a different one
+    ("link_attempts", "evidence_hash", "TEXT"),                                     # v27: SHA-256 of the accounts and
+    # connection label shown in the 409: a confirmation that changes them is refused
+    ("link_attempts", "settled_at", "TEXT"),                                        # v27: when the question was resolved
+    ("link_attempts", "settled_how", "TEXT"),                                       # v27: confirmed | declined | expired
 ]
 
 # v23 (categories): the 36 seeded rows, by name, are built-ins (catops.py's built-in guard reads this).
@@ -1581,7 +1597,10 @@ _ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_F
 HIDDEN_COLUMNS = frozenset({("items", "access_token"), ("auth_users", "password_hash"), ("auth_users", "totp_secret"),
                             ("auth_recovery_codes", "code_hash"), ("auth_sessions", "token_hash"),
                             ("auth_sessions", "csrf"), ("mcp_tokens", "token_hash"),
-                            ("rule_deletions", "receipt_hash")})
+                            ("rule_deletions", "receipt_hash"),
+                            # v27: the bounded account labels a pending comparison needs are not the owner's to query
+                            ("link_attempts", "accounts"), ("link_attempts", "challenge_hash"),
+                            ("link_attempts", "public_token_hash"), ("link_attempts", "evidence_hash")})
 
 
 def _readonly_authorizer(action, arg1, arg2, _db, _trigger):
@@ -1620,6 +1639,9 @@ def slots_used(conn: sqlite3.Connection) -> int:
 
 
 def blocked_duplicates(conn: sqlite3.Connection) -> int:
-    """Blocked duplicates not yet confirmed either way: Plaid *may* have counted them (the worst-case warning)."""
+    """Link completions that may have used a Plaid slot without the app knowing: an old-style blocked duplicate and a
+    possible same-login question the owner declined, let lapse, or never answered. A confirmed one is settled and not
+    counted again (its Item already counts the slot). Worded as a possible, worst-case count wherever it is shown."""
     return conn.execute(
-        "SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_blocked'").fetchone()[0]
+        "SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_blocked' "
+        "OR (outcome = 'possible_same_login' AND COALESCE(settled_how, '') <> 'confirmed')").fetchone()[0]

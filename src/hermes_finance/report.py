@@ -116,11 +116,14 @@ def status_text(s: dict[str, Any]) -> str:
     if not s["items"]:
         lines.append("No Items connected yet. Run `finance serve` and click 'Connect a bank'.")
     for it in s["items"]:
-        state = "removed" if it["removed_at"] else it["status"]
+        pending = not it["removed_at"] and it["status"] == "pending_verification"
+        state = "pending verification" if pending else "removed" if it["removed_at"] else it["status"]
         err = f"  error={it['error_code']}" if it["error_code"] else ""
         lines.append("")
         lines.append(f"[{state}] {it.get('connection_label') or it['institution_name'] or it['institution_id']}  "
                      f"item={it['item_id']}{err}")
+        if pending:
+            lines.append("  not in totals until Plaid confirms this login's accounts (Check again on Accounts)")
         lines.append(f"  last sync: {it['last_sync_at'] or 'never'}  transactions: {it['transaction_count']}"
                      + (f" ({it['excluded_transaction_count']} hidden by the account policy)"
                         if it.get("excluded_transaction_count") else "")

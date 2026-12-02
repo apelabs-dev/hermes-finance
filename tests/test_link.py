@@ -57,11 +57,16 @@ def test_re_linking_the_same_login_is_refused_before_the_exchange(conn, client, 
     assert EXCHANGE not in fake.paths()                   # no public token was exchanged
     assert item_row(conn, "item_a")["access_token"] == TOKEN_A and item_row(conn)["removed_at"] is None
     assert db.slots_used(conn) == 1                       # no Item was made: no slot used
-    assert conn.execute("SELECT outcome FROM link_attempts").fetchone()[0] == "possible_same_login"
-    # the count is known: no "Plaid may have counted it" warning for this attempt
-    assert db.blocked_duplicates(conn) == 0
+    row = conn.execute("SELECT * FROM link_attempts").fetchone()
+    assert (row["outcome"], row["accounts"]) == ("possible_same_login", None)   # the question keeps no snapshot
+    # the question is bound to this attempt and the evidence shown (a one-use token, never stored in the clear)
+    assert body["attempt_id"] == row["id"] and body["attempt_token"] and row["challenge_hash"]
+    assert body["attempt_token"] not in row["challenge_hash"] and row["public_token_hash"]
+    assert row["challenge_expires_at"] and row["evidence_hash"] and row["settled_at"] is None
+    # Link completed, so Plaid may have counted the slot even though nothing was exchanged: keep the warning
+    assert db.blocked_duplicates(conn) == 1
     assert not config.token_backup_path().exists()
-    assert "duplicate Link completion" not in get(app, "/")[1]
+    assert "duplicate Link completion" in get(app, "/")[1]
 
 
 def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, client):
@@ -211,9 +216,15 @@ def test_update_token_for_unknown_item_is_404(conn, client, fake):
 
 def test_token_backup_written_before_sync(conn, client, fake, data_dir):
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
-    fake.on("/item/get", {"item": {"item_id": "item_new", "institution_id": "ins_9",
-                                   "products": ["transactions"]}})
     seen = {}
+    pending_at_lookup = []
+
+    def item_get(body):
+        # issue #41 review: the exchanged credential is durable before this first further provider call
+        pending_at_lookup.append([json.loads(line) for line in config.pending_token_path().read_text().splitlines()])
+        return {"item": {"item_id": "item_new", "institution_id": "ins_9", "products": ["transactions"]}}
+
+    fake.on("/item/get", item_get)
 
     def sync_handler(body):
         backup = config.token_backup_path()
@@ -232,12 +243,36 @@ def test_token_backup_written_before_sync(conn, client, fake, data_dir):
                                "institution_name": "Bank9", "created_at": seen["backup"][0]["created_at"]}]
     assert seen["db_token"] == TOKEN_NEW
     order = fake.paths()
-    assert order.index(EXCHANGE) < order.index("/transactions/sync")
+    assert order.index(EXCHANGE) < order.index("/item/get") < order.index("/transactions/sync")
+    # at /item/get the token was already on disk, in the pending-recovery journal (not yet the active journal)
+    assert [r["access_token"] for r in pending_at_lookup[0]] == [TOKEN_NEW]
+    assert pending_at_lookup[0][0]["state"] == "pending"
+    assert not config.pending_token_path().read_text().strip()   # stored: the pending record is gone
 
     mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)
     assert mode(config.token_backup_path()) == 0o600
     assert mode(config.db_path()) == 0o600
     assert mode(data_dir) == 0o700
+
+
+def test_an_interrupted_lookup_keeps_the_exchanged_token_recoverable(conn, client, fake, data_dir):
+    """A stop between the exchange and the Item insert (here: the first lookup never returns) must leave the token in
+    the pending-recovery journal, never only in memory."""
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_new"})
+
+    def interrupted(body):
+        raise KeyboardInterrupt
+
+    fake.on("/item/get", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        link.exchange(conn, client, "public-x", exchange_payload("ins_9", "Bank9")["metadata"])
+
+    pending = [json.loads(line) for line in config.pending_token_path().read_text().splitlines()]
+    assert pending == [{"item_id": "item_new", "access_token": TOKEN_NEW, "institution_name": "Bank9",
+                        "created_at": pending[0]["created_at"], "state": "pending"}]
+    assert stat.S_IMODE(os.stat(config.pending_token_path()).st_mode) == 0o600
+    assert item_row(conn, "item_new") is None                    # nothing was stored: the journal is the recovery copy
+    assert not config.token_backup_path().exists()                # the active journal never got an unproven Item
 
 
 def test_backup_is_append_only(conn, client, fake):
@@ -248,6 +283,10 @@ def test_backup_is_append_only(conn, client, fake):
         return {"access_token": tok, "item_id": iid}
 
     fake.on(EXCHANGE, exch)
+    # each Item's /item/get reports the institution it was linked at (identity is Plaid's, never the browser's)
+    fake.on("/item/get", lambda body: {"item": {"item_id": "x", "products": ["transactions"],
+                                                "institution_id": "ins_1" if body["access_token"].endswith("one")
+                                                else "ins_2"}})
     link.exchange(conn, client, "public-1", exchange_payload("ins_1")["metadata"])
     link.exchange(conn, client, "public-2", exchange_payload("ins_2")["metadata"])
     lines = config.token_backup_path().read_text().splitlines()

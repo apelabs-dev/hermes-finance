@@ -86,9 +86,21 @@ instead of guessing:
    accounts yet (the accounts Link reported are kept on that exchange's `link_attempts` row). No overlap → exchange.
    Any overlap → `possible_same_login`: nothing is exchanged, and the page says *"These accounts are already
    connected through <label>. If this is a different login (e.g. a joint account), connect it anyway; otherwise use
-   Reconnect."* Choose **Connect anyway** to re-post the same public token with `confirm_overlap: true`; only then is
-   it exchanged. An overlap is ambiguous, not proof: Plaid documents that masks are not unique, and two logins at one
-   bank can both see the same joint account, so the owner decides.
+   Reconnect. Continuing can count shared accounts twice in your totals."* The 409 also carries that question's id
+   and a one-use token; **Connect anyway** answers that exact question (the same public token, the same accounts
+   shown) with `confirm_overlap: true`, and only then is it exchanged. An answer from another signed-in session, after
+   30 minutes, after the accounts changed, or a second click is refused. An overlap is ambiguous, not proof: Plaid
+   documents that masks are not unique, and two logins at one bank can both see the same joint account, so the owner
+   decides.
+3. After the exchange, Plaid's own answer decides whether the Item counts: the app reads the Item's institution and
+   accounts from Plaid (`/item/get`, `/accounts/get`), never from the page. If they overlap an existing login and were
+   not the accounts the owner just approved, or if either lookup fails, the Item is stored as **pending
+   verification**: its token is kept (and journalled in `tokens.pending.jsonl` until the Item is stored), it uses its
+   slot, but it is **not synced and not counted** in Accounts, net worth or anything else. Accounts shows *"Waiting
+   for verification · not in totals yet"* and a **Check again** button, which repeats the lookup and asks about an
+   overlap then. **Cancel** declines the question: a stored pending Item is marked removed (nothing is revoked at
+   Plaid), and the slot counter keeps a possible-slot note for a question that was declined or never answered, because
+   Plaid may still have counted the completed Link — the note says *may*, not that it did.
 
 If you connect the second login anyway, the overlapping accounts appear under **both** logins in Accounts, every sync
 and net worth. To count only one copy, leave the other out with the existing net-worth exclusion: **Custom** net
@@ -97,6 +109,11 @@ account policy (`finance account-policy --exclude <id>`). No new mechanism.
 
 The comparison needs the accounts Link reports; a Link completion with none is refused before the exchange
 (`rejected` in `link_attempts`), because an existing login cannot be ruled out.
+
+The accounts kept for a comparison are the name, mask and subtype only — no ids, no balances, no tokens — at most 100
+of them, cut to 120 / 8 / 40 characters. They read as NULL through `finance query` and every read-only connection, are
+cleared out of downloadable backups, and are dropped when the question is answered or expires, or once the Item's
+accounts are stored (an unsynced copy after 30 days). The slot history itself is never deleted.
 
 ### Reconnect
 
@@ -129,8 +146,9 @@ and in Sandbox, and off for Paid. On Paid, an agent's `refresh=true` needs your 
 |---|---|
 | `config error: Plaid credentials file not found` or `missing PLAID_CLIENT_ID` | No keys yet: paste them in the wizard or Settings, or add them to the env file. |
 | `All 10 Plaid Trial slots are used` | The [limit](#slots). Reconnect still works. |
-| `… is already connected through … If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.` | The [overlap check](#duplicates) found accounts already connected at that bank. Nothing was exchanged. Connect anyway if this really is a different login, or use Reconnect for a broken one. |
+| `… is already connected through … If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.` | The [overlap check](#duplicates) found accounts already connected at that bank. Nothing was exchanged. Connect anyway (which answers that exact question) if this really is a different login, or use Reconnect for a broken one. |
 | `Link did not report the accounts of this login …` | The duplicate check needs Link's accounts. Nothing was exchanged. |
+| A connection reads `Waiting for verification · not in totals yet` | Plaid has not confirmed this login's accounts (or they overlap an existing login): it is stored but not synced or counted. Use **Check again** on Accounts, or Reconnect if it is the same login. |
 | `Demo mode only uses Plaid Sandbox, and the saved keys are for Production` | Demo mode is on with Production keys. Choose *Connect real banks* in Settings → Connections. |
 | `Couldn't reach Plaid. Nothing changed; try again in a minute.` | Every bank failed with a network error. |
 | `plaid status NOT_READY` on a sync line | Plaid is still pulling the history. Sync again later. |

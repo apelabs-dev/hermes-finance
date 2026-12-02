@@ -65,6 +65,9 @@ def content(path: Path) -> dict[str, tuple[int, str]]:
                     r["access_token"] = "<token>"
             if t == "settings":
                 rows = [r for r in rows if r["key"] not in backup.STRIPPED_SETTINGS]
+            if t == "link_attempts":   # v27: the comparison labels never leave in a backup (the rows do)
+                for r in rows:
+                    r["accounts"] = None
             digest = hashlib.sha256(json.dumps(sorted(rows, key=lambda r: json.dumps(r, sort_keys=True, default=repr)),
                                                sort_keys=True, default=repr).encode()).hexdigest()
             out[t] = (len(rows), digest)
@@ -90,6 +93,10 @@ def source(tmp_path):
     prefs.save(conn, {"access.mode": "builtin"}, allowed=["access.mode"])
     with conn:
         conn.execute("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('mcp.last_used', '\"x\"', 'z')")
+        conn.execute("INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id, "
+                     "accounts) VALUES ('2026-09-25T00:00:00Z', 'ins_z', 'Zeta Credit Union', 'exchanged', "
+                     "'item_z', ?)", (json.dumps([{"name": "Everyday Checking", "mask": "1234",
+                                                   "subtype": "checking"}]),))
     conn.close()
     return data
 
@@ -124,7 +131,7 @@ def test_route_and_cli_backups_restore_to_the_same_data(source, tmp_path):
     assert not list(tmp_path.glob(".cli.db.*"))                      # no temp file left beside it
     for f in (via_route, via_cli):
         raw = f.read_bytes()
-        for secret in (TOKEN_A.encode(), b"TOTPSECRETKEY", b"secret-hash"):
+        for secret in (TOKEN_A.encode(), b"TOTPSECRETKEY", b"secret-hash", b"Everyday Checking"):
             assert secret not in raw                                  # not even in free pages
 
     for name, f in (("route", via_route), ("cli", via_cli)):
@@ -143,6 +150,9 @@ def test_route_and_cli_backups_restore_to_the_same_data(source, tmp_path):
                 assert got[t] == original[t], (name, t)
         conn = sqlite3.connect(data / "finance.db")
         assert {x[0] for x in conn.execute("SELECT access_token FROM items")} == {backup.STRIPPED_TOKEN}
+        # the slot history survives, the comparison labels do not
+        assert conn.execute("SELECT COUNT(*) FROM link_attempts WHERE outcome='exchanged'").fetchone()[0] == 1
+        assert conn.execute("SELECT accounts FROM link_attempts WHERE outcome='exchanged'").fetchone()[0] is None
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         conn.close()
         after = {cmd[0] + str(i): finance(tmp_path, data, *cmd).stdout for i, cmd in enumerate(READS)}

@@ -72,8 +72,13 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
 3. On success the server checks Link's accounts against the bank's existing connections (before anything is
    exchanged: an overlap asks the owner first, see [Plaid setup](plaid.md#duplicates)), then:
    - exchanges the token,
-   - appends it to `data/tokens.backup.jsonl` (0600, fsync'd) before anything else can fail,
+   - appends it to `data/tokens.pending.jsonl` (0600, fsync'd) at once: a copy of a token whose Item is not stored
+     yet, so a crash between the exchange and the insert loses nothing,
+   - asks Plaid for the Item's institution and accounts (`/item/get`, `/accounts/get`) and compares those with the
+     existing logins; unresolved or newly overlapping evidence stores the Item as *pending verification* (stored with
+     its slot, out of totals until **Check again**),
    - stores the Item in the DB, with the institution id Plaid reports for it,
+   - appends it to `data/tokens.backup.jsonl` (0600, fsync'd) and removes its pending line,
    - runs the first sync.
 
    Plaid often needs a few minutes to pull 730 days of history. If the first sync shows few or no
@@ -180,7 +185,7 @@ type: on a credit card, a purchase is positive and a card payment is negative. I
 | `rules` | `match_field` (`merchant_name`/`name`), `match_type` (`exact` = case-insensitive equality; `regex` = case-insensitive Python `re.search`), `pattern`, `category_id`, `priority` (higher wins; ties go to the older rule), `created_from`. |
 | `holdings`, `liabilities` | Snapshots from the investments / liabilities products (key fields + `raw_json`). |
 | `sync_log` | One row per Item per sync: counts, error, details (balances/liabilities/investments outcome). |
-| `link_attempts` | Every Link completion the server saw: `exchanged` (with `accounts`: the name, mask and subtype Link reported, so a second completion or a re-link after a failed first sync is compared with it too), `possible_same_login` (accounts overlap an existing login: nothing was exchanged; the page asks), `duplicate_blocked` / `duplicate_counted` (old-style refusals), older `duplicate_removed` rows (a re-link an earlier build exchanged and removed), `rejected`, `error`. |
+| `link_attempts` | Every Link completion the server saw: `exchanged` (with `accounts`: the bounded name, mask and subtype Plaid reported, so a second completion or a re-link after a failed first sync is compared with it too), `exchanged_pending` (its Item is stored but Plaid's evidence is unresolved: out of totals until Check again), `possible_same_login` (accounts overlap an existing login: nothing was exchanged; the page asks, and `challenge_hash` / `public_token_hash` / `evidence_hash` bind that one question), `duplicate_blocked` / `duplicate_counted` (old-style refusals), older `duplicate_removed` rows (a re-link an earlier build exchanged and removed), `rejected`, `error`. |
 | `balance_snapshots` | `(account_id, date, current, available, iso_currency)`, PK `(account_id, date)`. One row per account per local day, upserted at the end of every successful sync. Net worth history comes only from these (never back-filled). |
 | `ai_runs` | One row per `ai-queue`: `run_id` (`ai-YYYYmmdd-HHMMSS`, UTC), `created_at`, `applied_at` (NULL until applied), `queued_groups`, `queued_txns`, `summary_json` (the `ai-apply` output). |
 | `ai_run_groups` | The queue snapshot, PK `(run_id, group_id)`: `merchant`, `rule_field`, `rule_pattern`, `transaction_ids_json`. `ai-apply` only touches transactions listed here. |
@@ -1046,12 +1051,13 @@ keys `finance doctor` says are missing. Everything, step by step: [Backup and re
 The full model is in [Security](security.md). In short:
 
 
-- `data/` is 0700. `finance.db` (and its WAL files) and `tokens.backup.jsonl` are 0600. `data/` is
-  gitignored.
+- `data/` is 0700. `finance.db` (and its WAL files), `tokens.backup.jsonl` and `tokens.pending.jsonl` are 0600.
+  `data/` is gitignored.
 - Access tokens are stored in `items.access_token` **and** in `data/tokens.backup.jsonl`. If the DB
   is ever lost, the backup's JSON lines (`item_id`, `access_token`, `institution_id`,
   `institution_name`) are enough to re-insert the `items` rows. After that, `finance sync` rebuilds
-  everything with no new Items.
+  everything with no new Items. `data/tokens.pending.jsonl` is the short-lived copy of a token whose Item is not
+  stored yet (an interrupted first connect); its line disappears as soon as the Item is stored.
 - Output and logs are passed through a redactor (the secret plus anything shaped like an
   access/public token). Plaid request/response bodies are never logged.
 - The web server binds loopback only. It accepts `Host: 127.0.0.1/localhost:<port>` (or a configured

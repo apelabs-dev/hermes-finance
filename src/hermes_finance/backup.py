@@ -4,7 +4,8 @@ backup`) and `restore`, for `finance restore`. See docs/backup-restore.md.
 A backup is a consistent copy (SQLite's online backup API, so a running app's WAL is included and nothing has to stop)
 with every credential taken out and the file vacuumed so nothing of them is left in its free pages: bank access
 tokens, the built-in login (password hash, 2FA key, recovery codes, sessions, lockouts) and the MCP tokens. The secrets
-file and Alpaca's key file are never part of it.
+file and Alpaca's key file are never part of it. The bounded account labels Link reported for a pending comparison
+(link_attempts.accounts) are cleared too: the rows stay (they count slots), the labels do not leave the machine.
 
 A restore never deletes anything: a database already in place is moved aside first (a timestamped `.pre-restore` file
 next to it), and an existing one with data is only replaced with `force`.
@@ -47,6 +48,7 @@ def make_backup(conn: sqlite3.Connection, dest: Path) -> Path:
             dst.execute("PRAGMA secure_delete = ON")
             with dst:
                 dst.execute("UPDATE items SET access_token = ?", (STRIPPED_TOKEN,))
+                dst.execute("UPDATE link_attempts SET accounts = NULL")   # v27: never in a downloadable backup
                 for table in STRIPPED_TABLES:
                     dst.execute(f"DELETE FROM {table}")
                 dst.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(STRIPPED_SETTINGS))})",

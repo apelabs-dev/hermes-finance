@@ -687,6 +687,9 @@
       err.retryAfter = j.retry_after;   // (TASK-22c: Sync now's minute between two syncs)
       err.overlapping = j.overlapping;  // (issue #41: a possible_same_login's accounts, name + mask only)
       err.connection_label = j.connection_label;   // (issue #41: the connection they already belong to)
+      err.attempt_id = j.attempt_id;               // (issue #41: the one question a Connect anyway answers)
+      err.attempt_token = j.attempt_token;         // (its one-use token: never stored by the page)
+      err.pending_item_id = j.pending_item_id;     // (that question's Item, already stored but not counted)
       err.status = r.status;            // (TASK-22f: 409 a sync already running, 403 refresh off)
       throw err;
     }
@@ -2234,16 +2237,21 @@
       buttons);
   }
 
-  // The server refused an overlap before exchanging anything (no public token was used): ask whether this is a
-  // different login after all. "Connect anyway" re-posts the same token with an explicit confirm_overlap.
+  // The server refused an overlap (before exchanging anything, or with the Item stored but not activated): ask whether
+  // this is a different login after all. "Connect anyway" must present that exact question — its attempt id, its
+  // one-use token and the accounts shown; the server refuses an answer that does not match.
   function askConnectAnyway(err, again) {
     const label = err.connection_label || 'an existing connection';
     const overlaps = Array.isArray(err.overlapping) ? err.overlapping : [];
+    const pendingItem = err.pending_item_id || null;
+    const declineIt = () => post('/api/exchange/decline', {attempt_id: err.attempt_id,
+      attempt_token: err.attempt_token, item_id: pendingItem}).catch(() => {});
     modal('These accounts are already connected', h('div', {},
       h('p', {}, `These accounts are already connected through ${label}. If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.`),
+      h('p', {class: 'nc warn'}, 'Continuing can count shared accounts twice in your totals.'),
       overlaps.length ? h('ul', {class: 'mut'}, overlaps.map((a) => h('li', {}, `${a.name} ••${a.mask}`))) : null),
       [{label: 'Connect anyway', primary: true, onclick: () => { closeModal(); again(); }},
-        {label: 'Cancel', onclick: closeModal}]);
+        {label: 'Cancel', onclick: () => { closeModal(); declineIt(); }}]);
   }
 
   async function connectBank() {
@@ -2253,16 +2261,25 @@
       clearLinkError();                                         // a connect that gets this far leaves no failure note behind
       if ($('modal').classList.contains('on')) closeModal();   // the Link sheet stays up until there is a token
       let done = false;   // onSuccess has the answer: a late event or exit must not undo it
-      const submit = async (public_token, meta, confirmOverlap) => {
+      const submit = async (public_token, meta, confirmOverlap, attemptId, attemptToken) => {
         show('Saving connection and running the first sync…', 'info');
         try {
-          const res = await post('/api/exchange', {public_token, confirm_overlap: confirmOverlap === true, metadata: {
+          const res = await post('/api/exchange', {public_token, confirm_overlap: confirmOverlap === true,
+            attempt_id: attemptId || null, attempt_token: attemptToken || null, metadata: {
             institution: meta.institution, accounts: meta.accounts, link_session_id: meta.link_session_id}});
+          if (res.pending) {   // stored, but Plaid has not confirmed its accounts: not counted until Check again
+            show(res.message || 'Connected — waiting for Plaid to confirm this login.', 'info');
+            setTimeout(() => location.reload(), 1500);
+            return;
+          }
           show('Connected ' + (res.institution_name || '') + ' — ' + res.sync, res.sync_ok ? 'info' : 'error');
           setTimeout(() => location.reload(), 1500);
         } catch (e) {
           if (e.code === 'possible_same_login') {
-            askConnectAnyway(e, () => submit(public_token, meta, true));
+            // a stored, not-yet-counted Item is answered through verify; a question asked before the exchange through
+            // the exchange itself (its public token was never used)
+            if (e.pending_item_id) askConnectAnyway(e, () => verifyItem(e.pending_item_id, true, e.attempt_id, e.attempt_token));
+            else askConnectAnyway(e, () => submit(public_token, meta, true, e.attempt_id, e.attempt_token));
             return;
           }
           show(e.message, 'error');
@@ -2279,6 +2296,24 @@
       });
       handler.open();
     } catch (e) { linkFail(e.message); }
+  }
+
+  // A stored Item whose evidence is not resolved (link.verify): ask Plaid for its accounts again, activate it when they
+  // are clear (or the owner confirms the overlap Plaid reports), and leave it pending while they are not.
+  async function verifyItem(itemId, confirmOverlap, attemptId, attemptToken) {
+    try {
+      show('Checking this connection with Plaid…', 'info');
+      const res = await post('/api/exchange/verify', {item_id: itemId, confirm_overlap: confirmOverlap === true,
+        attempt_id: attemptId || null, attempt_token: attemptToken || null});
+      show('Connected ' + (res.institution_name || '') + ' — ' + res.sync, res.sync_ok ? 'info' : 'error');
+      refreshPage();   // in place: the row, the header and the counts, without a page reload
+    } catch (e) {
+      if (e.code === 'possible_same_login') {
+        askConnectAnyway(e, () => verifyItem(itemId, true, e.attempt_id, e.attempt_token));
+        return;
+      }
+      show(e.message, 'error');
+    }
   }
 
   async function reconnect(itemId) {
@@ -4502,6 +4537,7 @@
 
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
+    const pendingItems = active.filter((it) => it.status === 'pending_verification');
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
     const removed = d.items.filter((it) => it.removed_at);
     const api = (d.api_items || []).filter((it) => !it.removed_at);   // TASK-22f: Alpaca counts as a connection, not a bank
@@ -4529,19 +4565,26 @@
           h('span', {}, state)), action);
     };
     const line = (it) => it.provider === 'simplefin' ? simplefinLine(it) : (() => {
+      const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
       const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)),
-          h('span', {}, it.removed_at ? 'Removed · still uses a slot' : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
-            ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
-        it.removed_at ? null : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
+          h('span', {}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
+            : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
+              ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
+        it.removed_at ? null : pending
+          ? h('button', {class: 'btn sm ghost', type: 'button', dataset: {verifyitem: it.item_id},
+                         'aria-label': `Check ${instShort(name)} again with Plaid`}, 'Check again')
+          : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
       h('div', {class: 'slotbig'}, ring(d.slots_used / d.slot_limit, ACC, 78, 8, h('b', {class: 'v', style: {'font-size': '18px'}}, String(d.slots_used)),
         h('small', {}, `of ${d.slot_limit}`)),
       h('div', {}, h('div', {style: {'font-weight': '650', 'font-size': '16px'}}, full ? 'No connections left' : `${plural(left, 'connection')} left (estimated)`),
-        h('div', {class: 'mut', style: {'font-size': '14px', 'margin-top': '2px'}}, active.length || api.length ? (broken.length
+        h('div', {class: 'mut', style: {'font-size': '14px', 'margin-top': '2px'}}, active.length || api.length ? (pendingItems.length
+          ? `${plural(pendingItems.length, 'connection')} waiting for Plaid to confirm`
+          : broken.length
           ? `${plural(broken.length, 'bank')} need${broken.length === 1 ? 's' : ''} you to log in again`
           : apiBad.length ? `${instShort(apiBad[0].institution_name)} needs attention` : `All ${plural(active.length + api.length, 'connection')} healthy`)
           : 'No banks linked yet', d.last_sync ? ` · synced ${syncLabel(d.last_sync)}` : ''))),
@@ -5205,6 +5248,13 @@
         e.preventDefault();
         closeDrawer();
         reconnect(rc.dataset.item);
+        return;
+      }
+      const vi = e.target.closest('button[data-verifyitem]');
+      if (vi) {
+        e.preventDefault();
+        closeDrawer();
+        verifyItem(vi.dataset.verifyitem, false, null, null);
       }
     });
     document.addEventListener('keydown', (e) => {
