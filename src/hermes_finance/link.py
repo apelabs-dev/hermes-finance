@@ -8,13 +8,21 @@ Slot safety (Plaid Trial = 10 Items for the life of the account):
     overlap asks the owner first — 409 possible_same_login, nothing sent to Plaid's token exchange;
   * the question is bound to that one attempt: a one-use token issued with the 409, the public token it was asked
     about and the accounts shown. "Connect anyway" must present all three; a different or stale answer is refused;
+  * one Link completion is one `link_attempts` row (`completion` = SHA-256 of its public token): a repeated
+    submission, a decline, a lapse or a retry never adds a second possible-slot count;
   * only the owner decides an overlap (two logins can share a joint account). After the exchange, the Item is
     activated on the evidence Plaid itself reports (/item/get and /accounts/get), never on browser-posted metadata:
-    a failed lookup, or a provider overlap the owner has not seen, leaves the Item stored as
-    'pending_verification' — with its credential saved — and it does not sync into totals until resolved;
-  * Reconnect uses update mode (link token with access_token) and never calls exchange;
+    a failed lookup, or a provider overlap whose evidence differs from what the owner approved, leaves the Item
+    stored as 'pending_verification' — with its credential saved — and it does not sync into totals until resolved;
+  * Reconnect uses update mode (link token with access_token) and never calls exchange. A pending Item cannot be
+    update-mode reconnected or activated through /api/reconnected: only Check again (/api/exchange/verify) resolves it;
+  * a pending Item's token never enters the active journal (data/tokens.backup.jsonl). It stays in
+    data/tokens.pending.jsonl until the Item is activated, and then the active record is written first and the pending
+    line cleared after it. Cancel deletes the raw token from the database (a marker takes its place) and from both
+    recovery journals, keeping the row and its slot: nothing is revoked at Plaid, and nothing can restore it as active;
   * demo mode (first-run "Try demo", TASK-18) only ever talks to Plaid Sandbox: with a client for any other
-    environment, no link token is made and nothing is exchanged, so no Production Item can appear.
+    environment, no link token is made, nothing is exchanged and no pending Item is verified, so no Production Item
+    can appear.
 """
 
 from __future__ import annotations
@@ -46,6 +54,8 @@ MAX_SUBTYPE = 40
 MAX_OWNER = 200
 CHALLENGE_TTL_MINUTES = 30         # how long a possible_same_login question can be answered
 SNAPSHOT_TTL_DAYS = 30             # unsynced comparison data is dropped after this long (the Item keeps its slot)
+DECLINED_TOKEN = "declined-no-token"   # what items.access_token holds after Cancel: the row and its slot stay, the
+                                       # credential does not (and no recovery record may keep it either)
 
 
 class LinkRefused(Exception):
@@ -107,24 +117,28 @@ def backup_pending_token(record: dict) -> None:
 
 def clear_pending_token(item_id: str) -> None:
     """Drop that Item's record from the pending journal (its row is in the database now). Rewritten atomically."""
-    path = config.pending_token_path()
+    _drop_journal_lines(config.pending_token_path(), item_id)
+
+
+def clear_backup_token(item_id: str) -> None:
+    """Drop that Item's record from the active journal (a declined pending Item's row and slot stay; its credential
+    does not, and no recovery record may bring it back). Rewritten atomically."""
+    _drop_journal_lines(config.token_backup_path(), item_id)
+
+
+def _journal_lines(path) -> list[str]:
     try:
-        lines = path.read_text().splitlines()
+        return path.read_text().splitlines()
     except FileNotFoundError:
-        return
-    keep = []
-    for line in lines:
-        try:
-            if json.loads(line).get("item_id") != item_id:
-                keep.append(line)
-        except ValueError:
-            keep.append(line)   # never silently drop a line this code can't read: it may be someone's recovery record
-    if len(keep) == len(lines):
-        return
+        return []
+
+
+def _rewrite_journal(path, lines: list[str]) -> None:
+    """Write these lines to `path` atomically (0600), the way clear_pending_token always has."""
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as f:
-            f.write("".join(line + "\n" for line in keep))
+            f.write("".join(line + "\n" for line in lines))
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp_name, 0o600)
@@ -137,30 +151,108 @@ def clear_pending_token(item_id: str) -> None:
                 pass
 
 
-def _insert_attempt(conn, outcome, inst_id, inst_name, item_id=None, error=None, accounts=None) -> int:
-    """One link_attempts row on the caller's transaction (the exchange path writes it with the Item, atomically)."""
+def _drop_journal_lines(path, item_id: str) -> None:
+    """Remove that Item's lines from one journal, keeping every line this code can't read (it may be someone's
+    recovery record). Nothing to do, and no write, when the Item has no line."""
+    lines = _journal_lines(path)
+    keep = []
+    for line in lines:
+        try:
+            if json.loads(line).get("item_id") != item_id:
+                keep.append(line)
+        except ValueError:
+            keep.append(line)   # never silently drop a line this code can't read: it may be someone's recovery record
+    if len(keep) != len(lines):
+        _rewrite_journal(path, keep)
+
+
+def sweep_pending_journal(conn: sqlite3.Connection) -> None:
+    """Reconcile the pending journal with the database (L5: a crash between the DB commit and the journal swap leaves a
+    line nothing used to remove). An Item that is stored *active* gets its active-journal record first (unless it is
+    already there) and then loses its pending line; a removed (declined) Item's line is dropped; an Item still
+    pending_verification keeps its line — that line is its only recovery copy until activation. Call under
+    `_exchange_lock`, as the read-modify-write of both files assumes one writer."""
+    path = config.pending_token_path()
+    lines = _journal_lines(path)
+    if not lines:
+        return
+    active = set()
+    for line in _journal_lines(config.token_backup_path()):
+        try:
+            active.add(json.loads(line).get("item_id"))
+        except ValueError:
+            pass
+    keep, changed = [], False
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            keep.append(line)
+            continue
+        item_id = record.get("item_id")
+        row = (conn.execute("SELECT access_token, status, removed_at FROM items WHERE item_id=?", (item_id,)).fetchone()
+               if item_id else None)
+        if row is None:
+            keep.append(line)                                  # not stored yet: still the token's recovery copy
+        elif row["removed_at"] is not None:
+            changed = True                                     # declined or removed: no recovery record may keep it
+        elif row["status"] == PENDING_VERIFICATION:
+            keep.append(line)                                  # its only recovery copy until activation
+        elif not row["access_token"] or row["access_token"] == DECLINED_TOKEN:
+            changed = True
+        elif item_id not in active:
+            record = {k: record.get(k) for k in ("item_id", "access_token", "institution_id", "institution_name",
+                                                 "created_at")}
+            record["access_token"] = row["access_token"]
+            try:
+                backup_token({k: v for k, v in record.items() if v is not None})
+                active.add(item_id)
+                changed = True
+            except OSError as e:   # no active record: the pending line is the one that must survive
+                log.error("active token journal write failed while sweeping %s: %s", item_id, e)
+                keep.append(line)
+        else:
+            changed = True
+    if changed:
+        _rewrite_journal(path, keep)
+
+
+def sweep_journals(conn: sqlite3.Connection) -> None:
+    """Reconcile the token journals with the database, taking the exchange lock for the caller (a sync tick can call
+    this without knowing about Link): see `sweep_pending_journal`."""
+    with _exchange_lock:
+        sweep_pending_journal(conn)
+
+
+def _insert_attempt(conn, outcome, inst_id, inst_name, item_id=None, error=None, accounts=None,
+                    completion=None) -> int:
+    """One link_attempts row on the caller's transaction (the exchange path writes it with the Item, atomically).
+    `completion` is the one-way id of the Link result this row belongs to (one row per completion, for slot counting)."""
     cur = conn.execute(
-        """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id, error, accounts)
-           VALUES (?,?,?,?,?,?,?)""",
+        """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id, error, accounts,
+               completion) VALUES (?,?,?,?,?,?,?,?)""",
         (now(), inst_id, inst_name, outcome, item_id, error,
-         json.dumps(accounts) if accounts is not None else None))
+         json.dumps(accounts) if accounts is not None else None, completion))
     return cur.lastrowid
 
 
-def _record_attempt(conn, outcome, inst_id, inst_name, item_id=None, error=None, accounts=None) -> int:
+def _record_attempt(conn, outcome, inst_id, inst_name, item_id=None, error=None, accounts=None,
+                    completion=None) -> int:
     with conn:
-        return _insert_attempt(conn, outcome, inst_id, inst_name, item_id, error, accounts)
+        return _insert_attempt(conn, outcome, inst_id, inst_name, item_id, error, accounts, completion)
 
 
-def _evidence_digest(overlaps: list[dict], connections: list[str]) -> str:
-    """What the owner was shown with the 409: the overlapping labels and the connection they belong to."""
-    return _hash(json.dumps({"overlapping": overlaps,
-                             "connection_label": connections[0] if connections else None},
+def _evidence_digest(connections: list[str], keys: list[dict]) -> str:
+    """What the owner was shown with the 409: the existing connection(s) the overlapping accounts were found on
+    (stable identity: each account's mask bound to that connection's item_id) and those connections' labels. Account
+    display names are left out on purpose: Plaid may word the same account differently in Link's metadata and in
+    /accounts/get, while the connection it belongs to does not change."""
+    return _hash(json.dumps({"connections": sorted(connections),
+                             "accounts": sorted([k["mask"], k["item_id"]] for k in keys)},
                             sort_keys=True, separators=(",", ":")))
 
 
-def _issue_challenge(conn, attempt_id: int, public_token: str | None, overlaps: list[dict],
-                     connections: list[str], owner: str | None) -> str:
+def _issue_challenge(conn, attempt_id: int, public_token: str | None, digest: str, owner: str | None) -> str:
     """A one-use, short-lived token bound to that attempt, its public token and the evidence shown. Only its hash is
     stored; it is returned to the page once, with the 409. Transaction-neutral: the caller commits."""
     token = secrets.token_urlsafe(32)
@@ -168,7 +260,7 @@ def _issue_challenge(conn, attempt_id: int, public_token: str | None, overlaps: 
         """UPDATE link_attempts SET challenge_hash=?, challenge_expires_at=?, public_token_hash=?, evidence_hash=?,
                owner=? WHERE id=?""",
         (_hash(token), _expires_at(), _hash(public_token) if public_token is not None else None,
-         _evidence_digest(overlaps, connections), _text(owner, MAX_OWNER) or None, attempt_id))
+         digest, _text(owner, MAX_OWNER) or None, attempt_id))
     return token
 
 
@@ -198,20 +290,48 @@ def _require_match(conn, row: sqlite3.Row, attempt_token, public_token, digest, 
     return row
 
 
-def _settle(conn, attempt_id: int, how: str) -> None:
-    """Settle on the caller's transaction (the exchange path settles with the Item insert, atomically)."""
-    conn.execute("UPDATE link_attempts SET settled_at=?, settled_how=?, accounts=NULL WHERE id=?",
-                 (now(), how, attempt_id))
+def _settle(conn, attempt_id: int, how: str, completion: str | None = None) -> None:
+    """Settle on the caller's transaction (the exchange path settles with the Item insert, atomically). The binding
+    material goes with it: the one-use token's hash, the owner fingerprint and the evidence digest are only needed
+    while the question is open. `completion` also settles every earlier question row for the same Link result, so a
+    repeat or a retry cannot leave one open (and counted) behind a confirmation."""
+    ts = now()
+    ids = [attempt_id]
+    if completion:
+        ids += [r[0] for r in conn.execute(
+            "SELECT id FROM link_attempts WHERE completion=? AND outcome='possible_same_login' AND id<>?",
+            (completion, attempt_id))]
+    for row_id in ids:
+        conn.execute("UPDATE link_attempts SET settled_at=?, settled_how=?, accounts=NULL, owner=NULL, "
+                     "challenge_hash=NULL, public_token_hash=NULL, evidence_hash=NULL WHERE id=?", (ts, how, row_id))
+
+
+def _challenge_live(row: sqlite3.Row | None) -> bool:
+    """That row still holds an open, unexpired question (the only case that needs its one-use token to answer)."""
+    return bool(row is not None and row["challenge_hash"] and row["settled_how"] is None
+                and not (row["challenge_expires_at"] and row["challenge_expires_at"] < now()))
+
+
+def _question_row(conn: sqlite3.Connection, public_token: str, completion: str) -> sqlite3.Row | None:
+    """The row of this Link completion's pre-exchange question, if one was asked (settled or not: a repeat of the same
+    completion reuses it instead of adding a second possible-slot count). A row from before v28 has no completion key;
+    its stored public-token hash still answers for it while the question is open."""
+    return conn.execute(
+        "SELECT * FROM link_attempts WHERE outcome='possible_same_login' AND item_id IS NULL "
+        "AND (completion=? OR (completion IS NULL AND public_token_hash=?)) ORDER BY id DESC LIMIT 1",
+        (completion, _hash(public_token))).fetchone()
 
 
 def _expire_comparison(conn: sqlite3.Connection) -> None:
     """Drop what a comparison no longer needs, keeping every slot-accounting row: an unanswered question past its
     lifetime becomes 'expired' (and keeps the slot warning), an Item's stored snapshot goes once its accounts are
-    synced, and an unsynced snapshot older than SNAPSHOT_TTL_DAYS goes too."""
+    synced, and an unsynced snapshot older than SNAPSHOT_TTL_DAYS goes too. Expiring also drops the question's binding
+    material (its token hash, the owner fingerprint and the evidence digest); the row and its completion key stay."""
     ts = now()
     with conn:
         conn.execute(
-            "UPDATE link_attempts SET settled_at=?, settled_how='expired', accounts=NULL "
+            "UPDATE link_attempts SET settled_at=?, settled_how='expired', accounts=NULL, owner=NULL, challenge_hash=NULL, "
+            "public_token_hash=NULL, evidence_hash=NULL "
             "WHERE outcome='possible_same_login' AND settled_how IS NULL "
             "AND challenge_expires_at IS NOT NULL AND challenge_expires_at < ?", (ts, ts))
         conn.execute(
@@ -291,16 +411,21 @@ def known_accounts(conn: sqlite3.Connection, institution_id: str,
     return out
 
 
-def find_overlap(conn: sqlite3.Connection, reported: list[dict], known: list[dict]) -> tuple[list[dict], list[str]]:
-    """-> (the overlapping accounts as display labels, the labels of the connections they already belong to).
+def find_overlap(conn: sqlite3.Connection, reported: list[dict],
+                 known: list[dict]) -> tuple[list[dict], list[str], str]:
+    """-> (the overlapping accounts as display labels, the labels of the connections they already belong to, the
+    evidence digest the question is bound to).
 
     An equal mask is an overlap, not proof of the same login: Plaid documents that masks are not unique, and two
     logins at one bank can both see the same joint account. So this only ever asks the owner (nothing is exchanged,
-    removed or revoked on the strength of browser-posted metadata)."""
+    removed or revoked on the strength of browser-posted metadata). The digest binds the answer to the account *and*
+    the existing connection it was found on, so Plaid reporting the same mask on another connection is a new question.
+    """
     from .report import connection_labels   # one source for a connection's display label (report.py)
     labels = connection_labels(conn)
     accounts_out: list[dict] = []
     connections_out: list[str] = []
+    keys: list[dict] = []
     for meta in reported:
         mask = _mask(meta.get("mask"))
         if not mask:
@@ -314,8 +439,9 @@ def find_overlap(conn: sqlite3.Connection, reported: list[dict], known: list[dic
             label = labels.get(a.get("item_id"))
             if label and label not in connections_out:
                 connections_out.append(label)
+            keys.append({"mask": mask, "item_id": a.get("item_id")})
             break
-    return accounts_out, connections_out
+    return accounts_out, connections_out, _evidence_digest(connections_out, keys)
 
 
 def _provider_evidence(client: PlaidClient, access_token: str) -> tuple[str | None, list[dict] | None]:
@@ -342,8 +468,10 @@ def _provider_evidence(client: PlaidClient, access_token: str) -> tuple[str | No
 
 
 def _comparison_ready(provider_accounts: list[dict] | None) -> bool:
-    """Provider accounts with at least one usable mask: without one, no comparison can be made and the Item waits."""
-    return bool(provider_accounts) and any(a["mask"] for a in provider_accounts)
+    """Provider accounts that can all be compared: every one carries a usable mask. One without a mask could be the
+    very account an existing login already has, and no comparison can rule that out, so the Item waits (pending) rather
+    than being counted. An empty list is not evidence either."""
+    return bool(provider_accounts) and all(a["mask"] for a in provider_accounts)
 
 
 def _overlap_message(label: str) -> str:
@@ -372,10 +500,14 @@ def new_link_token(conn: sqlite3.Connection, client: PlaidClient) -> dict:
 
 
 def update_link_token(conn: sqlite3.Connection, client: PlaidClient, item_id: str) -> dict:
-    item = conn.execute("SELECT access_token FROM items WHERE item_id=? AND removed_at IS NULL",
+    item = conn.execute("SELECT access_token, status FROM items WHERE item_id=? AND removed_at IS NULL",
                         (item_id,)).fetchone()
     if not item:
         raise LinkRefused(f"unknown item {item_id!r}", 404)
+    if item["status"] == PENDING_VERIFICATION:
+        # update mode would prove nothing about the accounts, and /api/reconnected would activate it: Check again does
+        raise LinkRefused("This connection is waiting for Plaid to confirm its accounts. Use Check again on Accounts; "
+                          "Reconnect would skip that check.", 409, code="verification_pending")
     demo_guard(conn, client)
     resp = client.link_token_create_update(item["access_token"])
     return {"link_token": resp["link_token"], "expiration": resp.get("expiration")}
@@ -399,13 +531,10 @@ def _activate_and_sync(conn: sqlite3.Connection, client: PlaidClient, item_id: s
     return out
 
 
-def _pending_out(item_id: str, inst_name: str | None, backup_error: Exception | None = None) -> dict:
-    out = {"pending": True, "item_id": item_id, "institution_name": inst_name, "code": "verification_pending",
-           "message": "Connected, but Plaid has not confirmed this login's accounts yet. It is not counted in your "
-                      "totals until it is checked: use Check again on Accounts."}
-    if backup_error:
-        out["warning"] = "token backup file could not be written; token is stored in the DB only"
-    return out
+def _pending_out(item_id: str, inst_name: str | None) -> dict:
+    return {"pending": True, "item_id": item_id, "institution_name": inst_name, "code": "verification_pending",
+            "message": "Connected, but Plaid has not confirmed this login's accounts yet. It is not counted in your "
+                       "totals until it is checked: use Check again on Accounts."}
 
 
 def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, metadata: dict | None,
@@ -426,38 +555,52 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
     demo_guard(conn, client)
     with _exchange_lock:
         _expire_comparison(conn)
+        sweep_pending_journal(conn)
         if not public_token:
             raise LinkRefused("missing public_token", 400)
+        completion = _hash(public_token)   # one Link result = one link_attempts row (one possible-slot count)
         if not inst_id:
-            _record_attempt(conn, "rejected", None, inst_name, error="no institution_id in Link metadata")
+            _record_attempt(conn, "rejected", None, inst_name, error="no institution_id in Link metadata",
+                            completion=completion)
             raise LinkRefused("Link did not report which institution this is, so the duplicate check "
                               "cannot run; refusing to exchange.", 400)
         if not isinstance(accounts, list) or not accounts:
-            _record_attempt(conn, "rejected", inst_id, inst_name, error="no accounts in Link metadata")
+            _record_attempt(conn, "rejected", inst_id, inst_name, error="no accounts in Link metadata",
+                            completion=completion)
             raise LinkRefused("Link did not report the accounts of this login, so an existing connection cannot "
                               "be told apart; refusing to exchange.", 400)
         reported = link_accounts(accounts)
         if not reported:
-            _record_attempt(conn, "rejected", inst_id, inst_name, error="no usable accounts in Link metadata")
+            _record_attempt(conn, "rejected", inst_id, inst_name, error="no usable accounts in Link metadata",
+                            completion=completion)
             raise LinkRefused("Link did not report the accounts of this login, so an existing connection cannot "
                               "be told apart; refusing to exchange.", 400)
-        overlaps, connections = find_overlap(conn, reported, known_accounts(conn, inst_id))
+        overlaps, connections, digest = find_overlap(conn, reported, known_accounts(conn, inst_id))
+        if confirm_overlap is not True:
+            used = conn.execute("SELECT 1 FROM link_attempts WHERE completion=? AND item_id IS NOT NULL LIMIT 1",
+                                (completion,)).fetchone()
+            if used:   # that Link result was already exchanged: its one Item exists, submitting it again adds nothing
+                raise LinkRefused("That Link result was already exchanged. Open the connect sheet again.",
+                                  409, code="link_completion_used")
         confirmed = None
-        confirmed_masks: set[str] = set()
         if confirm_overlap is True:
             row = conn.execute("SELECT * FROM link_attempts WHERE id=?", (attempt_id,)).fetchone() if attempt_id else None
             if row is None or row["outcome"] != "possible_same_login":
                 raise LinkRefused("That question is not open any more. Connect the bank again to be asked once more.",
                                   409, code="overlap_confirmation_invalid")
-            confirmed = _require_match(conn, row, attempt_token, public_token,
-                                       _evidence_digest(overlaps, connections), owner,
+            confirmed = _require_match(conn, row, attempt_token, public_token, digest, owner,
                                        code="overlap_confirmation_invalid")
-            confirmed_masks = {a["mask"] for a in overlaps if a["mask"]}
         elif overlaps:
             label = connections[0] if connections else "an existing connection"
+            row = _question_row(conn, public_token, completion)
             with conn:
-                row_id = _insert_attempt(conn, "possible_same_login", inst_id, inst_name)
-                token = _issue_challenge(conn, row_id, public_token, overlaps, connections, owner)
+                if row is None:
+                    row_id = _insert_attempt(conn, "possible_same_login", inst_id, inst_name, completion=completion)
+                else:   # a repeat of the same completion: reopen that row, never add a second possible-slot count
+                    row_id = row["id"]
+                    conn.execute("UPDATE link_attempts SET settled_at=NULL, settled_how=NULL, accounts=NULL WHERE id=?",
+                                 (row_id,))
+                token = _issue_challenge(conn, row_id, public_token, digest, owner)
             raise LinkRefused(_overlap_message(label), 409, code="possible_same_login",
                               extra={"overlapping": overlaps, "connection_label": label,
                                      "attempt_id": row_id, "attempt_token": token})
@@ -465,71 +608,85 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
         try:
             resp = client.item_public_token_exchange(public_token)
         except PlaidError as e:
-            _record_attempt(conn, "error", inst_id, inst_name, error=e.error_code)
+            _record_attempt(conn, "error", inst_id, inst_name, error=e.error_code, completion=completion)
             raise
         access_token, item_id = resp["access_token"], resp["item_id"]
         created = now()
-        durable_error = None
         try:  # before any further provider call: an interruption from here on leaves a recoverable token
             backup_pending_token({"item_id": item_id, "access_token": access_token,
                                   "institution_name": inst_name, "created_at": created})
         except OSError as e:
-            durable_error = e
+            # the token is in memory only: a provider call now could leave it unrecoverable, so nothing more happens
             log.error("pending token journal write failed: %s", e)
+            raise LinkRefused("The connection could not be saved: its recovery record could not be written. "
+                              "Nothing was stored; try again.", 500, code="token_journal_failed") from e
         # Provider identity and accounts win: browser-posted metadata only asked the question above.
         provider_inst_id, provider_accounts = _provider_evidence(client, access_token)
         stored_inst_id = provider_inst_id   # None stays None: a failed lookup never promotes the posted id
         if provider_inst_id is None or not _comparison_ready(provider_accounts):
-            # incomplete evidence (no identity, or no usable mask): stored, but never counted until resolved
+            # incomplete evidence (no identity, or an account without a mask): stored, but never counted until resolved
             state, question = PENDING_VERIFICATION, None
         else:
-            provider_overlaps, provider_connections = find_overlap(
+            provider_overlaps, provider_connections, provider_digest = find_overlap(
                 conn, provider_accounts, known_accounts(conn, stored_inst_id))
-            if provider_overlaps and not {a["mask"] for a in provider_overlaps} <= confirmed_masks:
-                state, question = PENDING_VERIFICATION, (provider_overlaps, provider_connections)
+            if provider_overlaps and (confirmed is None or not confirmed["evidence_hash"]
+                                      or not hmac.compare_digest(str(confirmed["evidence_hash"]), provider_digest)):
+                # Plaid's evidence is not the evidence the owner approved (another connection, another account, or
+                # nothing was approved at all): ask again, and stay out of totals until it is answered
+                state, question = PENDING_VERIFICATION, (provider_overlaps, provider_connections, provider_digest)
             else:
                 state, question = "active", None
         snapshot = provider_accounts if provider_accounts is not None else reported
         pending_question = None
         with conn:   # the Item and the accounts behind it land together (the next link compares with them)
             if confirmed is not None:
-                conn.execute("UPDATE link_attempts SET settled_at=?, settled_how='confirmed', accounts=NULL "
-                             "WHERE id=?", (created, confirmed["id"]))
+                _settle(conn, confirmed["id"], "confirmed", completion=completion)
             conn.execute(
                 """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, created_at)
                    VALUES (?,?,?,?,?,?)""", (item_id, stored_inst_id, inst_name, access_token, state, created))
             row_id = _insert_attempt(conn, "exchanged" if state == "active" else "exchanged_pending",
-                                     stored_inst_id, inst_name, item_id, accounts=snapshot)
+                                     stored_inst_id, inst_name, item_id, accounts=snapshot, completion=completion)
             if state != "active" and question is not None:
-                token = _issue_challenge(conn, row_id, public_token, question[0], question[1], owner)
+                token = _issue_challenge(conn, row_id, public_token, question[2], owner)
                 pending_question = (row_id, token, question)
-        clear_pending_token(item_id)
-        backup_error = durable_error
-        try:
-            backup_token({"item_id": item_id, "access_token": access_token, "institution_id": stored_inst_id,
-                          "institution_name": inst_name, "created_at": created})
-        except OSError as e:  # still stored in the DB above; losing the journal copy must not waste the slot
-            backup_error = e
-            log.error("token backup write failed: %s", e)
+        # An active Item's token moves into the active journal only now: the active record is written first, and the
+        # pending line goes after it (a crash in between leaves the line the sweep can reconcile). A pending Item's
+        # token stays in the pending journal, its only recovery copy, until Check again activates it.
+        backup_error = None
+        if state == "active":
+            try:
+                backup_token({"item_id": item_id, "access_token": access_token, "institution_id": stored_inst_id,
+                              "institution_name": inst_name, "created_at": created})
+            except OSError as e:  # still stored in the DB above; losing the journal copy must not waste the slot
+                backup_error = e
+                log.error("token backup write failed: %s", e)
+            else:
+                try:
+                    clear_pending_token(item_id)
+                except OSError as e:   # the sweep picks it up next time: the active record is already there
+                    log.error("pending token journal cleanup failed for %s: %s", item_id, e)
         log.info("exchanged new item %s (%s, %s)", item_id, inst_name, state)
         if state == "active":
             return _activate_and_sync(conn, client, item_id, stored_inst_id, inst_name, backup_error)
         if pending_question is not None:
-            row_id, token, (provider_overlaps, provider_connections) = pending_question
+            row_id, token, (provider_overlaps, provider_connections, _digest) = pending_question
             label = provider_connections[0] if provider_connections else "an existing connection"
             raise LinkRefused(_overlap_message(label), 409, code="possible_same_login",
                               extra={"overlapping": provider_overlaps, "connection_label": label,
                                      "attempt_id": row_id, "attempt_token": token, "pending_item_id": item_id})
-        return _pending_out(item_id, inst_name, backup_error)
+        return _pending_out(item_id, inst_name)
 
 
 def verify(conn: sqlite3.Connection, client: PlaidClient, item_id: str, confirm_overlap: bool = False,
            attempt_id: int | None = None, attempt_token: str | None = None, owner: str | None = None) -> dict:
     """Resolve a stored 'pending_verification' Item: ask Plaid for its institution and accounts again, then either
     activate and sync it (no overlap, or an overlap the owner confirms with the bound challenge) or ask about an
-    overlap before it is counted. Incomplete evidence leaves it pending."""
+    overlap before it is counted. Incomplete evidence leaves it pending. Demo mode refuses a non-Sandbox client before
+    any provider I/O, exactly as exchange and a new link token do."""
     with _exchange_lock:
+        demo_guard(conn, client)
         _expire_comparison(conn)
+        sweep_pending_journal(conn)
         item = conn.execute("SELECT * FROM items WHERE item_id=? AND removed_at IS NULL", (item_id,)).fetchone()
         if item is None:
             raise LinkRefused(f"unknown item {item_id!r}", 404)
@@ -541,10 +698,9 @@ def verify(conn: sqlite3.Connection, client: PlaidClient, item_id: str, confirm_
         if provider_inst_id is None or not _comparison_ready(provider_accounts):
             raise LinkRefused("Plaid has not confirmed this login's accounts yet, so it stays out of your totals. "
                               "Try Check again in a moment.", 409, code="verification_pending")
-        overlaps, connections = find_overlap(conn, provider_accounts,
-                                             known_accounts(conn, provider_inst_id, exclude_item_id=item_id))
+        overlaps, connections, digest = find_overlap(
+            conn, provider_accounts, known_accounts(conn, provider_inst_id, exclude_item_id=item_id))
         if overlaps:
-            digest = _evidence_digest(overlaps, connections)
             if row is not None and confirm_overlap is True:
                 _require_match(conn, row, attempt_token, None, digest, owner,
                                code="overlap_confirmation_invalid")
@@ -555,7 +711,7 @@ def verify(conn: sqlite3.Connection, client: PlaidClient, item_id: str, confirm_
                                              item["institution_name"], item_id)
                     row = conn.execute("SELECT * FROM link_attempts WHERE id=?", (row_id,)).fetchone()
                 with conn:
-                    token = _issue_challenge(conn, row["id"], None, overlaps, connections, owner)
+                    token = _issue_challenge(conn, row["id"], None, digest, owner)
                 raise LinkRefused(_overlap_message(label), 409, code="possible_same_login",
                                   extra={"overlapping": overlaps, "connection_label": label,
                                          "attempt_id": row["id"], "attempt_token": token,
@@ -566,51 +722,83 @@ def verify(conn: sqlite3.Connection, client: PlaidClient, item_id: str, confirm_
             if row is not None:
                 # resolved (the Item counts its slot); its bounded snapshot still answers future comparisons until
                 # the first sync stores the accounts (then _activate_and_sync drops it)
-                conn.execute("UPDATE link_attempts SET settled_at=?, settled_how='confirmed', accounts=? WHERE id=?",
+                conn.execute("UPDATE link_attempts SET settled_at=?, settled_how='confirmed', accounts=?, "
+                             "owner=NULL, challenge_hash=NULL, public_token_hash=NULL, evidence_hash=NULL WHERE id=?",
                              (now(), json.dumps(provider_accounts), row["id"]))
+        # activation is the moment its credential may enter the active journal: the active record first, and the
+        # pending line (its recovery copy until now) only after that record is durable
+        try:
+            backup_token({"item_id": item_id, "access_token": item["access_token"],
+                          "institution_id": provider_inst_id, "institution_name": item["institution_name"],
+                          "created_at": item["created_at"]})
+        except OSError as e:   # the pending line stays: the token is still recoverable, and the sweep retries
+            log.error("active token journal write failed for %s: %s", item_id, e)
+        else:
+            try:
+                clear_pending_token(item_id)
+            except OSError as e:
+                log.error("pending token journal cleanup failed for %s: %s", item_id, e)
         log.info("verified pending item %s (%s)", item_id, item["institution_name"])
         return _activate_and_sync(conn, client, item_id, provider_inst_id, item["institution_name"])
 
 
 def decline(conn: sqlite3.Connection, attempt_id: int | None = None, attempt_token: str | None = None,
             item_id: str | None = None, owner: str | None = None) -> dict:
-    """The owner said no to a possible same-login question (or to a pending Item): settle it, drop the comparison
-    data, and never call Plaid. A pending Item is marked removed locally (its slot and its token stay: nothing is
-    revoked), so it stops being a connection."""
+    """The owner said no to a possible same-login question, or to a stored pending Item.
+
+    A live question is answered with its one-use token. A pending Item that has no live question (its evidence was
+    incomplete, or the question lapsed) can be declined by `item_id` alone: that is the owner's own local decision
+    behind the owner-session gate, and it only marks the Item removed. Either way the Item keeps its row and its
+    slot, its raw token is deleted from the database (a marker takes its place) and from both recovery journals, and
+    Plaid is never called: nothing is revoked, and nothing can restore the token as active.
+    """
     with _exchange_lock:
+        _expire_comparison(conn)
         row = conn.execute("SELECT * FROM link_attempts WHERE id=?", (attempt_id,)).fetchone() if attempt_id else None
+        if item_id and row is not None and row["item_id"] != item_id:
+            raise LinkRefused("That question belongs to a different connection.", 409, code="decline_target_mismatch")
         if row is None and item_id:
             row = conn.execute("SELECT * FROM link_attempts WHERE item_id=? AND outcome='exchanged_pending' "
                                "ORDER BY id DESC LIMIT 1", (item_id,)).fetchone()
-        if row is None:
+        target = item_id or (row["item_id"] if row is not None else None)
+        if row is None and not target:
             raise LinkRefused("unknown Link attempt", 404)
-        if row["outcome"] not in ("possible_same_login", "exchanged_pending"):
+        if row is not None and row["outcome"] not in ("possible_same_login", "exchanged_pending"):
             raise LinkRefused("That Link attempt is not a question that can be declined.", 409)
-        if row["settled_how"] is not None:
+        if row is not None and row["settled_how"] is not None:
             return {"ok": True, "already_settled": row["settled_how"]}
-        _require_match(conn, row, attempt_token, None, row["evidence_hash"] or "", owner,
-                       code="overlap_confirmation_invalid")
-        target = item_id or row["item_id"]
         if target:
             item = conn.execute("SELECT status, removed_at FROM items WHERE item_id=?", (target,)).fetchone()
             if item is None:
                 raise LinkRefused(f"unknown item {target!r}", 404)
-            if item["removed_at"] is None and item["status"] != PENDING_VERIFICATION:
+            if item["removed_at"] is not None:
+                return {"ok": True, "already_removed": True}
+            if item["status"] != PENDING_VERIFICATION:
                 raise LinkRefused("That connection is active, so it cannot be declined.", 409)
+        if row is not None and _challenge_live(row):
+            _require_match(conn, row, attempt_token, None, row["evidence_hash"] or "", owner,
+                           code="overlap_confirmation_invalid")
+        if target:   # no recovery record may keep a declined Item's credential: clear both before the DB is changed
+            clear_pending_token(target)
+            clear_backup_token(target)
         with conn:
-            conn.execute("UPDATE link_attempts SET settled_at=?, settled_how='declined', accounts=NULL WHERE id=?",
-                         (now(), row["id"]))
+            if row is not None:
+                _settle(conn, row["id"], "declined")
             if target:
-                conn.execute("UPDATE items SET removed_at=? WHERE item_id=? AND status=? AND removed_at IS NULL",
-                             (now(), target, PENDING_VERIFICATION))
+                conn.execute("UPDATE items SET removed_at=?, access_token=? WHERE item_id=? AND status=? "
+                             "AND removed_at IS NULL", (now(), DECLINED_TOKEN, target, PENDING_VERIFICATION))
         return {"ok": True}
 
 
 def reconnected(conn: sqlite3.Connection, client: PlaidClient, item_id: str) -> dict:
-    """After update-mode Link succeeds: the access_token is unchanged, so just clear + re-sync."""
+    """After update-mode Link succeeds: the access_token is unchanged, so just clear + re-sync. A pending Item is
+    refused: it has not been proved against Plaid's accounts, and update mode would activate it without that proof."""
     item = conn.execute("SELECT * FROM items WHERE item_id=? AND removed_at IS NULL", (item_id,)).fetchone()
     if not item:
         raise LinkRefused(f"unknown item {item_id!r}", 404)
+    if item["status"] == PENDING_VERIFICATION:
+        raise LinkRefused("This connection is waiting for Plaid to confirm its accounts. Use Check again on Accounts.",
+                          409, code="verification_pending")
     with conn:
         conn.execute("UPDATE items SET status='active', error_code=NULL, error_message=NULL WHERE item_id=?",
                      (item_id,))

@@ -93,14 +93,19 @@ instead of guessing:
    documents that masks are not unique, and two logins at one bank can both see the same joint account, so the owner
    decides.
 3. After the exchange, Plaid's own answer decides whether the Item counts: the app reads the Item's institution and
-   accounts from Plaid (`/item/get`, `/accounts/get`), never from the page. If they overlap an existing login and were
-   not the accounts the owner just approved, or if either lookup fails, the Item is stored as **pending
-   verification**: its token is kept (and journalled in `tokens.pending.jsonl` until the Item is stored), it uses its
-   slot, but it is **not synced and not counted** in Accounts, net worth or anything else. Accounts shows *"Waiting
-   for verification · not in totals yet"* and a **Check again** button, which repeats the lookup and asks about an
-   overlap then. **Cancel** declines the question: a stored pending Item is marked removed (nothing is revoked at
-   Plaid), and the slot counter keeps a possible-slot note for a question that was declined or never answered, because
-   Plaid may still have counted the completed Link — the note says *may*, not that it did.
+   accounts from Plaid (`/item/get`, `/accounts/get`), never from the page. If they overlap an existing login and are
+   not the evidence the owner just approved — another connection with the same mask, another account, or nothing was
+   approved — if either lookup fails, or if Plaid reports an account without a mask (an overlap on it could not be
+   ruled out), the Item is stored as **pending verification**: its token is kept (in
+   `tokens.pending.jsonl`, never in the active journal, until activation), it uses its slot, but it is **not synced
+   and not counted** in Accounts, net worth or anything else. Accounts shows *"Waiting for verification · not in
+   totals yet"* and a **Check again** button, which repeats the lookup and asks about an overlap then. Such an Item is
+   never offered **Reconnect** (update mode would activate it without that check). **Cancel** declines the question: a
+   stored pending Item is marked removed, keeps its row and its slot, and its raw token is deleted from the database
+   (a marker remains) and from both recovery files — nothing is revoked at Plaid. The slot counter keeps a
+   possible-slot note for a question that was declined or never answered, because Plaid may still have counted the
+   completed Link — the note says *may*, not that it did, and one note is counted per completed Link, however often
+   it was submitted or retried.
 
 If you connect the second login anyway, the overlapping accounts appear under **both** logins in Accounts, every sync
 and net worth. To count only one copy, leave the other out with the existing net-worth exclusion: **Custom** net

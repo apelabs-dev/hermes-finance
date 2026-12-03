@@ -100,8 +100,11 @@ def status_text(s: dict[str, Any]) -> str:
     lines = [f"Slots used (estimated): {s['slots_used']} / {s['slot_limit']}  (Plaid Trial: removed Items still count)"]
     if s["blocked_duplicate_links"]:
         n = s["blocked_duplicate_links"]
-        lines.append(f"  note: {n} duplicate Link completion{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} "
-                     f"blocked before exchange; Plaid may have counted {'it' if n == 1 else 'them'}.")
+        if n == 1:
+            lines.append("  note: This Link completion wasn't exchanged. Plaid may still have used a Trial slot.")
+        else:
+            lines.append(f"  note: {n} Link completions weren't exchanged. Plaid may still have used a Trial slot "
+                         "each.")
     pol = s.get("account_policy") or {}
     if pol.get("configured_count") or pol.get("coverage") == "invalid":
         if pol.get("coverage") == "invalid":

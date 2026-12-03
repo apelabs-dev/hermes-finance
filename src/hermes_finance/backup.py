@@ -5,7 +5,8 @@ A backup is a consistent copy (SQLite's online backup API, so a running app's WA
 with every credential taken out and the file vacuumed so nothing of them is left in its free pages: bank access
 tokens, the built-in login (password hash, 2FA key, recovery codes, sessions, lockouts) and the MCP tokens. The secrets
 file and Alpaca's key file are never part of it. The bounded account labels Link reported for a pending comparison
-(link_attempts.accounts) are cleared too: the rows stay (they count slots), the labels do not leave the machine.
+(link_attempts.accounts) and the possible-same-login question's binding material (owner, challenge / public-token /
+evidence hashes) are cleared too: the rows stay (they count slots), nothing of them leaves the machine.
 
 A restore never deletes anything: a database already in place is moved aside first (a timestamped `.pre-restore` file
 next to it), and an existing one with data is only replaced with `force`.
@@ -48,7 +49,11 @@ def make_backup(conn: sqlite3.Connection, dest: Path) -> Path:
             dst.execute("PRAGMA secure_delete = ON")
             with dst:
                 dst.execute("UPDATE items SET access_token = ?", (STRIPPED_TOKEN,))
-                dst.execute("UPDATE link_attempts SET accounts = NULL")   # v27: never in a downloadable backup
+                # v27/v28: never in a downloadable backup — the comparison labels and the question's binding material
+                # (owner fingerprint, one-use token hash, public-token hash, evidence digest). The row, its outcome and
+                # its completion key stay: they are slot history.
+                dst.execute("UPDATE link_attempts SET accounts = NULL, owner = NULL, challenge_hash = NULL, "
+                            "public_token_hash = NULL, evidence_hash = NULL")
                 for table in STRIPPED_TABLES:
                     dst.execute(f"DELETE FROM {table}")
                 dst.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(STRIPPED_SETTINGS))})",

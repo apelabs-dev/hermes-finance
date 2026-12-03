@@ -16,7 +16,7 @@ import json
 import pytest
 
 from conftest import TOKEN_A, TOKEN_B, TOKEN_NEW, account, add_item, err, item_row, page
-from hermes_finance import config, db, insights, report
+from hermes_finance import config, db, insights, link, report
 from hermes_finance.sync import upsert_accounts
 from hermes_finance.web import App
 
@@ -122,7 +122,8 @@ def test_a_second_login_at_the_same_bank_is_its_own_item(conn, client, fake):
 
     # now that they are live accounts, the same login is still caught (no snapshot needed)
     status, asked = post(make_app(client), "/api/exchange",
-                         payload(accounts=(("2222", "Second Login Checking", "checking"),)))
+                         payload(accounts=(("2222", "Second Login Checking", "checking"),),
+                                 public_token="public-production-second-completion"))
     assert status == 409 and asked["code"] == "possible_same_login"
     assert fake.paths().count(EXCHANGE) == 1
 
@@ -166,9 +167,10 @@ def test_an_overlap_asks_before_exchanging_anything(conn, client, fake):
     assert row["outcome"] == "possible_same_login" and row["accounts"] is None   # no snapshot on a question
     assert row["challenge_hash"] and row["challenge_expires_at"] and row["public_token_hash"] and row["evidence_hash"]
     assert row["owner"] is None                                   # a local app: no session to bind to
-    # the provider may have counted the completed Link: the warning stays (worded as possible)
+    # the provider may have counted the completed Link: the warning stays (worded as possible, never as a duplicate)
     assert db.blocked_duplicates(conn) == 1
-    assert "duplicate Link completion" in get(app, "/")[1]
+    assert "Plaid may still have used a Trial slot" in get(app, "/")[1]
+    assert "duplicate" not in get(app, "/")[1].lower()
 
 
 def test_the_overlapping_accounts_are_labels_with_no_ids_or_tokens(conn, client, fake):
@@ -288,10 +290,11 @@ def test_an_expired_question_is_refused_and_keeps_the_warning(conn, client, fake
     assert status == 409 and out["code"] == "overlap_confirmation_expired"
     assert EXCHANGE not in fake.paths()
 
-    post(app, "/api/exchange", payload())                       # the next link lapses the old question
+    post(app, "/api/exchange", payload(public_token="public-production-another-completion"))
     row = attempt(conn, asked["attempt_id"])
-    assert (row["settled_how"], row["accounts"]) == ("expired", None)
-    assert db.blocked_duplicates(conn) == 2                     # both may have counted a slot
+    assert (row["settled_how"], row["challenge_hash"], row["public_token_hash"], row["evidence_hash"]) == \
+        ("expired", None, None, None)   # the question lapsed; its binding material goes with it
+    assert db.blocked_duplicates(conn) == 2   # two different completed Links: one possible slot each
 
 
 def test_a_partial_overlap_also_asks(conn, client, fake):
@@ -373,8 +376,10 @@ def test_provider_accounts_that_overlap_keep_the_item_out_of_totals(conn, client
     assert conn.execute("SELECT COUNT(*) FROM accounts WHERE item_id='item_b'").fetchone()[0] == 0
     assert insights.net_worth(conn, history=False)["assets"] == pytest.approx(1000.0)   # only the first login counts
     assert db.slots_used(conn) == 2                             # the exchanged Item does count a slot
-    assert [json.loads(line)["item_id"] for line in config.token_backup_path().read_text().splitlines()] == ["item_b"]
-    assert not config.pending_token_path().read_text().strip()   # stored: no pending-recovery record left
+    # an unresolved Item's credential stays in the pending journal only: the active journal may not restore it as
+    # active until Check again activates it
+    assert not config.token_backup_path().exists()
+    assert [json.loads(line)["item_id"] for line in config.pending_token_path().read_text().splitlines()] == ["item_b"]
 
     # the owner's answer through verify: the same question, then active + synced
     fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Joint Checking", mask="1234",
@@ -464,6 +469,8 @@ def test_a_pending_item_is_not_synced_by_a_full_sync(conn, client, fake):
 
 
 def test_a_declined_pending_item_stops_being_a_connection(conn, client, fake):
+    """Cancel follows the 2026-12-02 decision: the row and the slot stay, the raw token goes from the database and
+    from both recovery files, and Plaid is never called."""
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
     fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Joint Checking", mask="1234")]})
     seed_login(conn)
@@ -473,11 +480,54 @@ def test_a_declined_pending_item_stops_being_a_connection(conn, client, fake):
                         {"item_id": "item_b", "attempt_id": out["attempt_id"], "attempt_token": out["attempt_token"]})
     assert status == 200 and done["ok"]
     item = item_row(conn, "item_b")
-    assert item["removed_at"] and item["access_token"] == TOKEN_NEW   # nothing revoked at Plaid; still a slot
+    assert item["removed_at"] and item["access_token"] == link.DECLINED_TOKEN
+    assert conn.execute("SELECT COUNT(*) FROM items WHERE access_token=?", (TOKEN_NEW,)).fetchone()[0] == 0
     assert attempt(conn, out["attempt_id"])["settled_how"] == "declined"
+    # no recovery record keeps it: not the pending journal, not the active one (and none is written for a pending Item)
+    assert not config.token_backup_path().exists()
+    assert not config.pending_token_path().read_text().strip()
     assert db.blocked_duplicates(conn) == 0   # the stored Item itself counts the slot, so the warning must not add one
     assert db.slots_used(conn) == 2
     assert insights.net_worth(conn, history=False)["assets"] == pytest.approx(1000.0)
+
+
+def test_cancel_works_for_a_pending_item_with_no_live_question(conn, client, fake):
+    """L1: an Item stored with incomplete evidence has no question to answer, and a lapsed question is not one either.
+    The owner can still cancel it locally (by item_id, behind the owner-session gate): it is marked removed and its
+    token deleted, with no Plaid call."""
+    add_item(conn, "item_b", "ins_9", name="Harbor", token=TOKEN_NEW, status="pending_verification")
+    status, done = post(make_app(client), "/api/exchange/decline", {"item_id": "item_b"})
+    assert status == 200 and done["ok"]
+    item = item_row(conn, "item_b")
+    assert item["removed_at"] and item["access_token"] == link.DECLINED_TOKEN
+    assert fake.paths() == []
+    # an expired question does not block the local cancel either
+    add_item(conn, "item_c", "ins_9", name="Harbor", token="access-production-cccc", status="pending_verification")
+    with conn:
+        stale_id = conn.execute(
+            """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id,
+                   challenge_hash, challenge_expires_at, public_token_hash, evidence_hash)
+               VALUES (?, 'ins_9', 'Harbor', 'exchanged_pending', 'item_c', 'hash', '2000-01-01T00:00:00Z',
+                       'public-hash', 'evidence-hash')""", (db.now(),)).lastrowid
+    status, done = post(make_app(client), "/api/exchange/decline",
+                        {"item_id": "item_c", "attempt_id": stale_id, "attempt_token": "stale-token"})
+    assert status == 200 and done["ok"]
+    assert item_row(conn, "item_c")["access_token"] == link.DECLINED_TOKEN
+
+
+def test_cancel_refuses_another_items_question(conn, client, fake):
+    """L2: a valid answer for question A may not mark pending Item B removed."""
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Joint Checking", mask="1234")]})
+    seed_login(conn)
+    status, out = post(make_app(client), "/api/exchange", payload(accounts=(("2222", "New Checking", "checking"),)))
+    assert status == 409 and out["pending_item_id"] == "item_b"
+    add_item(conn, "item_c", "ins_9", name="Harbor", token="access-production-cccc", status="pending_verification")
+    status, body = post(make_app(client), "/api/exchange/decline",
+                        {"item_id": "item_c", "attempt_id": out["attempt_id"], "attempt_token": out["attempt_token"]})
+    assert status == 409 and body["code"] == "decline_target_mismatch"
+    assert item_row(conn, "item_c")["removed_at"] is None
+    assert item_row(conn, "item_b")["removed_at"] is None
 
 
 # --- the comparison data is bounded, hidden and expired ----------------------------------------
@@ -562,7 +612,7 @@ def test_a_relink_after_a_failed_first_sync_is_caught_by_the_stored_accounts(con
 
     # the same login again, before the first one ever stored an account: the attempt row catches it
     fake.on(EXCHANGE, {"access_token": "access-production-second", "item_id": "item_c"})
-    status, body = post(app, "/api/exchange", payload())
+    status, body = post(app, "/api/exchange", payload(public_token="public-production-second-completion"))
     assert status == 409 and body["code"] == "possible_same_login"
     assert body["connection_label"] == "Nova"
     assert fake.paths().count(EXCHANGE) == 1
@@ -575,10 +625,11 @@ def test_two_overlapping_completions_are_both_compared(conn, client, fake):
     app = make_app(client)
 
     assert post(app, "/api/exchange", payload())[0] == 200
-    status, asked = post(app, "/api/exchange", payload())
+    status, asked = post(app, "/api/exchange", payload(public_token="public-production-second-completion"))
     assert status == 409
     fake.on(EXCHANGE, {"access_token": "access-production-second", "item_id": "item_c"})
-    status, out = post(app, "/api/exchange", dict(payload(), **answer(asked)))
+    status, out = post(app, "/api/exchange",
+                       dict(payload(public_token="public-production-second-completion"), **answer(asked)))
 
     assert status == 200 and out["item_id"] == "item_c"
     assert [r["item_id"] for r in conn.execute("SELECT item_id FROM items ORDER BY created_at")] == ["item_b", "item_c"]

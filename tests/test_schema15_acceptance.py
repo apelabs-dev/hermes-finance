@@ -72,6 +72,8 @@ V26_COLUMNS = {("link_attempts", "accounts"): ("TEXT", 0, None)}
 V27_COLUMNS = {("link_attempts", c): ("TEXT", 0, None) for c in
                ("owner", "challenge_hash", "challenge_expires_at", "public_token_hash", "evidence_hash",
                 "settled_at", "settled_how")}
+# v28 adds the Link completion key to the same table (nullable TEXT, NULL on every old row)
+V28_COLUMNS = {("link_attempts", "completion"): ("TEXT", 0, None)}
 ADDED_OBJECTS = {"chat": {("table", "rule_deletions"), ("trigger", "trg_classifications_detached_changed")} | V21_OBJECTS,
                  "rules": V21_OBJECTS}
 CHANGED_OBJECTS = {"chat": {("table", "classifications")} | V21_CHANGED,
@@ -372,7 +374,7 @@ def _assert_converged(conn: sqlite3.Connection, lane: str, before: dict, fresh: 
                                               CHANGED_OBJECTS[lane] | V20_OBJECTS | V22_CHANGED | V25_CHANGED
                                               | V26_CHANGED | {("table", "categories"), ("table", "goals")})
     columns = {**{k: v[:3] for k, v in ADDED_COLUMNS[lane].items()}, **V16_COLUMNS, **V17_COLUMNS, **V22_COLUMNS,
-               **V23_COLUMNS, **V24_COLUMNS, **V26_COLUMNS, **V27_COLUMNS}
+               **V23_COLUMNS, **V24_COLUMNS, **V26_COLUMNS, **V27_COLUMNS, **V28_COLUMNS}
     for kind, table in (CHANGED_OBJECTS[lane] | V20_OBJECTS | V22_CHANGED | V25_CHANGED
                         | V26_CHANGED | {("table", "categories"), ("table", "goals")}):
         if kind != "table":

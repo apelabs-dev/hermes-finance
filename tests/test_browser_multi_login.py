@@ -72,6 +72,10 @@ window.fetch = (url, opts) => {
       return json(200, {item_id: body.item_id, institution_name: 'Chase', sync: 'Chase: +0 ~0 -0',
                         sync_ok: true});
     }
+    if (window.__declineFails) {
+      return json(409, {error: 'nope: that question belongs to a different connection.',
+                        code: 'decline_target_mismatch'});
+    }
     return json(200, {ok: true});
   }
   if (u.startsWith('/api/exchange')) {
@@ -329,6 +333,50 @@ def test_a_pending_connection_says_so_and_offers_check_again(browser, site):
     assert browser.problems() == []
 
 
+def test_a_pending_connection_is_not_offered_as_a_reconnect_target(browser, site):
+    """A pending Item has no update path (Reconnect would activate it without the check): the sheet leaves it out."""
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    names = browser.js("[...document.querySelectorAll('#sheet .duplist .conn .grow b')].map((b) => b.textContent)")
+    assert "Harbor" not in names, names                # the pending Harbor connection
+    assert "Nova · login 2" in names and "Chase" in names
+    assert browser.problems() == []
+
+
+def test_the_sidebar_shows_check_again_instead_of_reconnect_for_a_pending_connection(browser, site):
+    accounts(browser, site)
+    text = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
+                      ".querySelector('.relogin').innerText")
+    assert "Waiting for verification" in text, text
+    row_buttons = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
+                             ".querySelectorAll('.relogin button').length")
+    assert row_buttons == 1
+    label = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
+                       ".querySelector('.relogin button').textContent")
+    assert label == "Check again", label
+    assert browser.problems() == []
+
+
+def test_cancel_that_fails_says_so(browser, site):
+    """L1: a failed decline is shown, not swallowed (it used to be a bare .catch(() => {}))."""
+    accounts(browser, site)
+    browser.js(OPEN_LINK_SHEET)
+    browser.js("window.__calls = []; window.__link.opens = 0; window.__declineFails = true; window.__reloads = 0")
+    click(browser, "Add another account")
+    settle(browser)
+    browser.js(f"window.__finish('public-test', {OVERLAP_META}, false)")
+    settle(browser, 2)
+
+    click(browser, "Cancel")
+    settle(browser, 2)
+
+    assert len([c for c in browser.js("window.__calls") if c[0] == "/api/exchange/decline"]) == 1
+    msg = browser.js("document.querySelector('#msg').innerText")
+    assert "Cancel did not go through" in msg and "different connection" in msg, msg
+    assert browser.js("window.__reloads") == 0          # nothing changed: no reload
+    assert browser.problems() == []
+
+
 def test_a_late_select_institution_after_success_is_harmless(browser, site):
     accounts(browser, site)
     browser.js(OPEN_LINK_SHEET)
@@ -355,5 +403,6 @@ def test_two_logins_at_one_bank_read_as_two_connections(browser, site):
     assert "Nova" in side and "Nova · login 2" in side, side
     browser.js(OPEN_LINK_SHEET)
     names = browser.js("[...document.querySelectorAll('#sheet .duplist .conn .grow b')].map((b) => b.textContent)")
-    assert sorted(names) == ["Chase", "Harbor", "Nova", "Nova · login 2", "U.S. Bank"], names
+    # the pending Harbor connection is left out: it has no Reconnect/update path until Plaid confirms its accounts
+    assert sorted(names) == ["Chase", "Nova", "Nova · login 2", "U.S. Bank"], names
     assert browser.problems() == []

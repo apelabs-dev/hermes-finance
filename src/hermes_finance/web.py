@@ -923,10 +923,12 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
         notes.append(f'<p class="nc warn">All {limit} Plaid slots are used (estimated). Linking a new bank is disabled; '
                      f'use Reconnect for existing banks. You can still add accounts by hand.</p>')
     if blocked:
-        one = blocked == 1
-        notes.append(f'<p class="nc warn" id="blocked-note">{blocked} duplicate Link completion{"" if one else "s"} '
-                     f'{"was" if one else "were"} blocked before exchange; Plaid may have counted {"it" if one else "them"} '
-                     f'(worst case {used + blocked} / {limit}).</p>')
+        if blocked == 1:
+            notes.append(f'<p class="nc warn" id="blocked-note">This Link completion wasn\'t exchanged. Plaid may '
+                         f'still have used a Trial slot (worst case {used + blocked} / {limit}).</p>')
+        else:
+            notes.append(f'<p class="nc warn" id="blocked-note">{blocked} Link completions weren\'t exchanged. Plaid '
+                         f'may still have used a Trial slot each (worst case {used + blocked} / {limit}).</p>')
     return f"""<!doctype html>
 <html lang="en" data-theme-pref="{theme}"{region}><head><meta charset="utf-8">
 <title>Hermes Finances</title>

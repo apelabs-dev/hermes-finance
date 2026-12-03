@@ -66,7 +66,8 @@ def test_re_linking_the_same_login_is_refused_before_the_exchange(conn, client, 
     # Link completed, so Plaid may have counted the slot even though nothing was exchanged: keep the warning
     assert db.blocked_duplicates(conn) == 1
     assert not config.token_backup_path().exists()
-    assert "duplicate Link completion" in get(app, "/")[1]
+    assert "Plaid may still have used a Trial slot" in get(app, "/")[1]
+    assert "duplicate" not in get(app, "/")[1].lower()
 
 
 def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, client):
@@ -85,7 +86,7 @@ def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, c
     assert (db.slots_used(conn), db.blocked_duplicates(conn)) == (2, 0)
     s = report.status(conn)
     assert (s["slots_used"], s["blocked_duplicate_links"]) == (2, 0)
-    assert "duplicate Link completion" not in get(app, "/")[1]
+    assert "Plaid may still have used a Trial slot" not in get(app, "/")[1]
     assert json.loads(get(app, "/api/status")[1])["slots_used"] == 2
 
 def test_a_broken_login_is_still_the_same_login(conn, client):

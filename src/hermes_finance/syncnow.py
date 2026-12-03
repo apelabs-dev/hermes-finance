@@ -414,6 +414,11 @@ def begin(conn: sqlite3.Connection, client: Callable[[], PlaidClient], item_id: 
         raise Busy()
     try:
         p = plan(conn, item_id, refresh)
+        from . import link   # local: link imports sync, and the sweep is only needed once per run
+        try:                 # a crash between a DB commit and a journal swap is repaired here; never fails a sync
+            link.sweep_journals(conn)
+        except OSError as e:
+            log.warning("token journal sweep failed: %s", e)
         simplefin = simplefin_sync.connected(conn) and item_id is None
         if p["items"] and not p["sync"] and not p["refresh"] and not simplefin:
             raise Cooldown(min([*p["sync_wait"].values(), *p["refresh_wait"].values()]))

@@ -1032,6 +1032,10 @@
   }
 
   const reconnectBtn = (itemId) => h('button', {class: 'rc', type: 'button', 'data-item': itemId}, 'Reconnect');
+  // A stored Item whose evidence Plaid has not confirmed yet (issue #41): Reconnect would activate it without that
+  // proof, so its only action is Check again (/api/exchange/verify).
+  const verifyBtn = (itemId, name) => h('button', {class: 'rc', type: 'button', dataset: {verifyitem: itemId},
+    'aria-label': `Check ${name || 'this connection'} again with Plaid`}, 'Check again');
   // A healthy bank: the same update-mode Link (with account selection) as Reconnect, so a card or account opened later
   // joins the connection it already has. Never a new Item, so it uses no Plaid slot.
   const updateBtn = (itemId, name) => h('button', {class: 'btn sm ghost upd', type: 'button', 'data-item': itemId,
@@ -2162,6 +2166,7 @@
     const hooked = HOOKS.bankRow(b, open);
     if (hooked) return hooked;
     const accts = b.accounts;
+    const pending = !b.item.removed_at && b.item.status === 'pending_verification';   // stored, not proved
     const big = accts.filter((a) => Math.abs(a.current || 0) >= 1);
     const tiny = accts.filter((a) => Math.abs(a.current || 0) < 1);
     const line = (a) => h('div', {class: 'ac'}, nameMask(a.name, a.mask || '----', {title: acctName(a.official_name || a.name)}),
@@ -2177,8 +2182,10 @@
     return sideGroup(`accts-${b.item.item_id}`, {
       label: b.label,
       link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.label}: view transactions`},
-        ia(b.name, 's', b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.label)), h('span', {class: 'v'}, money(b.net))),
-      extra: b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
+        ia(b.name, 's', pending ? null : b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.label)), h('span', {class: 'v'}, money(b.net))),
+      extra: pending ? h('div', {class: 'relogin'}, h('span', {}, 'Waiting for verification · not in totals yet'),
+        verifyBtn(b.item.item_id, b.label))
+        : b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
         ? 'Needs a re-login' : `Connection problem (${b.item.error_code || b.item.status})`), reconnectBtn(b.item.item_id)) : null,
     }, rows, open);
   }
@@ -2244,8 +2251,15 @@
     const label = err.connection_label || 'an existing connection';
     const overlaps = Array.isArray(err.overlapping) ? err.overlapping : [];
     const pendingItem = err.pending_item_id || null;
-    const declineIt = () => post('/api/exchange/decline', {attempt_id: err.attempt_id,
-      attempt_token: err.attempt_token, item_id: pendingItem}).catch(() => {});
+    const declineIt = async () => {
+      try {
+        await post('/api/exchange/decline', {attempt_id: err.attempt_id, attempt_token: err.attempt_token,
+          item_id: pendingItem});
+        refreshPage();   // a stored pending row becomes removed: redraw it (and the counts) in place
+      } catch (e) {      // never silent: the owner must know Cancel did not go through
+        show(`Cancel did not go through: ${e.message}`, 'error');
+      }
+    };
     modal('These accounts are already connected', h('div', {},
       h('p', {}, `These accounts are already connected through ${label}. If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.`),
       h('p', {class: 'nc warn'}, 'Continuing can count shared accounts twice in your totals.'),
@@ -2451,9 +2465,9 @@
             () => openAdd('simplefin')))], {cls: 'wide'});
     } else if (step === 'plaid') {
       // The sheet shows the banks already connected before Plaid opens: each asks Reconnect (update mode) or "Add a
-      // different login" (issue #41: a second login is its own connection). A new bank goes on to Link. An overlap in
-      // the accounts Link reports is still caught server-side before the exchange and asks there.
-      const conns = ((S.accounts && S.accounts.items) || []).filter((it) => !it.removed_at);
+      // different login" (issue #41: a second login is its own connection). A pending Item is left out: it has no
+      // update path until Plaid confirms its accounts (Check again on Accounts). A new bank goes on to Link.
+      const conns = ((S.accounts && S.accounts.items) || []).filter((it) => !it.removed_at && it.status !== 'pending_verification');
       const bankLine = (it) => {
         const name = it.institution_name || it.institution_id || it.item_id;
         const label = it.connection_label || name;
@@ -3166,8 +3180,10 @@
             : ` is at ${ringPctOf(a.spend + due, a.cap)}% of its budget${when}`));
       }
       const rest = a.message.startsWith(a.institution_name) ? a.message.slice(a.institution_name.length) : `: ${a.message}`;
-      return h('div', {class: 'al bad'}, ibadge('alert', RGB.bad), h('span', {}, h('b', {}, a.institution_name), rest),
-        reconnectBtn(a.item_id));
+      const pending = a.error_code === 'VERIFICATION_PENDING';   // stored, not proved: never offer Reconnect
+      return h('div', {class: `al ${pending ? 'warn' : 'bad'}`}, ibadge('alert', pending ? RGB.warn : RGB.bad),
+        h('span', {}, h('b', {}, a.institution_name), rest),
+        pending ? verifyBtn(a.item_id, a.institution_name) : reconnectBtn(a.item_id));
     });
     for (const c of d.cards_due || []) {
       const k = daysFrom(c.due, d.today);
@@ -4592,7 +4608,9 @@
       active.length || removed.length ? h('div', {style: {'margin-top': '14px'}}, [...broken, ...active.filter((it) => !broken.includes(it))].map(line),
         removed.map(line)) : null,
       full ? h('p', {class: 'nc warn'}, `All ${d.slot_limit} Plaid slots are used (estimated). Use Reconnect for existing banks.`) : null,
-      d.blocked_duplicate_links ? h('p', {class: 'nc warn'}, `${plural(d.blocked_duplicate_links, 'duplicate Link completion')} ${d.blocked_duplicate_links === 1 ? 'was' : 'were'} blocked before exchange; Plaid may have counted ${d.blocked_duplicate_links === 1 ? 'it' : 'them'} (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`) : null);
+      d.blocked_duplicate_links ? h('p', {class: 'nc warn'}, d.blocked_duplicate_links === 1
+        ? `This Link completion wasn't exchanged. Plaid may still have used a Trial slot (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`
+        : `${d.blocked_duplicate_links} Link completions weren't exchanged. Plaid may still have used a Trial slot each (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`) : null);
   }
 
   // ---------- a car's / property's page (TASK-13b) --------------------------------------------------------------
