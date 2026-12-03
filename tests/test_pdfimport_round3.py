@@ -337,9 +337,10 @@ def test_parse_does_not_scan_the_line_money_words_for_every_word(monkeypatch):
     Built as words, not read from a PDF: at 19,500 words the read itself is past the guard child's clock, and the
     quadratic step under test is the parent's per-word identity scan over the line's own money words.
 
-    Counted, not timed. On 768794f the row loop rebuilt the money-word id set inside the per-word comprehension
-    (`not any(w is x for _, _, g in money for x in g)`), so the parse iterated every one of the 20,000 groups once per
-    word: about 4.0e8 visits. `parse` builds `money_ids` once now: 20,003 visits, one per money word. To count the
+    Counted, not timed. On 768794f the per-word comprehension scanned the line's money groups until it met the word's
+    own identity (`not any(w is x for _, _, g in money for x in g)`): short-circuiting, but still about n²/2 group
+    visits across a row of n money words, so quadratic. `parse` builds `money_ids` once now: 20,003 visits, about one
+    per money word. To count the
     visits, every group `merge_money` returns is wrapped in a list that adds its length on each iteration, and the
     parse must stay at 10 visits per word (c = 10 in c*n): room for a few more passes over the groups, and still
     three orders of magnitude below the regression. The wrapper raises once the budget is passed, so a regression
@@ -372,7 +373,9 @@ def test_parse_does_not_scan_the_line_money_words_for_every_word(monkeypatch):
     except PastBudget:
         pytest.fail(f"the parse iterated the line's money words past {limit} visits for {n} words")
     assert parsed is not None
-    assert visits[0] <= limit, f"the parse iterated the line's money words {visits[0]} times for {n} words"
+    # The lower bound proves the dense row went through the counted groups: a refactor that skips the row or stops
+    # calling merge_money would pass the upper bound with zero visits.
+    assert n <= visits[0] <= limit, f"the parse iterated the line's money words {visits[0]} times for {n} words"
 
 
 def test_the_running_median_answers_exactly_what_statistics_median_did():
