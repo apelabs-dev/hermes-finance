@@ -532,8 +532,11 @@ BUILDERS = {"full": build_full, "nocaps": build_nocaps, "empty": build_empty, "h
 AUTH_KINDS = ("signin", "signin-setup")
 
 
-def build(kind: str, path: Path, today: date | None = None) -> Path:
-    BUILDERS[kind](path, today)
+def build(kind: str, path: Path, today: date | None = None, pending: bool = True) -> Path:
+    if kind == "full":   # the gate's pending connection (issue #41) is left out by callers that need a synced scene
+        build_full(path, today, pending=pending)
+    else:
+        BUILDERS[kind](path, today)
     # The layout plan includes rule suggestions. Seed actual user-filed charges that produce one through the
     # normal rulebook path, rather than expecting an unseeded state or faking its API response.
     if kind in KINDS and kind != 'empty':

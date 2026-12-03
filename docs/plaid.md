@@ -42,10 +42,13 @@ When Link finishes, the server:
 1. compares the accounts Link reports with the accounts already connected at that bank, before anything is exchanged
    (see [duplicates](#duplicates)),
 2. exchanges the public token for an access token,
-3. appends the token to `data/tokens.backup.jsonl` (0600, fsync'd) before anything else can fail,
-4. stores the connection (a Plaid *Item*) in the database, with the institution id Plaid reports for the Item — not
-   the one the browser posted,
-5. runs the first sync.
+3. writes a pending recovery record to `data/tokens.pending.jsonl` (0600, fsync'd) before the next Plaid request; if
+   that write fails, it stores a pending Item in the database instead,
+4. checks the institution and accounts Plaid itself reports (`/item/get`, `/accounts/get`) and keeps the Item as
+   pending verification when it cannot confirm them, or when the owner has not approved the overlap,
+5. only for a verified Item: stores it with the institution id Plaid reports — not the one the browser posted — then
+   writes the token to `data/tokens.backup.jsonl` and runs the first sync. A pending Item is never synced and never
+   counted until **Check again** resolves it.
 
 Plaid can take a while to pull a long history. While it does, `finance sync` adds `plaid status <STATUS>` to that
 bank's line (for example `NOT_READY`). Sync again later.

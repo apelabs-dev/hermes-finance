@@ -649,36 +649,39 @@ def test_a_failed_active_rewrite_keeps_the_promoted_pending_line(conn, monkeypat
 # --- round 6, Major 1b: a DB-only Item never becomes active without a recovery copy --------------------------------
 
 def test_a_db_only_item_is_not_activated_without_a_recovery_copy(conn, client, fake, monkeypatch):
-    """Sol's second case: both journal writes failed at exchange, so the token lives only in the rows. Check again must
-    not activate the Item while the active journal cannot be written; once storage works again, it does."""
+    """Sol's round-6 case, under round 7's ordering: both journal writes failed at exchange, so the token lives only in
+    the rows. Check again must first give it a durable pending copy; if even that write fails it refuses (500, the Item
+    stays pending and nothing syncs). Once storage works, the retry keeps the pending copy, commits, and only then
+    promotes it into the active journal."""
     seed_login(conn)
+    real_append = link._append_jsonl
 
-    def boom(record):
-        raise OSError("disk full")
-    real_active = link.backup_token
-    monkeypatch.setattr(link, "backup_pending_token", boom)
+    def pending_broken(path, record):
+        if Path(path) == config.pending_token_path():
+            raise OSError("disk full")
+        return real_append(path, record)
+    monkeypatch.setattr(link, "_append_jsonl", pending_broken)
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
     status, out = post(make_app(client), "/api/exchange", payload(accounts=(("9999", "Savings", "savings"),)))
     assert status == 202 and out["pending"] is True and out["item_id"] == "item_b"
     fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_1"}})
     fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Savings", mask="9999",
                                                   subtype="savings")]})
-    monkeypatch.setattr(link, "backup_token", boom)
     status, body = post(make_app(client), "/api/exchange/verify", {"item_id": "item_b"})
     assert status == 500 and body["code"] == "token_journal_failed", body
     row = item_row(conn, "item_b")
     assert row["status"] == "pending_verification" and row["access_token"] == TOKEN_NEW   # nothing lost, not active
     assert "/transactions/sync" not in fake.paths()        # never synced while pending
     assert not config.token_backup_path().exists()
-    # storage recovers: the active record is written first, then the Item is activated
-    monkeypatch.setattr(link, "backup_token", real_active)
+    # storage recovers: the pending copy is written first, the activation commits, then the active record is written
+    monkeypatch.setattr(link, "_append_jsonl", real_append)
     fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Savings", mask="9999",
                                                          subtype="savings")]))
     status, out = post(make_app(client), "/api/exchange/verify", {"item_id": "item_b"})
     assert status == 200 and item_row(conn, "item_b")["status"] == "active", out
     assert [r["item_id"] for r in journal(config.token_backup_path())] == ["item_b"]
     assert journal(config.token_backup_path())[0]["access_token"] == TOKEN_NEW
-    assert not config.pending_token_path().exists()        # there was no pending line to clear
+    assert journal(config.pending_token_path()) == []      # promoted, then the pending line cleared
 
 
 # --- round 6, Major 2: the possible-slot warning survives a backup and a restore the same -------------------------

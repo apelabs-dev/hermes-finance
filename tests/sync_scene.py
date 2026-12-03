@@ -63,7 +63,10 @@ def build(path: Path, today: date | None = None, real_logos: bool = False, trans
     """The scene's DB at `path` (made fresh). real_logos: the bank logos from the mock's folder, when it's there (the
     screenshots), else the tests' drawn ones. transit: the card payment in transit (see the module's docstring)."""
     today = today or date.today()
-    gate_dbs.build("full", path, today)
+    # The gate's `full` DB carries a pending connection (round-6 Major 4, for the gates' layout and controls states).
+    # The scene is the mock's eight active Plaid banks and marks every Item active below, so it must not inherit that
+    # row: it is not a synced bank, and counting it would put a 9th bank in the sync panel and health.
+    gate_dbs.build("full", path, today, pending=False)
     conn = db.connect(path)
     try:
         synced = f"{today.isoformat()}T13:31:20Z"

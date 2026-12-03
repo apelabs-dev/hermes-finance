@@ -1064,8 +1064,10 @@ The full model is in [Security](security.md). In short:
   `institution_name`) are enough to re-insert the `items` rows; after that, `finance sync` rebuilds everything with no
   new Items. Only **active** records are restored that way.
   `data/tokens.pending.jsonl` is the recovery copy of an exchanged token whose Item is not active yet: an interrupted
-  first connect, or an Item still *pending verification*. Its line disappears once the Item is activated (the active
-  record is written first, then the pending line). Restoring a pending line re-creates that Item as
+  first connect, or an Item still *pending verification*. **Check again** keeps that pending copy, commits the
+  verification, and only then writes the record to `tokens.backup.jsonl` and clears the pending line — an interrupted
+  or rejected verification is never published as active. If the active write fails after the commit, the pending line
+  stays and the next sweep promotes it from the database. Restoring a pending line re-creates that Item as
   `pending_verification` — never as active — so it stays out of totals until **Check again** resolves it. A pending
   Item's token is never written to the active journal.
 - **Cancel** on a pending Item deletes its raw token: `items.access_token` becomes a marker (`declined-no-token`), the

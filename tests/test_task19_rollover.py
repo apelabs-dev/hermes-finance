@@ -471,7 +471,9 @@ def unroll(new: dict, old: dict) -> None:
 def test_every_number_is_byte_identical_to_the_code_before_task19(data_dir, tmp_path, kind):
     path = tmp_path / kind / "finance.db"
     path.parent.mkdir()
-    gate_dbs.build(kind, path, TODAY)
+    # A historical comparison: the code before TASK-19 cannot know issue #41's `pending_verification` status, so the
+    # gate's pending connection (round 6) is not part of this fixture. It has no numbers to compare either way.
+    gate_dbs.build(kind, path, TODAY, pending=False)
     new = dump(path, ROOT / "src")        # first: the one-time Custom selection save happens here, not in between
     old = dump(path, old_code(tmp_path))
     a, b = within_day(*hotfix_dates(strip_new(new), old_money(old)))
