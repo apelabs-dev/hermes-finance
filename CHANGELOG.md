@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.8.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.7.0...v0.8.0) (2026-12-03)
+
+
+### Features
+
+* **access:** proxy mode may bind a network address when its proxy is a named peer ([#38](https://github.com/apelabs-dev/hermes-finance/issues/38)) ([8cf66ed](https://github.com/apelabs-dev/hermes-finance/commit/8cf66edbe286b0d270a2a42d4f54ea71eb334be7))
+* connect a second login at the same bank ([#42](https://github.com/apelabs-dev/hermes-finance/issues/42)) ([8c8653b](https://github.com/apelabs-dev/hermes-finance/commit/8c8653b49316cf303e4b9cf64337229fbf646c79))
+
+
+### Bug Fixes
+
+* **access:** name the peer and the reason when a proxy peer is refused ([#45](https://github.com/apelabs-dev/hermes-finance/issues/45)) ([a654ea0](https://github.com/apelabs-dev/hermes-finance/commit/a654ea05d0b523616cac17ea68fb690dd54bc246))
+* **access:** quote the peer value in the refusal, so a blank one is visible ([#48](https://github.com/apelabs-dev/hermes-finance/issues/48)) ([bd68100](https://github.com/apelabs-dev/hermes-finance/commit/bd681000939143b2520a41f18b2483193ac4eec9))
+* finance sync skips SimpleFIN items in the Plaid pass and exits non-zero when an item failed ([#35](https://github.com/apelabs-dev/hermes-finance/issues/35)) ([e00c49a](https://github.com/apelabs-dev/hermes-finance/commit/e00c49a23cd084a8f2182508ba251827e0e317ec))
+* **pdfimport:** one lifecycle owner for the guard child, and fail closed without RLIMIT_CORE ([#49](https://github.com/apelabs-dev/hermes-finance/issues/49)) ([82bd35e](https://github.com/apelabs-dev/hermes-finance/commit/82bd35e98e04a29227a21c43d8a73452cfd85fe1))
+* **pdfimport:** the guard's time limit is CPU time, and a read without a CPU budget is refused ([#43](https://github.com/apelabs-dev/hermes-finance/issues/43)) ([c41efd6](https://github.com/apelabs-dev/hermes-finance/commit/c41efd643154ae9d9657f4b6dc8e4a27b9efcc64))
+* **reports:** wrap the forecast range at 390 px, and pin the month-end browser tests to a fixture day ([#53](https://github.com/apelabs-dev/hermes-finance/issues/53)) ([19809c7](https://github.com/apelabs-dev/hermes-finance/commit/19809c7b4244e0b783cca5a21f0358aa2c29fdbf))
+* **simplefin:** the Hermes daily job reads the SimpleFIN access link in Hermes credential mode ([#44](https://github.com/apelabs-dev/hermes-finance/issues/44)) ([b29674c](https://github.com/apelabs-dev/hermes-finance/commit/b29674cb572bd538532a38173e722e34e741cfd5))
+* the Reports consistency test pins the CLI clock, so it no longer fails after the fixture day ([#36](https://github.com/apelabs-dev/hermes-finance/issues/36)) ([b77b126](https://github.com/apelabs-dev/hermes-finance/commit/b77b126e1cc32e6b66190657995291b8c1fb031c))
+
 ## [0.7.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.6.0...v0.7.0) (2026-11-26)
 
 
