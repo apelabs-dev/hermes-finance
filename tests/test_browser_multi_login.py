@@ -76,6 +76,10 @@ window.fetch = (url, opts) => {
       return json(409, {error: 'nope: that question belongs to a different connection.',
                         code: 'decline_target_mismatch'});
     }
+    if (window.__declineAlready) {
+      return json(409, {error: 'That connection was already checked and is active, so it cannot be cancelled.',
+                        code: 'already_connected'});
+    }
     return json(200, {ok: true});
   }
   if (u.startsWith('/api/exchange')) {
@@ -88,7 +92,7 @@ window.fetch = (url, opts) => {
     // an Item that Plaid has not confirmed yet is stored first, and its question names that Item
     const pending = !!(body.metadata && body.metadata.institution.institution_id === 'ins_pending');
     return json(409, {
-      error: 'These accounts are already connected through Chase. If this is a different login (e.g. a joint ' +
+      error: 'These accounts may already be connected through Chase. If this is a different login (e.g. a joint ' +
              'account), connect it anyway; otherwise use Reconnect. Continuing can count shared accounts twice ' +
              'in your totals.',
       code: 'possible_same_login', connection_label: 'Chase',
@@ -250,7 +254,7 @@ def test_an_overlap_asks_connect_anyway_and_reposts_the_same_token(browser, site
     settle(browser, 2)
 
     text = browser.js("document.querySelector('#sheet').innerText")
-    assert "These accounts are already connected" in text, text
+    assert "These accounts may already be connected" in text, text
     assert "through Chase" in text and "Connect anyway" in text and "Cancel" in text, text
     assert "Everyday Checking" in text and "1234" in text, text
     assert "twice" in text, text                 # says plainly that continuing can double-count shared accounts
@@ -304,7 +308,7 @@ def test_a_stored_pending_item_is_confirmed_through_verify(browser, site):
     browser.js(f"window.__finish('public-test', {PENDING_META}, false)")
     settle(browser, 2)
 
-    assert "These accounts are already connected" in browser.js("document.querySelector('#sheet').innerText")
+    assert "These accounts may already be connected" in browser.js("document.querySelector('#sheet').innerText")
     click(browser, "Connect anyway")
     settle(browser, 2)
 
@@ -343,17 +347,14 @@ def test_a_pending_connection_is_not_offered_as_a_reconnect_target(browser, site
     assert browser.problems() == []
 
 
-def test_the_sidebar_shows_check_again_instead_of_reconnect_for_a_pending_connection(browser, site):
+def test_the_sidebar_shows_check_again_and_cancel_for_a_pending_connection(browser, site):
     accounts(browser, site)
     text = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
                       ".querySelector('.relogin').innerText")
     assert "Waiting for verification" in text, text
-    row_buttons = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
-                             ".querySelectorAll('.relogin button').length")
-    assert row_buttons == 1
-    label = browser.js("[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
-                       ".querySelector('.relogin button').textContent")
-    assert label == "Check again", label
+    labels = browser.js("[...[...document.querySelectorAll('#banks .bank')].find((r) => /Harbor/.test(r.innerText))"
+                        ".querySelectorAll('.relogin button')].map((b) => b.textContent)")
+    assert labels == ["Check again", "Cancel"], labels
     assert browser.problems() == []
 
 
@@ -374,6 +375,7 @@ def test_cancel_that_fails_says_so(browser, site):
     msg = browser.js("document.querySelector('#msg').innerText")
     assert "Cancel did not go through" in msg and "different connection" in msg, msg
     assert browser.js("window.__reloads") == 0          # nothing changed: no reload
+    browser.js("window.__declineFails = false")         # a module-wide browser keeps window state between tests
     assert browser.problems() == []
 
 
@@ -390,7 +392,7 @@ def test_a_late_select_institution_after_success_is_harmless(browser, site):
 
     assert browser.js("window.__link.exits") == 0
     text = browser.js("document.querySelector('#sheet').innerText")
-    assert "These accounts are already connected" in text, text
+    assert "These accounts may already be connected" in text, text
     assert len([c for c in browser.js("window.__calls") if c[0] == "/api/exchange"]) == 1
     assert browser.problems() == []
 
@@ -405,4 +407,58 @@ def test_two_logins_at_one_bank_read_as_two_connections(browser, site):
     names = browser.js("[...document.querySelectorAll('#sheet .duplist .conn .grow b')].map((b) => b.textContent)")
     # the pending Harbor connection is left out: it has no Reconnect/update path until Plaid confirms its accounts
     assert sorted(names) == ["Chase", "Nova", "Nova · login 2", "U.S. Bank"], names
+    assert browser.problems() == []
+
+
+PENDING_ROW = ("[...document.querySelectorAll('#page .conn')].find((r) => "
+               "r.querySelector('b').textContent === 'Harbor')")
+
+
+def test_a_pending_connection_can_be_cancelled_without_a_question(browser, site):
+    """Major 2: a pending row with no overlap question has its own local Cancel. It calls the item-only decline, and
+    the confirm step says the slot stays used and nothing is revoked at Plaid."""
+    accounts(browser, site)
+    browser.js("window.__calls = []; window.__declineFails = false; window.__declineAlready = false")
+    browser.js(f"{PENDING_ROW}.querySelector('button[data-cancelitem]').click()")
+    settle(browser)
+    text = browser.js("document.querySelector('#sheet').innerText")
+    assert "Cancel this connection?" in text, text
+    assert "keeps the Plaid connection slot it used" in text, text
+    assert "nothing is revoked or changed at Plaid" in text, text
+    assert "deleted from this app" in text, text
+    click(browser, "Cancel connection")
+    settle(browser, 2)
+    declines = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/decline"]
+    assert len(declines) == 1, declines
+    assert declines[0][1] == {"item_id": "demo_harbor_pending"}   # no question: nothing to answer with
+    assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
+    msg = browser.js("document.querySelector('#msg').innerText")
+    assert "Cancelled Harbor" in msg and "nothing was revoked at Plaid" in msg, msg
+    assert browser.problems() == []
+
+
+def test_the_overview_alert_offers_check_again_and_cancel_for_a_pending_connection(browser, site):
+    browser.size(1440, 900)
+    browser.goto(f"{site.url}/#/overview")
+    browser.settle()
+    browser.js(f"(async () => {{ await {SETTLE}; }})()")
+    alert = "[...document.querySelectorAll('.alerts .al')].find((a) => /Harbor/.test(a.innerText))"
+    labels = browser.js(f"[...{alert}.querySelectorAll('button')].map((b) => b.textContent)")
+    assert labels == ["Check again", "Cancel"], labels
+    browser.js(f"{alert}.querySelector('button[data-cancelitem]').click()")
+    settle(browser)
+    assert "Cancel this connection?" in browser.js("document.querySelector('#sheet').innerText")
+    assert browser.problems() == []
+
+
+def test_a_cancel_that_loses_the_race_says_the_connection_is_active(browser, site):
+    """L4 in the page: a 409 already_connected is shown, never treated as a success."""
+    accounts(browser, site)
+    browser.js("window.__calls = []; window.__declineFails = false; window.__declineAlready = true")
+    browser.js(f"{PENDING_ROW}.querySelector('button[data-cancelitem]').click()")
+    settle(browser)
+    click(browser, "Cancel connection")
+    settle(browser, 2)
+    msg = browser.js("document.querySelector('#msg').innerText")
+    assert "Cancel did not go through" in msg and "already checked and is active" in msg, msg
     assert browser.problems() == []

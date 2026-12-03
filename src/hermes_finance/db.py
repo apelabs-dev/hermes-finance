@@ -63,7 +63,8 @@ SCHEMA_VERSION = 28  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      # 27 (Link review): link_attempts' owner / challenge_hash / challenge_expires_at /
                      #    public_token_hash / evidence_hash / settled_at / settled_how (ADDED_COLUMNS). A possible
                      #    same-login question is a one-use, attempt-bound confirmation; a declined or expired one keeps
-                     #    the slot warning, a confirmed one settles it. No data step.
+                     #    the slot warning, a confirmed one settles it, and so does the Item an unconfirmed retry of the
+                     #    same completion creates. No data step.
                      # 28 (Link review): link_attempts.completion (ADDED_COLUMNS), the one-way id of the Link
                      #    completion a row belongs to (SHA-256 of its public token). It is not binding data — it can
                      #    answer nothing — but it is what makes the "Plaid may have used a slot" count one per
@@ -1661,9 +1662,13 @@ def slots_used(conn: sqlite3.Connection) -> int:
 def blocked_duplicates(conn: sqlite3.Connection) -> int:
     """Link completions that may have used a Plaid slot without the app knowing: an old-style blocked duplicate and a
     possible same-login question the owner declined, let lapse, or never answered. A confirmed one is settled and not
-    counted again (its Item already counts the slot). One row per completion (v28's `completion` key), so a repeated
-    submission, a decline, a lapse or a retry never adds a second one. Worded as a possible, worst-case count
+    counted again, and neither is one whose own completion produced an Item (the Item counts that slot) — whether the
+    owner confirmed it or the overlap went away before a retry. One row per completion (v28's `completion` key), so a
+    repeated submission, a decline, a lapse or a retry never adds a second one. Worded as a possible, worst-case count
     wherever it is shown."""
     return conn.execute(
-        "SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_blocked' "
-        "OR (outcome = 'possible_same_login' AND COALESCE(settled_how, '') <> 'confirmed')").fetchone()[0]
+        "SELECT COUNT(*) FROM link_attempts la WHERE la.outcome = 'duplicate_blocked' "
+        "OR (la.outcome = 'possible_same_login' "
+        "    AND COALESCE(la.settled_how, '') NOT IN ('confirmed', 'superseded') "
+        "    AND NOT EXISTS (SELECT 1 FROM link_attempts x "
+        "                    WHERE x.completion = la.completion AND x.item_id IS NOT NULL))").fetchone()[0]

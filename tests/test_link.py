@@ -53,7 +53,7 @@ def test_re_linking_the_same_login_is_refused_before_the_exchange(conn, client, 
     status, body = post(app, "/api/exchange", exchange_payload("ins_1", "Chase"))
 
     assert status == 409 and body["code"] == "possible_same_login"
-    assert "already connected" in body["error"] and "Reconnect" in body["error"]
+    assert "may already be connected" in body["error"] and "Reconnect" in body["error"]
     assert EXCHANGE not in fake.paths()                   # no public token was exchanged
     assert item_row(conn, "item_a")["access_token"] == TOKEN_A and item_row(conn)["removed_at"] is None
     assert db.slots_used(conn) == 1                       # no Item was made: no slot used
@@ -92,7 +92,7 @@ def test_confirmed_counted_duplicate_takes_a_slot_and_clears_the_warning(conn, c
 def test_a_broken_login_is_still_the_same_login(conn, client):
     add_item(conn, institution_id="ins_1", status="login_required")
     seed_accounts(conn)
-    with pytest.raises(link.LinkRefused, match="already connected"):
+    with pytest.raises(link.LinkRefused, match="may already be connected"):
         link.exchange(conn, client, "public-x", exchange_payload("ins_1")["metadata"])
     assert item_row(conn, "item_dup") is None
 

@@ -1033,9 +1033,13 @@
 
   const reconnectBtn = (itemId) => h('button', {class: 'rc', type: 'button', 'data-item': itemId}, 'Reconnect');
   // A stored Item whose evidence Plaid has not confirmed yet (issue #41): Reconnect would activate it without that
-  // proof, so its only action is Check again (/api/exchange/verify).
-  const verifyBtn = (itemId, name) => h('button', {class: 'rc', type: 'button', dataset: {verifyitem: itemId},
+  // proof, so its actions are Check again (/api/exchange/verify) and a local Cancel (the item-only decline). The
+  // confirm step says what Cancel does: the row and its slot stay, nothing is revoked at Plaid.
+  const verifyBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button', dataset: {verifyitem: itemId},
     'aria-label': `Check ${name || 'this connection'} again with Plaid`}, 'Check again');
+  const cancelPendingBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button',
+    dataset: {cancelitem: itemId, cancelname: name || ''}, 'aria-label': `Cancel ${name || 'this connection'}`},
+    'Cancel');
   // A healthy bank: the same update-mode Link (with account selection) as Reconnect, so a card or account opened later
   // joins the connection it already has. Never a new Item, so it uses no Plaid slot.
   const updateBtn = (itemId, name) => h('button', {class: 'btn sm ghost upd', type: 'button', 'data-item': itemId,
@@ -2184,7 +2188,7 @@
       link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.label}: view transactions`},
         ia(b.name, 's', pending ? null : b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.label)), h('span', {class: 'v'}, money(b.net))),
       extra: pending ? h('div', {class: 'relogin'}, h('span', {}, 'Waiting for verification · not in totals yet'),
-        verifyBtn(b.item.item_id, b.label))
+        h('span', {class: 'pendacts'}, verifyBtn(b.item.item_id, b.label), cancelPendingBtn(b.item.item_id, b.label)))
         : b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
         ? 'Needs a re-login' : `Connection problem (${b.item.error_code || b.item.status})`), reconnectBtn(b.item.item_id)) : null,
     }, rows, open);
@@ -2260,8 +2264,8 @@
         show(`Cancel did not go through: ${e.message}`, 'error');
       }
     };
-    modal('These accounts are already connected', h('div', {},
-      h('p', {}, `These accounts are already connected through ${label}. If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.`),
+    modal('These accounts may already be connected', h('div', {},
+      h('p', {}, `These accounts may already be connected through ${label}. If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.`),
       h('p', {class: 'nc warn'}, 'Continuing can count shared accounts twice in your totals.'),
       overlaps.length ? h('ul', {class: 'mut'}, overlaps.map((a) => h('li', {}, `${a.name} ••${a.mask}`))) : null),
       [{label: 'Connect anyway', primary: true, onclick: () => { closeModal(); again(); }},
@@ -2328,6 +2332,30 @@
       }
       show(e.message, 'error');
     }
+  }
+
+  // A pending connection can have no question open at all (its evidence was incomplete, or the question lapsed), so
+  // its row needs a way out that is not Check again: Cancel is a local decision. It keeps the row and its Plaid slot,
+  // deletes the saved token from this app, and revokes nothing at Plaid — the confirm step says both, plainly.
+  function askCancelPending(itemId, name) {
+    const label = name ? instShort(name) : 'This connection';
+    const cancel = async () => {
+      closeModal();
+      try {
+        await post('/api/exchange/decline', {item_id: itemId});   // the item-only decline: no question to answer
+        show(`Cancelled ${label}. It keeps the Plaid connection slot it used; nothing was revoked at Plaid.`, 'info');
+        refreshPage();   // the row becomes removed: redraw it and the counts in place
+      } catch (e) {      // never silent: the owner must know Cancel did not go through
+        show(`Cancel did not go through: ${e.message}`, 'error');
+        if (e.code === 'already_connected') refreshPage();   // it is active after all: show it as it is
+      }
+    };
+    modal('Cancel this connection?', h('div', {},
+      h('p', {}, `${label} keeps the Plaid connection slot it used, and nothing is revoked or changed at Plaid.`),
+      h('p', {}, 'Its saved sign-in token is deleted from this app, and it stops waiting for verification.'),
+      h('p', {class: 'mut'}, 'You can connect this login again later, but that uses another Plaid slot.')),
+      [{label: 'Cancel connection', primary: true, onclick: cancel},
+        {label: 'Keep waiting', onclick: closeModal}]);
   }
 
   async function reconnect(itemId) {
@@ -3183,7 +3211,8 @@
       const pending = a.error_code === 'VERIFICATION_PENDING';   // stored, not proved: never offer Reconnect
       return h('div', {class: `al ${pending ? 'warn' : 'bad'}`}, ibadge('alert', pending ? RGB.warn : RGB.bad),
         h('span', {}, h('b', {}, a.institution_name), rest),
-        pending ? verifyBtn(a.item_id, a.institution_name) : reconnectBtn(a.item_id));
+        pending ? h('span', {class: 'pendacts'}, verifyBtn(a.item_id, a.institution_name),
+          cancelPendingBtn(a.item_id, a.institution_name)) : reconnectBtn(a.item_id));
     });
     for (const c of d.cards_due || []) {
       const k = daysFrom(c.due, d.today);
@@ -4590,8 +4619,9 @@
             : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
               ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
         it.removed_at ? null : pending
-          ? h('button', {class: 'btn sm ghost', type: 'button', dataset: {verifyitem: it.item_id},
-                         'aria-label': `Check ${instShort(name)} again with Plaid`}, 'Check again')
+          ? h('span', {class: 'pendacts'},
+              verifyBtn(it.item_id, instShort(name), 'btn sm ghost'),
+              cancelPendingBtn(it.item_id, instShort(name), 'btn sm ghost'))
           : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
@@ -5273,6 +5303,13 @@
         e.preventDefault();
         closeDrawer();
         verifyItem(vi.dataset.verifyitem, false, null, null);
+        return;
+      }
+      const ci = e.target.closest('button[data-cancelitem]');
+      if (ci) {
+        e.preventDefault();
+        closeDrawer();
+        askCancelPending(ci.dataset.cancelitem, ci.dataset.cancelname);
       }
     });
     document.addEventListener('keydown', (e) => {

@@ -74,7 +74,8 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
    - exchanges the token,
    - appends it to `data/tokens.pending.jsonl` (0600, fsync'd) at once: a copy of a token whose Item is not stored
      yet, so a crash between the exchange and the insert loses nothing. If that write fails the connect stops before
-     any further Plaid call: the token must never be left only in memory,
+     any further Plaid call and stores the token in a `pending_verification` Item instead (out of sync and out of
+     totals, with its slot): the token is never left only in memory, and Plaid's new Item is never lost,
    - asks Plaid for the Item's institution and accounts (`/item/get`, `/accounts/get`) and compares those with the
      existing logins; unresolved evidence, or a provider overlap that is not the evidence the owner approved, stores
      the Item as *pending verification* (stored with its slot, out of totals until **Check again**),
@@ -90,7 +91,8 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
    Overview alerts, Accounts page). Click it. When Link
    finishes, the page tells the server, which clears the error and re-syncs. There's no exchange and
    no new Item. A *pending verification* Item never shows Reconnect: it is not a login problem, and update mode would
-   activate it without the check that keeps it out of your totals. Use **Check again** instead.
+   activate it without the check that keeps it out of your totals. Use **Check again** instead, or **Cancel** to stop
+   waiting: the row keeps its slot and nothing is revoked at Plaid.
 
 ## Access modes
 
@@ -1068,7 +1070,8 @@ The full model is in [Security](security.md). In short:
   Item's token is never written to the active journal.
 - **Cancel** on a pending Item deletes its raw token: `items.access_token` becomes a marker (`declined-no-token`), the
   Item keeps its row and its slot, and its line is removed from both `tokens.backup.jsonl` and
-  `tokens.pending.jsonl`. Nothing is revoked at Plaid, and no recovery record can restore it as a connection.
+  `tokens.pending.jsonl`. It works whether or not a question is open. Nothing is revoked at Plaid, and no recovery
+  record can restore it as a connection.
 - Output and logs are passed through a redactor (the secret plus anything shaped like an
   access/public token). Plaid request/response bodies are never logged.
 - The web server binds loopback only. It accepts `Host: 127.0.0.1/localhost:<port>` (or a configured

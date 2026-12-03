@@ -36,6 +36,7 @@ import secrets
 import sqlite3
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from . import classify, config, logos, prefs
@@ -151,6 +152,19 @@ def _rewrite_journal(path, lines: list[str]) -> None:
                 pass
 
 
+def _unlink_stale_journal_temps(path) -> None:
+    """Remove a journal rewrite's temporary file that a crash left behind (the process was killed between the temp
+    file's fsync and `os.replace`). Such a file is never a source of truth, and it holds a full copy of the journal:
+    left alone it would outlive a Cancel that cleared the real files (security L2)."""
+    for leftover in path.parent.glob(f".{path.name}.*.tmp"):
+        try:
+            leftover.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:   # still unreadable/undeletable: the next sweep retries
+            log.warning("stale journal temp file %s could not be removed: %s", leftover.name, e)
+
+
 def _drop_journal_lines(path, item_id: str) -> None:
     """Remove that Item's lines from one journal, keeping every line this code can't read (it may be someone's
     recovery record). Nothing to do, and no write, when the Item has no line."""
@@ -167,22 +181,58 @@ def _drop_journal_lines(path, item_id: str) -> None:
 
 
 def sweep_pending_journal(conn: sqlite3.Connection) -> None:
-    """Reconcile the pending journal with the database (L5: a crash between the DB commit and the journal swap leaves a
-    line nothing used to remove). An Item that is stored *active* gets its active-journal record first (unless it is
+    """Reconcile both token journals with the database.  (L5: a crash between the DB commit and the journal swap leaves
+    a line nothing used to remove.)  An Item that is stored *active* gets its active-journal record first (unless it is
     already there) and then loses its pending line; a removed (declined) Item's line is dropped; an Item still
     pending_verification keeps its line — that line is its only recovery copy until activation. Call under
-    `_exchange_lock`, as the read-modify-write of both files assumes one writer."""
+    `_exchange_lock`, as the read-modify-write of both files assumes one writer.
+
+    Two leftovers a crash (or an older build) can leave in the active journal are repaired too: a stale rewrite temp
+    file is removed (it is never a source of truth), and a line whose Item is still pending_verification moves to the
+    pending journal — or is dropped when that already has a line for the Item — so a pre-round-4 build cannot leave a
+    pending Item's raw token in the active journal (security L2 and L6)."""
     path = config.pending_token_path()
+    active_path = config.token_backup_path()
+    _unlink_stale_journal_temps(path)
+    _unlink_stale_journal_temps(active_path)
     lines = _journal_lines(path)
-    if not lines:
+    pending_ids = set()
+    for line in lines:
+        try:
+            pending_ids.add(json.loads(line).get("item_id"))
+        except ValueError:
+            pass
+    keep_active, moved, changed_active = [], [], False
+    for line in _journal_lines(active_path):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            keep_active.append(line)   # never silently drop a line this code can't read
+            continue
+        item_id = record.get("item_id")
+        row = (conn.execute("SELECT status, removed_at FROM items WHERE item_id=?", (item_id,)).fetchone()
+               if item_id else None)
+        if row is None or row["removed_at"] is not None or row["status"] != PENDING_VERIFICATION:
+            keep_active.append(line)
+            continue
+        changed_active = True   # the Item never became active: the active journal is the wrong home for its token
+        if item_id not in pending_ids:
+            kept = {k: record.get(k) for k in ("item_id", "access_token", "institution_id", "institution_name",
+                                               "created_at")}
+            kept["state"] = "pending"
+            moved.append(json.dumps({k: v for k, v in kept.items() if v is not None}, sort_keys=True))
+            pending_ids.add(item_id)
+    # The active journal is rewritten only after the pending one holds every moved line (never lose the token).
+    lines.extend(moved)
+    if not lines and not changed_active:
         return
     active = set()
-    for line in _journal_lines(config.token_backup_path()):
+    for line in _journal_lines(active_path):
         try:
             active.add(json.loads(line).get("item_id"))
         except ValueError:
             pass
-    keep, changed = [], False
+    keep, changed = [], bool(moved)
     for line in lines:
         try:
             record = json.loads(line)
@@ -214,7 +264,17 @@ def sweep_pending_journal(conn: sqlite3.Connection) -> None:
         else:
             changed = True
     if changed:
-        _rewrite_journal(path, keep)
+        try:
+            _rewrite_journal(path, keep)
+        except OSError as e:
+            # the pending journal keeps its old lines (and the active journal keeps a legacy line): no token is lost
+            log.error("pending token journal rewrite failed while sweeping: %s", e)
+            return
+    if changed_active:
+        try:
+            _rewrite_journal(active_path, keep_active)
+        except OSError as e:   # the next sweep retries; both copies hold the same credential, never a missing one
+            log.error("active token journal cleanup failed while sweeping: %s", e)
 
 
 def sweep_journals(conn: sqlite3.Connection) -> None:
@@ -304,6 +364,16 @@ def _settle(conn, attempt_id: int, how: str, completion: str | None = None) -> N
     for row_id in ids:
         conn.execute("UPDATE link_attempts SET settled_at=?, settled_how=?, accounts=NULL, owner=NULL, "
                      "challenge_hash=NULL, public_token_hash=NULL, evidence_hash=NULL WHERE id=?", (ts, how, row_id))
+
+
+def _settle_completion(conn, completion: str, how: str = "superseded") -> None:
+    """Settle every open question for one Link completion, on the caller's transaction. Called when the Item for that
+    completion is inserted without a confirmation (the overlap went away, or never existed in Plaid's evidence): the
+    Item counts the slot, so the earlier question must neither keep counting a possible one nor stay answerable."""
+    conn.execute(
+        "UPDATE link_attempts SET settled_at=?, settled_how=?, accounts=NULL, owner=NULL, challenge_hash=NULL, "
+        "public_token_hash=NULL, evidence_hash=NULL "
+        "WHERE outcome='possible_same_login' AND completion=? AND settled_how IS NULL", (now(), how, completion))
 
 
 def _challenge_live(row: sqlite3.Row | None) -> bool:
@@ -475,7 +545,7 @@ def _comparison_ready(provider_accounts: list[dict] | None) -> bool:
 
 
 def _overlap_message(label: str) -> str:
-    return (f"These accounts are already connected through {label}. If this is a different login (e.g. a joint "
+    return (f"These accounts may already be connected through {label}. If this is a different login (e.g. a joint "
             f"account), connect it anyway; otherwise use Reconnect. Continuing can count shared accounts twice in "
             f"your totals.")
 
@@ -616,10 +686,31 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
             backup_pending_token({"item_id": item_id, "access_token": access_token,
                                   "institution_name": inst_name, "created_at": created})
         except OSError as e:
-            # the token is in memory only: a provider call now could leave it unrecoverable, so nothing more happens
-            log.error("pending token journal write failed: %s", e)
-            raise LinkRefused("The connection could not be saved: its recovery record could not be written. "
-                              "Nothing was stored; try again.", 500, code="token_journal_failed") from e
+            # No journal, but SQLite may still be usable: store a non-syncable recovery row holding the token (a
+            # pending_verification Item, out of sync and out of totals) plus its slot row, so Plaid's new Item is not
+            # lost and its slot is not uncounted. No further provider I/O happens (Major 3 / security L3).
+            log.error("pending token journal write failed; storing a recovery row instead: %s", e)
+            try:
+                with conn:
+                    conn.execute(
+                        """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, created_at)
+                           VALUES (?,?,?,?,?,?)""",
+                        (item_id, inst_id, inst_name, access_token, PENDING_VERIFICATION, created))
+                    _settle_completion(conn, completion)   # this completion now has an Item: no open question too
+                    _insert_attempt(conn, "exchanged_pending", inst_id, inst_name, item_id,
+                                    error="token_journal_failed", accounts=reported, completion=completion)
+            except sqlite3.Error as db_error:
+                log.error("the recovery row could not be stored either: %s", db_error)
+                raise LinkRefused(
+                    "The bank completed the link, but this app could not save the connection or its recovery "
+                    "record. Plaid may have used one connection slot for it. Check Accounts, and add this bank "
+                    "again only if the account is still missing: a new Link may use a second slot.",
+                    500, code="token_journal_failed") from db_error
+            out = _pending_out(item_id, inst_name)
+            out["message"] = ("Connected, but the recovery file could not be written, so the app kept the connection "
+                              "in its database instead. It is waiting for verification and is not in your totals: "
+                              "use Check again or Cancel on Accounts.")
+            return out
         # Provider identity and accounts win: browser-posted metadata only asked the question above.
         provider_inst_id, provider_accounts = _provider_evidence(client, access_token)
         stored_inst_id = provider_inst_id   # None stays None: a failed lookup never promotes the posted id
@@ -641,6 +732,10 @@ def exchange(conn: sqlite3.Connection, client: PlaidClient, public_token: str, m
         with conn:   # the Item and the accounts behind it land together (the next link compares with them)
             if confirmed is not None:
                 _settle(conn, confirmed["id"], "confirmed", completion=completion)
+            else:
+                # this completion now has an Item: an earlier question about it (the overlap went away before the
+                # retry) is settled by that Item, which counts the slot — never a second possible-slot count
+                _settle_completion(conn, completion)
             conn.execute(
                 """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, created_at)
                    VALUES (?,?,?,?,?,?)""", (item_id, stored_inst_id, inst_name, access_token, state, created))
@@ -747,10 +842,13 @@ def decline(conn: sqlite3.Connection, attempt_id: int | None = None, attempt_tok
     """The owner said no to a possible same-login question, or to a stored pending Item.
 
     A live question is answered with its one-use token. A pending Item that has no live question (its evidence was
-    incomplete, or the question lapsed) can be declined by `item_id` alone: that is the owner's own local decision
-    behind the owner-session gate, and it only marks the Item removed. Either way the Item keeps its row and its
-    slot, its raw token is deleted from the database (a marker takes its place) and from both recovery journals, and
-    Plaid is never called: nothing is revoked, and nothing can restore the token as active.
+    incomplete, the question lapsed, or it never had one) can be cancelled by `item_id` alone: that is the owner's own
+    local decision behind the owner-session gate, and it only marks the Item removed. Either way the Item keeps its row
+    and its slot, its raw token is deleted from the database (a marker takes its place) and from both recovery
+    journals, and Plaid is never called: nothing is revoked, and nothing can restore the token as active.
+
+    Cancel is not a way to undo a confirmed connection: an Item that a Check again (or another Cancel's race) already
+    settled as confirmed, or that is active, answers 409 `already_connected` and changes nothing.
     """
     with _exchange_lock:
         _expire_comparison(conn)
@@ -765,7 +863,11 @@ def decline(conn: sqlite3.Connection, attempt_id: int | None = None, attempt_tok
             raise LinkRefused("unknown Link attempt", 404)
         if row is not None and row["outcome"] not in ("possible_same_login", "exchanged_pending"):
             raise LinkRefused("That Link attempt is not a question that can be declined.", 409)
-        if row is not None and row["settled_how"] is not None:
+        if row is not None and row["settled_how"] == "confirmed":
+            # Connect anyway (or a Check again) already won: the Item is active and counted, so Cancel must say so
+            raise LinkRefused("That connection was already checked and is active, so it cannot be cancelled.",
+                              409, code="already_connected")
+        if row is not None and row["settled_how"] not in (None, "expired"):
             return {"ok": True, "already_settled": row["settled_how"]}
         if target:
             item = conn.execute("SELECT status, removed_at FROM items WHERE item_id=?", (target,)).fetchone()
@@ -774,7 +876,8 @@ def decline(conn: sqlite3.Connection, attempt_id: int | None = None, attempt_tok
             if item["removed_at"] is not None:
                 return {"ok": True, "already_removed": True}
             if item["status"] != PENDING_VERIFICATION:
-                raise LinkRefused("That connection is active, so it cannot be declined.", 409)
+                raise LinkRefused("That connection is active, so it cannot be cancelled.", 409,
+                                  code="already_connected")
         if row is not None and _challenge_live(row):
             _require_match(conn, row, attempt_token, None, row["evidence_hash"] or "", owner,
                            code="overlap_confirmation_invalid")
@@ -782,11 +885,23 @@ def decline(conn: sqlite3.Connection, attempt_id: int | None = None, attempt_tok
             clear_pending_token(target)
             clear_backup_token(target)
         with conn:
+            # the replaced value is zeroed, not just unlinked, so it cannot be read out of a free page afterwards
+            conn.execute("PRAGMA secure_delete = ON")
             if row is not None:
                 _settle(conn, row["id"], "declined")
             if target:
                 conn.execute("UPDATE items SET removed_at=?, access_token=? WHERE item_id=? AND status=? "
                              "AND removed_at IS NULL", (now(), DECLINED_TOKEN, target, PENDING_VERIFICATION))
+        # the token's INSERT frame is still in the -wal until a TRUNCATE checkpoint: best effort, never a failure
+        for attempt in range(3):
+            try:
+                busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            except sqlite3.Error as e:
+                log.warning("wal checkpoint after a cancelled token failed: %s", e)
+                break
+            if not busy:
+                break
+            time.sleep(0.01)
         return {"ok": True}
 
 

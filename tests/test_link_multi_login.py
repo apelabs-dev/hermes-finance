@@ -154,7 +154,7 @@ def test_an_overlap_asks_before_exchanging_anything(conn, client, fake):
     assert body["code"] == "possible_same_login"
     assert body["connection_label"] == "Nova"
     assert body["overlapping"] == [{"name": "Everyday Checking", "mask": "1234"}]
-    assert body["error"].startswith("These accounts are already connected through Nova.")
+    assert body["error"].startswith("These accounts may already be connected through Nova.")
     assert "different login" in body["error"] and "Reconnect" in body["error"]
     assert "twice" in body["error"]                               # says continuing can double-count shared accounts
     assert EXCHANGE not in fake.paths() and REMOVE not in fake.paths()   # nothing was exchanged

@@ -16,9 +16,10 @@ or Settings → Data → **Download backup** (`GET /api/backup`). The two produc
 - **A consistent copy**, made with SQLite's online backup API: safe while `finance serve` is running (what's still in
   its WAL is included), nothing has to stop.
 - **Without any credential**: the bank access tokens are replaced by `removed-from-backup`, the bounded account labels
-  a pending duplicate check keeps (`link_attempts.accounts`) are cleared (the attempt rows stay, so the slot history is
-  intact), and the built-in login (user, password hash, 2FA key, recovery codes, sessions, lockouts) and the MCP tokens
-  are deleted. The file is then vacuumed with `secure_delete` on, so nothing of them is left in its free pages.
+  a pending duplicate check keeps (`link_attempts.accounts`) and that question's binding material and completion key
+  are cleared (the attempt rows stay, so the slot history is intact), and the built-in login (user, password hash, 2FA
+  key, recovery codes, sessions, lockouts) and the MCP tokens are deleted. The file is then vacuumed with
+  `secure_delete` on, so nothing of them is left in its free pages.
 - **0600**, written beside its destination and renamed into place: the file is either the whole backup or isn't there.
   `finance backup` never overwrites an existing file.
 - **The database only.** Not the secrets file (Plaid and AI keys), not Alpaca's key file, not the env file, not the

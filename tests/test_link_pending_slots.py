@@ -13,6 +13,10 @@ Every test here fails on a6e3f00 (the base of round 4): the behaviours do not ex
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
@@ -179,8 +183,9 @@ def test_check_again_moves_the_token_into_the_active_journal(conn, client, fake)
     assert journal(config.pending_token_path()) == []    # activation moved it, and only after the active record
 
 
-def test_a_failed_pending_journal_write_stops_before_the_next_provider_call(conn, client, fake, monkeypatch):
-    """The token must never be left only in memory: no journal record, no further Plaid call, nothing stored."""
+def test_a_failed_pending_journal_write_keeps_the_token_in_a_stored_recovery_row(conn, client, fake, monkeypatch):
+    """Major 3 / L3: if the journal cannot be written but SQLite can, the exchanged token is still saved — as a
+    pending_verification Item (never synced, never in totals) with its slot row — and nothing more is asked of Plaid."""
     seed_login(conn)
 
     def boom(record):
@@ -188,10 +193,55 @@ def test_a_failed_pending_journal_write_stops_before_the_next_provider_call(conn
     monkeypatch.setattr(link, "backup_pending_token", boom)
     fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
     status, out = post(make_app(client), "/api/exchange", payload(accounts=(("9999", "Savings", "savings"),)))
-    assert status == 500 and out["code"] == "token_journal_failed"
+    assert status == 202 and out["pending"] is True and out["item_id"] == "item_b"
     assert fake.paths() == [EXCHANGE]                    # nothing after the exchange, not even /item/get
-    assert item_row(conn, "item_b") is None and conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
-    assert not config.token_backup_path().exists()
+    row = item_row(conn, "item_b")
+    assert (row["status"], row["access_token"], row["removed_at"]) == ("pending_verification", TOKEN_NEW, None)
+    attempt_row = conn.execute("SELECT * FROM link_attempts WHERE item_id='item_b'").fetchone()
+    assert (attempt_row["outcome"], attempt_row["error"]) == ("exchanged_pending", "token_journal_failed")
+    assert not config.token_backup_path().exists() and not config.pending_token_path().exists()
+    # the Item's slot is counted, and it stays out of sync and out of totals until Check again resolves it
+    assert db.slots_used(conn) == 2 and db.blocked_duplicates(conn) == 0
+    from hermes_finance import sync
+    assert all(r.item_id != "item_b" for r in sync.sync_all(conn, client))
+    assert all(b.get("access_token") != TOKEN_NEW for p, b in fake.calls if p == "/transactions/sync")
+    assert insights.net_worth(conn, history=False)["assets"] == pytest.approx(1000.0)
+    # the stored row is the recovery copy: Check again activates it and moves it into the active journal
+    fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_1", "products": ["transactions"]}})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Savings", mask="9999",
+                                                  subtype="savings")]})
+    fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Savings", mask="9999",
+                                                         subtype="savings")]))
+    status, out = post(make_app(client), "/api/exchange/verify", {"item_id": "item_b"})
+    assert status == 200 and out["sync_ok"], out
+    assert item_row(conn, "item_b")["status"] == "active"
+    assert [r["item_id"] for r in journal(config.token_backup_path())] == ["item_b"]
+
+
+def test_when_the_journal_and_the_database_both_fail_the_message_warns_about_a_possible_slot(conn, client, fake,
+                                                                                            monkeypatch):
+    """Major 3: with neither store working the exchange cannot save anything, so it must say the completed Link may
+    have used a slot — and not offer another Link as the routine fix."""
+    seed_login(conn)
+
+    def boom(record):
+        raise OSError("disk full")
+    monkeypatch.setattr(link, "backup_pending_token", boom)
+    with conn:   # a real SQLite failure for the recovery row (the journal is already failing)
+        conn.execute("""CREATE TRIGGER no_recovery_row BEFORE INSERT ON items WHEN NEW.item_id='item_b'
+                        BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END""")
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    status, out = post(make_app(client), "/api/exchange", payload(accounts=(("9999", "Savings", "savings"),)))
+    assert status == 500 and out["code"] == "token_journal_failed"
+    assert fake.paths() == [EXCHANGE]
+    assert item_row(conn, "item_b") is None
+    assert db.slots_used(conn) == 1                       # nothing stored here; Plaid's Item is the one unaccounted
+    text = out["error"]
+    assert "may have used" in text and "slot" in text
+    assert "nothing was stored" not in text.lower()      # it WAS created at Plaid: that is the point
+    assert "try again" not in text.lower()               # a second Link is not the advice
+    assert "check accounts" in text.lower() and "only if the account is still missing" in text.lower()
+    assert "second slot" in text                         # ...and it warns that a retry can cost another one
 
 
 def test_a_crash_after_the_exchange_leaves_the_pending_line_the_sweep_keeps(conn):
@@ -329,8 +379,16 @@ def test_a_backup_carries_slot_history_but_no_question_binding_material(conn, cl
     assert len(got) == 1 and got[0]["outcome"] == "possible_same_login"
     assert (got[0]["owner"], got[0]["challenge_hash"], got[0]["public_token_hash"], got[0]["evidence_hash"],
             got[0]["accounts"]) == (None,) * 5
-    assert got[0]["completion"] == row["completion"]      # slot history stays: one Link, one possible slot
+    assert got[0]["completion"] is None                   # the v28 key is a public-token hash: it leaves too
     out.close()
+    # the row alone is the slot history: a restored copy still counts one possible slot without the completion key
+    restored = backup.restore(dest, target=tmp_path / "restored.db")
+    rc = db.connect(restored.path)
+    try:
+        assert db.blocked_duplicates(rc) == 1
+        assert rc.execute("SELECT completion FROM link_attempts").fetchone()[0] is None
+    finally:
+        rc.close()
 
 
 def test_settling_a_question_keeps_no_binding_material(conn, client, fake):
@@ -357,3 +415,182 @@ def test_a_refused_question_never_stores_the_owner_or_the_token_hash(conn, clien
     assert row is not None and row["outcome"] == "rejected"
     assert (row["challenge_hash"], row["public_token_hash"], row["evidence_hash"], row["owner"]) == (None,) * 4
     assert row["completion"]                              # the completion key is kept: the Link was completed
+
+
+# --- round 5, Major 1: an Item settles every earlier question for its own completion ----------------------------
+
+def test_an_overlap_that_goes_away_before_the_retry_does_not_keep_a_possible_slot_warning(conn, client, fake):
+    """The first submission asks; by the retry the existing connection is gone, so the same Link result now creates
+    its Item. The Item counts that completion's slot, and the settled question must not count a second, possible one."""
+    seed_login(conn)                                         # Nova, ••1234, active
+    app = make_app(client)
+    payload_same = payload()                                 # Link reports the same ••1234
+    status, asked = post(app, "/api/exchange", payload_same)
+    assert status == 409 and asked["code"] == "possible_same_login"
+    assert db.blocked_duplicates(conn) == 1
+    with conn:                                               # the overlap goes away before the page retries
+        conn.execute("UPDATE items SET removed_at=? WHERE item_id='item_a'", (db.now(),))
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_1", "products": ["transactions"]}})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Everyday Checking", mask="1234")]})
+    fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Everyday Checking", mask="1234")]))
+    status, out = post(app, "/api/exchange", payload_same)
+    assert status == 200, out
+    assert item_row(conn, "item_b")["status"] == "active"
+    assert db.slots_used(conn) == 2                          # the removed Item + the new one: two real slots
+    assert db.blocked_duplicates(conn) == 0                  # the old question adds nothing on top of the Item
+    row = attempt(conn, asked["attempt_id"])
+    assert row["settled_how"] == "superseded" and row["challenge_hash"] is None and row["evidence_hash"] is None
+    assert row["completion"]                                # the completion key stays: slot history
+
+
+def test_an_overlap_that_stays_keeps_one_possible_slot_and_never_exchanges(conn, client, fake):
+    """The control: the same completion retried while the overlap remains asks again on the same row and is never
+    exchanged — one completed Link, one possible slot."""
+    seed_login(conn)
+    app = make_app(client)
+    first_status, first = post(app, "/api/exchange", payload())
+    second_status, second = post(app, "/api/exchange", payload())
+    assert (first_status, second_status) == (409, 409)
+    assert second["attempt_id"] == first["attempt_id"]
+    assert conn.execute("SELECT COUNT(*) FROM link_attempts WHERE outcome='possible_same_login'").fetchone()[0] == 1
+    assert db.blocked_duplicates(conn) == 1
+    assert db.slots_used(conn) == 1
+    assert EXCHANGE not in fake.paths()
+
+
+# --- round 5, Major 2 / L4: Cancel without a live question, and Cancel on an already-active connection ------------
+
+def test_cancel_with_no_live_question_strips_the_token(conn, client, fake):
+    """The item-only decline the Accounts Cancel uses: a pending Item whose evidence was incomplete has no question
+    row at all, and Cancel still works, keeping the row and its slot."""
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Brokerage", mask=None, type_="investment",
+                                                  subtype="brokerage")]})
+    seed_login(conn)
+    status, out = post(make_app(client), "/api/exchange", payload(accounts=(("9999", "Savings", "savings"),)))
+    assert status == 202 and out["pending"] is True and out["item_id"] == "item_b"
+    assert conn.execute("SELECT COUNT(*) FROM link_attempts WHERE challenge_hash IS NOT NULL").fetchone()[0] == 0
+    status, body = post(make_app(client), "/api/exchange/decline", {"item_id": "item_b"})
+    assert status == 200 and body == {"ok": True}
+    row = item_row(conn, "item_b")
+    assert row["removed_at"] is not None and row["access_token"] == link.DECLINED_TOKEN
+    assert journal(config.pending_token_path()) == [] and journal(config.token_backup_path()) == []
+    assert db.slots_used(conn) == 2                          # the row and its slot stay
+
+
+def test_cancel_after_the_question_expired_still_strips_the_token(conn, client):
+    """A question that lapsed no longer needs its one-use token, so Cancel by item alone goes through."""
+    add_item(conn, "item_b", "ins_1", name="Nova", token=TOKEN_NEW, status="pending_verification")
+    with conn:
+        conn.execute(
+            """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id,
+                   challenge_hash, challenge_expires_at, public_token_hash, evidence_hash)
+               VALUES (?, 'ins_1', 'Nova', 'exchanged_pending', 'item_b', 'hash', ?, 'public-hash', 'evidence')""",
+            (db.now(), "2020-01-01T00:00:00+00:00"))
+    link.backup_pending_token({"item_id": "item_b", "access_token": TOKEN_NEW, "institution_name": "Nova",
+                               "created_at": db.now()})
+    status, body = post(make_app(client), "/api/exchange/decline", {"item_id": "item_b"})
+    assert status == 200 and body == {"ok": True}
+    assert item_row(conn, "item_b")["access_token"] == link.DECLINED_TOKEN
+    assert journal(config.pending_token_path()) == []
+
+
+def test_cancel_after_a_confirmed_check_again_returns_409_already_connected(conn, client, fake):
+    """L4: Connect anyway won the race. Cancel must not report success while the Item is active and counted."""
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Everyday Checking", mask="1234")]})
+    fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Everyday Checking", mask="1234")]))
+    seed_login(conn)
+    app = make_app(client)
+    status, asked = post(app, "/api/exchange", payload(accounts=(("2222", "Second Login", "checking"),)))
+    assert status == 409 and asked["pending_item_id"] == "item_b"
+    assert post(app, "/api/exchange/verify", {"item_id": "item_b", "confirm_overlap": True,
+                                              "attempt_id": asked["attempt_id"],
+                                              "attempt_token": asked["attempt_token"]})[0] == 200
+    assert item_row(conn, "item_b")["status"] == "active"
+    status, body = post(app, "/api/exchange/decline", {"item_id": "item_b"})
+    assert status == 409 and body["code"] == "already_connected"
+    status, body = post(app, "/api/exchange/decline", {"item_id": "item_b", "attempt_id": asked["attempt_id"],
+                                                       "attempt_token": asked["attempt_token"]})
+    assert status == 409 and body["code"] == "already_connected"
+    assert item_row(conn, "item_b")["status"] == "active" and item_row(conn, "item_b")["access_token"] == TOKEN_NEW
+
+
+def test_cancel_on_an_active_item_says_already_connected(conn, client):
+    seed_login(conn)
+    status, body = post(make_app(client), "/api/exchange/decline", {"item_id": "item_a"})
+    assert status == 409 and body["code"] == "already_connected"
+    assert item_row(conn, "item_a")["access_token"] == TOKEN_A
+
+
+# --- round 5, security L1/L2: no token bytes left after Cancel, and no stale rewrite temp ----------------------
+
+def test_cancel_leaves_no_token_bytes_in_the_database_files(conn, client, fake):
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Everyday Checking", mask="1234")]})
+    seed_login(conn)
+    app = make_app(client)
+    status, asked = post(app, "/api/exchange", payload(accounts=(("2222", "Second Login", "checking"),)))
+    assert status == 409 and asked["pending_item_id"] == "item_b"
+    assert post(app, "/api/exchange/decline", {"item_id": "item_b", "attempt_id": asked["attempt_id"],
+                                               "attempt_token": asked["attempt_token"]})[0] == 200
+    assert item_row(conn, "item_b")["access_token"] == link.DECLINED_TOKEN
+    dbp = config.db_path()
+    files = [p for p in (dbp, dbp.with_name(dbp.name + "-wal")) if p.exists()]
+    hits = {p.name: TOKEN_NEW.encode() in p.read_bytes() for p in files}
+    assert files and not any(hits.values()), hits
+
+
+def test_a_crash_leftover_journal_temp_is_removed_by_the_sweep(conn, client, fake, data_dir):
+    """L2: a rewrite killed between its fsync and os.replace leaves a full copy of the journal on disk. The sweep
+    removes it, so Cancel plus a sweep leaves the cancelled token in no file at all."""
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Everyday Checking", mask="1234")]})
+    seed_login(conn)
+    app = make_app(client)
+    status, asked = post(app, "/api/exchange", payload(accounts=(("2222", "Second Login", "checking"),)))
+    assert status == 409 and asked["pending_item_id"] == "item_b"
+    link.backup_pending_token({"item_id": "item_x", "access_token": "access-production-xxxx", "created_at": db.now()})
+    child = textwrap.dedent(f"""
+        import os, sys
+        sys.path.insert(0, {str(link.__file__.rsplit('/hermes_finance/', 1)[0])!r})
+        os.environ['FINANCE_DATA_DIR'] = {str(data_dir)!r}
+        from hermes_finance import link
+        os.replace = lambda *a, **k: os._exit(9)    # killed between fsync(tmp) and the atomic swap
+        link.clear_pending_token('item_x')
+    """)
+    assert subprocess.run([sys.executable, "-c", child], env={**os.environ}).returncode == 9
+    leftovers = list(data_dir.glob(".tokens.pending.jsonl.*.tmp"))
+    assert leftovers and TOKEN_NEW.encode() in leftovers[0].read_bytes()
+    assert post(app, "/api/exchange/decline", {"item_id": "item_b", "attempt_id": asked["attempt_id"],
+                                               "attempt_token": asked["attempt_token"]})[0] == 200
+    link.sweep_journals(conn)
+    assert list(data_dir.glob(".tokens.*.jsonl.*.tmp")) == []
+    for path in data_dir.iterdir():
+        if path.is_file():
+            assert TOKEN_NEW.encode() not in path.read_bytes(), path.name
+
+
+# --- round 5, security L6: a pre-round-4 active-journal line for a still-pending Item ---------------------------
+
+def test_the_sweep_moves_an_active_journal_line_for_a_still_pending_item(conn):
+    """A round-3 build wrote every stored Item to the active journal. A pending Item's line belongs in the pending
+    journal: the sweep moves it there so activation is still the only way into the active journal."""
+    add_item(conn, "item_b", "ins_1", name="Nova", token=TOKEN_NEW, status="pending_verification")
+    link.backup_token({"item_id": "item_b", "access_token": TOKEN_NEW, "institution_id": "ins_1"})
+    link.sweep_pending_journal(conn)
+    assert [r["item_id"] for r in journal(config.pending_token_path())] == ["item_b"]
+    assert journal(config.pending_token_path())[0]["access_token"] == TOKEN_NEW
+    assert journal(config.pending_token_path())[0]["state"] == "pending"
+    assert journal(config.token_backup_path()) == []
+
+
+def test_the_sweep_drops_an_active_journal_line_when_the_pending_journal_has_it(conn):
+    add_item(conn, "item_b", "ins_1", name="Nova", token=TOKEN_NEW, status="pending_verification")
+    link.backup_token({"item_id": "item_b", "access_token": TOKEN_NEW, "institution_id": "ins_1"})
+    link.backup_pending_token({"item_id": "item_b", "access_token": TOKEN_NEW, "institution_name": "Nova",
+                               "created_at": db.now()})
+    link.sweep_pending_journal(conn)
+    assert journal(config.token_backup_path()) == []
+    assert [r["item_id"] for r in journal(config.pending_token_path())] == ["item_b"]
