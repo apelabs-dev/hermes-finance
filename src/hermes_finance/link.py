@@ -148,8 +148,12 @@ def _append_jsonl(path, record: dict) -> None:
 
 def _fsync_path(path) -> None:
     """fsync an existing journal file. Its bytes may be visible while an earlier fsync reported failure, so presence
-    alone is not durability."""
-    fd = os.open(path, os.O_RDONLY)
+    alone is not durability.
+
+    Opened for writing, and never created or truncated. On Windows `os.fsync` is `_commit`/`FlushFileBuffers`, which
+    needs a handle with GENERIC_WRITE, so a read-only descriptor made every Check again and Connect anyway answer 500
+    `token_journal_failed` (round-8b, security Low F1)."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
         os.fsync(fd)
     finally:
