@@ -820,50 +820,219 @@ def test_a_read_the_machine_slows_down_is_not_refused_under_its_cpu_budget(monke
 
 # ------------------------------------------------------------------ 8. one lifecycle owner (signalling vs reaping)
 
+class _Sink:
+    """The child's stdin for the lifecycle test: the request goes nowhere, and no OS pipe is involved."""
+
+    def write(self, data: bytes) -> None:
+        pass
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class _Reply:
+    """The child's stdout for the lifecycle test: the scripted answer once, then EOF, and no OS pipe."""
+
+    def __init__(self, answer: bytes) -> None:
+        self._answer = [answer] if answer else []
+
+    def read1(self, size: int) -> bytes:
+        return self._answer.pop(0) if self._answer else b""
+
+    def close(self) -> None:
+        pass
+
+
+class _InertChild:
+    """A `Popen` double for the lifecycle test: no OS process, no real pipes, and a group signal changes only this.
+
+    The read's owner `wait()`s (the child is reaped, `returncode` answers); `finish()` is the child ending by itself;
+    `signal()` is a recorded group signal taking effect; `mark_reaped()` is a `wait()` that already returned. Every
+    `returncode` read and every RSS sample is recorded with the thread that made it, so a control can assert that the
+    monitor took part instead of inferring its part from a silence.
+    """
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self._status: int | None = None
+        self._ended_code = 0
+        self.ended = threading.Event()
+        self.reaped = threading.Event()
+        self.sampled = threading.Event()
+        self.checked_after_reap = threading.Event()
+        self.script = None                    # run once, inside the owner's first wait()
+        self.owner: threading.Thread | None = None
+        self.checks: list[tuple[threading.Thread, bool]] = []
+        self.samples: list[tuple[threading.Thread, bool]] = []
+        self.stdin = _Sink()
+        self.stdout = _Reply(b"")
+
+    @property
+    def returncode(self) -> int | None:
+        thread = threading.current_thread()
+        reaped = self.reaped.is_set()
+        self.checks.append((thread, reaped))
+        if reaped and thread is not self.owner:
+            self.checked_after_reap.set()
+        return self._status
+
+    @returncode.setter
+    def returncode(self, code: int | None) -> None:
+        self._status = code
+
+    def finish(self, code: int = 0) -> None:
+        """The child ended by itself: the owner's `wait()` reaps it."""
+        self._ended_code = code
+        self.ended.set()
+
+    def kill(self, sig: int) -> None:
+        """A recorded group signal took effect: the owner's `wait()` sees this death."""
+        self._ended_code = -int(sig)
+        self.ended.set()
+
+    def mark_reaped(self, code: int = 0) -> None:
+        """A `wait()` has returned: the child is gone and its status is reaped.
+
+        `poll()` still answers None after this (the stale view a `_kill` must not trust, as in the old race), so the
+        read's cleanup reaches `_kill` with a reaped child and only its `returncode` check keeps the signal in.
+        """
+        self._status = code
+        self.reaped.set()
+
+    def wait(self, timeout: float | None = None):
+        if self.script is not None:
+            script, self.script = self.script, None
+            script(self)
+        if self.reaped.is_set():
+            return self._status
+        if not self.ended.wait(timeout):
+            raise subprocess.TimeoutExpired("inert child", timeout)
+        self._status = self._ended_code
+        self.reaped.set()
+        return self._status
+
+    def poll(self):
+        if self.ended.is_set():
+            self._status = self._ended_code
+            self.reaped.set()
+            return self._status
+        return None
+
+
 @pytest.mark.skipif(os.name != "posix", reason="process groups and os.killpg are POSIX")
 def test_a_monitor_never_signals_the_group_after_the_child_was_reaped(monkeypatch):
     """L1 (PR #43 security review, finding 1): the RSS sampler signalled the child's group from its own thread.
 
-    Its `poll()` and its `os.killpg(proc.pid)` were two steps: the read's thread could reap the child in between, and
-    once reaped, that number (and its process-group id) may belong to an unrelated process. Here the reaper is held
-    inside `wait()` right after the reap, and the sampler gets its turn while the read is still there, seeing what the
-    race window saw: a child that looks alive at every check (`poll()` says None) and an RSS over the ceiling. No
-    signal may go out once the child has been reaped. On a3bdcd7 the sampler signals the dead pid here; with one
-    lifecycle owner the monitors only report, and the owner's own signal would still be safe before a reap.
+    The old sampler `poll()`ed, sampled, `poll()`ed again, then `os.killpg`ped: between its last check and its signal
+    the read's thread could reap the child, and a reaped pid (and its process-group id) may belong to an unrelated
+    process. With one lifecycle owner the monitors only report (`over`, `aborted`) and `_kill`, guarded by
+    `returncode`, is the only signal.
+
+    The child is a `Popen` double (no OS process, no real pipes, a recorded group signal), and every `returncode` read
+    and RSS sample is tagged with the thread that made it, so each control asserts what it proves:
+
+    1. normal completion: the monitor takes an under-ceiling sample, the child ends by itself, the read answers, and
+       nothing signals;
+    2. pre-reap abort: the monitor takes an over-ceiling sample while the child is alive, reports it, and the read's
+       owner -- and only the owner -- signals the group once and reaps it;
+    3. post-reap: the child is already reaped when the monitor's turn comes; the monitor checks the status, stops
+       before sampling, and neither it nor the owner's cleanup signals.
+
+    Control 2 is the positive one: the same double shows the monitor's report reaching the owner that signals, so
+    control 3's silence is the ownership rule, not a monitor that never ran. No fixed sleep: each interleaving is an
+    event the double waits on, bounded so a stuck run fails instead of hanging. On a3bdcd7 the sampler signals the
+    reaped child here; with one lifecycle owner it never does.
     """
-    reaped = threading.Event()
-    signalled: list[int] = []
-    real_popen = subprocess.Popen
+    children: dict[int, _InertChild] = {}
+    memory: dict[int, int] = {}
+    signals: list[tuple[int, int, threading.Thread]] = []
+    kills: list[tuple[threading.Thread, bool]] = []
+    current: dict[str, _InertChild] = {}
+    ceiling = guard.LIMITS.memory_mb * 1024
 
-    class Held(real_popen):
-        """The read's child: `wait()` reaps it, then holds the reaper so the sampler runs after the reap."""
+    def popen(args, *a, **kw):
+        return current["child"]
 
-        def __init__(self, args, *a, **kw):
-            super().__init__(args, *a, **kw)
-            self.guarded = isinstance(args, list) and guard.CHILD in args
+    def rss_kb(pid: int) -> int:
+        child = children[pid]
+        child.samples.append((threading.current_thread(), child.reaped.is_set()))
+        child.sampled.set()
+        return memory[pid]
 
-        def wait(self, timeout=None):
-            code = super().wait(timeout)
-            if getattr(self, "guarded", False) and not reaped.is_set():
-                reaped.set()
-                time.sleep(0.3)                 # the sampler's turn, with the child already reaped
-            return code
+    def killpg(pgid: int, sig: int) -> None:
+        child = children[pgid]
+        signals.append((pgid, sig, threading.current_thread()))
+        child.kill(sig)
 
-        def poll(self):
-            if getattr(self, "guarded", False) and reaped.is_set():
-                return None                     # the race window's view: "alive" at every check after the reap
-            return super().poll()
+    real_kill = guard._kill
 
-    def over_rss(pid):
-        assert reaped.wait(10), "the read never reaped its child: the race was not driven"
-        return guard.LIMITS.memory_mb * 1024 + 1
+    def kill(proc) -> None:
+        kills.append((threading.current_thread(), proc.returncode is not None))
+        real_kill(proc)
 
-    monkeypatch.setattr(guard.subprocess, "Popen", Held)
-    monkeypatch.setattr(guard, "CHILD", _child_with("sys.stdin.buffer.read()\n"))
-    monkeypatch.setattr(guard, "_rss_kb", over_rss)
-    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signalled.append(pgid))
-    limits = dataclasses.replace(guard.LIMITS, seconds=8.0)
-    with contextlib.suppress(words.WordReadError, words.TooComplex):
-        guard.read(statement(GOOD), limits=limits)
-    assert reaped.is_set(), "the read never reaped its child: the race was not driven"
-    assert signalled == [], f"a monitor signalled a reaped child's process group: {signalled}"
+    monkeypatch.setattr(guard.subprocess, "Popen", popen)
+    monkeypatch.setattr(guard, "_rss_kb", rss_kb)
+    monkeypatch.setattr(guard, "_kill", kill)
+    monkeypatch.setattr(os, "killpg", killpg)
+    limits = dataclasses.replace(guard.LIMITS, seconds=1.0)     # a 3 s wall clock: a stuck control fails fast
+
+    def read(child: _InertChild, rss: int, answer: bytes = b"", script=None):
+        children[child.pid] = child
+        memory[child.pid] = rss
+        child.stdout = _Reply(answer)
+        child.script = script
+        child.owner = threading.current_thread()
+        current["child"] = child
+        try:
+            return guard.read(b"%PDF-1.7", limits=limits), None
+        except BaseException as exc:        # noqa: BLE001 - the caller asserts on it
+            return None, exc
+
+    # 1. normal completion control: a live monitor, a child that ends by itself, and no signal
+    done = _InertChild(pid=424_201)
+
+    def finishes(child: _InertChild) -> None:
+        assert child.sampled.wait(10), "the monitor never sampled: this control proved nothing"
+        child.finish(0)
+
+    answer, exc = read(done, ceiling - 1, b'{"pages": [], "sizes": [], "producer": "inert"}', finishes)
+    assert exc is None, repr(exc)
+    assert answer == ([], [], "inert"), answer
+    assert done.samples and done.samples[0][0] is not done.owner, done.samples     # the monitor sampled it
+    assert not done.samples[0][1], "the monitor sampled a reaped child in the completion control"
+    assert kills == [] and signals == [], (kills, signals)
+
+    # 2. pre-reap abort control: the monitor reports over the ceiling, and only the owner signals
+    aborted = _InertChild(pid=424_202)
+    started = time.monotonic()
+    _answer, exc = read(aborted, ceiling + 1)
+    elapsed = time.monotonic() - started
+    assert isinstance(exc, words.TooComplex), repr(exc)
+    assert aborted.samples and aborted.samples[0][0] is not aborted.owner, aborted.samples
+    assert not aborted.samples[0][1], "the monitor sampled a reaped child in the abort control"
+    # The monitor's report is what ended it: a read that only the wall clock ended would take the whole 3 s, while the
+    # report lands one sample (50 ms) after the start.
+    assert elapsed < guard.wall_clock(limits) - 0.25, f"{elapsed:.2f} s: the read waited for the wall clock"
+    assert [(pid, sig) for pid, sig, _ in signals] == [(aborted.pid, signal.SIGKILL)], signals
+    assert [thread for _, _, thread in signals] == [aborted.owner], "a monitor signalled; only the owner may"
+    assert kills == [(aborted.owner, False)], kills       # the owner signalled while the child was still unreaped
+
+    # 3. post-reap control: the child is reaped first; the monitor checks it, stops, and nothing signals
+    kills.clear()
+    signals.clear()
+    gone = _InertChild(pid=424_203)
+
+    def already_reaped(child: _InertChild) -> None:
+        child.mark_reaped(0)
+        assert child.checked_after_reap.wait(10), "the monitor never checked the reaped child: window not driven"
+
+    answer, exc = read(gone, ceiling + 1, b'{"pages": [], "sizes": [], "producer": "inert"}', already_reaped)
+    assert exc is None, repr(exc)
+    assert answer == ([], [], "inert"), answer
+    assert any(thread is not gone.owner and reaped for thread, reaped in gone.checks), gone.checks
+    assert gone.samples == [], "the monitor sampled a reaped child"
+    assert kills == [(gone.owner, True)], "the owner's cleanup did not run after the reap"
+    assert signals == [], signals
