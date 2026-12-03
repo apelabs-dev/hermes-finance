@@ -319,6 +319,7 @@ def test_bad_query_strings_are_400(app, path):
 
 
 def test_the_two_settings_are_dashboard_writable(app, books):
+    app.today = lambda: TODAY             # the API reads the app's clock; the expected numbers are TODAY's
     key = reports.detected_paychecks(books, TODAY)["sources"][0]["key"]
     status, d = _post(app, "/api/settings", {"reports_paychecks": {key: "add"}})
     assert status == 200 and d["reports_paychecks"] == {key: "add"}
@@ -410,6 +411,7 @@ def test_a_year_view_that_would_start_before_1900_is_a_400(app, books):
 
 def test_the_bills_total_is_the_bill_events_own_total(app, books):
     """The page's "all N bills" footer is a server number, never a sum of two rows in the browser."""
+    app.today = lambda: TODAY             # the API reads the app's clock; the expected numbers are TODAY's
     f = reports.forecast(books, TODAY, 30)
     bills = [e for e in f["events"] if e["amount"] < 0]
     assert f["bills_total"] == pytest.approx(-sum(e["amount"] for e in bills), abs=0.01)
