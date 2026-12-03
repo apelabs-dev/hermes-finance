@@ -187,6 +187,12 @@ aside#side { background: var(--side); border-right: 1px solid #161a24; position:
 .rc:hover { background: rgba(255, 123, 123, .18); }
 /* a pending connection's two actions (Check again, Cancel) sit together in every place the row appears */
 .pendacts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+/* In the narrow surfaces (Bank connections' card, the sidebar list) the two actions leave the state line a few
+   characters, so there they sit on their own line under it, right-aligned: the full state reads, nothing is cut
+   (layout gate: the full DB's pending row at every width). */
+.conn:has(.pendacts), .bank .relogin:has(.pendacts) { flex-wrap: wrap; row-gap: 4px; }
+.conn:has(.pendacts) .grow, .bank .relogin:has(.pendacts) > span:first-child { flex: 1 1 100%; }
+.conn:has(.pendacts) .pendacts, .bank .relogin:has(.pendacts) .pendacts { margin-left: auto; }
 .foot { margin-top: auto; border-top: 1px solid #161a24; padding: 16px 10px 0; }
 .foot .slots b { color: var(--fg); font-weight: 600; }
 .meter { height: 6px; border-radius: 4px; background: #1a1e29; margin: 8px 0 14px; overflow: hidden; }

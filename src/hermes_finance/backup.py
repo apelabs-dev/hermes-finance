@@ -7,7 +7,8 @@ tokens, the built-in login (password hash, 2FA key, recovery codes, sessions, lo
 file and Alpaca's key file are never part of it. The bounded account labels Link reported for a pending comparison
 (link_attempts.accounts), the possible-same-login question's binding material (owner, challenge / public-token /
 evidence hashes) and its completion key are cleared too: the rows stay (they count slots), nothing of them leaves the
-machine.
+machine. A question whose completion already produced an Item is settled as superseded before that key goes, so a
+restored copy still counts its slot once rather than adding a possible one.
 
 A restore never deletes anything: a database already in place is moved aside first (a timestamped `.pre-restore` file
 next to it), and an existing one with data is only replaced with `force`.
@@ -54,6 +55,16 @@ def make_backup(conn: sqlite3.Connection, dest: Path) -> Path:
                 # (owner fingerprint, one-use token hash, public-token hash, evidence digest) and the completion key
                 # (a hash of the public token). The row, its outcome and its settled state stay: the row alone is what
                 # counts the slot, so a restored database still counts it.
+                # Before the completion key goes, an old question whose completion already produced an Item is marked
+                # settled: that Item counts the slot, so the row must not count a possible one as well once there is no
+                # key left to join on (round-6 Major 2). Rows without such an Item keep their outcome and count.
+                dst.execute(
+                    "UPDATE link_attempts SET settled_at = COALESCE(settled_at, ?), settled_how = 'superseded' "
+                    "WHERE outcome = 'possible_same_login' "
+                    "AND COALESCE(settled_how, '') NOT IN ('confirmed', 'superseded') "
+                    "AND completion IS NOT NULL "
+                    "AND EXISTS (SELECT 1 FROM link_attempts x WHERE x.completion = link_attempts.completion "
+                    "            AND x.item_id IS NOT NULL)", (db.now(),))
                 dst.execute("UPDATE link_attempts SET accounts = NULL, owner = NULL, challenge_hash = NULL, "
                             "public_token_hash = NULL, evidence_hash = NULL, completion = NULL")
                 for table in STRIPPED_TABLES:

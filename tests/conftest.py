@@ -113,6 +113,21 @@ def hermes_credentials_reset():
 
 
 @pytest.fixture(autouse=True)
+def redaction_reset():
+    """`redact.register()` is process-wide and never cleared: a secret one test hands its client (a fake Plaid secret, a
+    token) would be scrubbed out of every later response in the same worker — the 2FA enrolment URI came back as
+    `otpauth://...?[REDACTED]=...` in a run where an earlier test had registered the word "secret". Snapshot the set
+    before each test and put it back after it, whatever the test registered."""
+    from hermes_finance import redact
+    with redact._lock:
+        before = set(redact._secrets)
+    yield
+    with redact._lock:
+        redact._secrets.clear()
+        redact._secrets.update(before)
+
+
+@pytest.fixture(autouse=True)
 def environment_requirements(request):
     marker = request.node.get_closest_marker("env_dependent")
     if marker is not None:

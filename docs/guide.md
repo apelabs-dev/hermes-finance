@@ -1070,8 +1070,9 @@ The full model is in [Security](security.md). In short:
   Item's token is never written to the active journal.
 - **Cancel** on a pending Item deletes its raw token: `items.access_token` becomes a marker (`declined-no-token`), the
   Item keeps its row and its slot, and its line is removed from both `tokens.backup.jsonl` and
-  `tokens.pending.jsonl`. It works whether or not a question is open. Nothing is revoked at Plaid, and no recovery
-  record can restore it as a connection.
+  `tokens.pending.jsonl`. It works whether or not a question is open. The database's write-ahead log is checkpointed
+  and truncated afterwards on a best-effort basis (another process reading the file can hold that off). Nothing is
+  revoked at Plaid, and no recovery record can restore it as a connection.
 - Output and logs are passed through a redactor (the secret plus anything shaped like an
   access/public token). Plaid request/response bodies are never logged.
 - The web server binds loopback only. It accepts `Host: 127.0.0.1/localhost:<port>` (or a configured

@@ -71,16 +71,21 @@ bank's line (for example `NOT_READY`). Sync again later.
 ### Several logins at one bank {#duplicates}
 
 Each login is its own connection (Plaid Item): two different logins at the same bank are two Items, and their accounts
-all show in Accounts, every sync and net worth. Nothing merges them, and linking the second one does not touch the
-first.
+all show in Accounts, every sync and net worth. Nothing merges them, and the app never removes or replaces the first
+one when you link a second. At some banks, though, Plaid's own duplicate-Item rules can end the first connection when
+the *same* credentials are entered again: see the note in step 1 below.
 
 What must not happen is the *same* login twice: it would show every account twice and use a second slot. The app asks
 instead of guessing:
 
 1. In the app, before Link opens: a bank that is already connected offers **Reconnect <label>** (update mode, no new
    connection, the way to fix a broken one) or **Add a different login** (a second online banking profile at the same
-   bank: its own connection). Cancel changes nothing. This happens in the app's own sheet because Plaid fires its
-   Link events at the end of the flow, after the login is done — too late to protect a connection.
+   bank: its own connection). Closing this sheet changes nothing. Completing OAuth again with the *same* credentials
+   is not harmless at every bank, though, and Plaid says so itself: at Chase, PNC, NFCU and Schwab the duplicate
+   attempt can invalidate the existing Item before this app even sees the result ([Plaid: duplicate Items at Chase,
+   PNC, NFCU and Schwab](https://plaid.com/docs/link/duplicate-items/#duplicate-items-at-chase-pnc-nfcu-and-schwab)).
+   The app asks before Link opens because Plaid fires its Link events at the end of the flow, after the login is done —
+   too late to protect a connection; it cannot undo what the bank did during the login.
 2. On the server, before the exchange: it compares the accounts Link just saw (mask; name and subtype as extra
    detail) with the accounts of every Item at that bank, including an Item whose first sync has not stored its
    accounts yet (the accounts Link reported are kept on that exchange's `link_attempts` row). No overlap → exchange.
@@ -101,9 +106,11 @@ instead of guessing:
    and not counted** in Accounts, net worth or anything else. Accounts shows *"Waiting for verification · not in
    totals yet"* and a **Check again** button, which repeats the lookup and asks about an overlap then. Such an Item is
    never offered **Reconnect** (update mode would activate it without that check). **Cancel** next to Check again is a
-   local decision and works even when no question is open (Plaid's evidence was incomplete, or a question lapsed): it
-   keeps the row and its slot, deletes the raw token from the database (a marker remains) and from both recovery
-   files, and nothing is revoked at Plaid. On a question asked before the exchange, **Cancel** answers that question
+   local decision: it works whether or not a question is open (Plaid's evidence was incomplete, a question lapsed, or
+   one is still waiting for an answer), it keeps the row and its slot, deletes the raw token from the database (a marker
+   remains) and from both recovery files, and nothing is revoked at Plaid. The database's write-ahead log is then
+   checkpointed and truncated on a best-effort basis — a process still reading the file can hold that off — so the
+   removed token does not linger in it. On a question asked before the exchange, **Cancel** answers that question
    instead (nothing was stored). The slot counter keeps a possible-slot note for a question that was declined or never
    answered, because Plaid may still have counted the completed Link — the note says *may*, not that it did, and one
    note is counted per completed Link, however often it was submitted or retried.

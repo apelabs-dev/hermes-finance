@@ -72,6 +72,7 @@ window.fetch = (url, opts) => {
       return json(200, {item_id: body.item_id, institution_name: 'Chase', sync: 'Chase: +0 ~0 -0',
                         sync_ok: true});
     }
+    if (window.__declineReal) return _fetch(url, opts);   // the real server: a decline never calls Plaid
     if (window.__declineFails) {
       return json(409, {error: 'nope: that question belongs to a different connection.',
                         code: 'decline_target_mismatch'});
@@ -127,6 +128,17 @@ def site(tmp_path_factory):
             """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, products,
                    created_at) VALUES ('demo_harbor_pending', 'ins_demo_harbor', 'Harbor',
                    'access-production-demo-harbor', 'pending_verification', '["transactions"]', ?)""", (db.now(),))
+        # Round 6: a pending second login at U.S. Bank whose overlap question is still LIVE (the owner dismissed the
+        # prompt). The row's Cancel names only the Item, so it has to settle that question by itself.
+        conn.execute(
+            """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, products,
+                   created_at) VALUES ('demo_usb_pending', 'ins_demo_usb', 'U.S. Bank',
+                   'access-production-demo-usb-2', 'pending_verification', '["transactions"]', ?)""", (db.now(),))
+        conn.execute(
+            """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id,
+                   challenge_hash, challenge_expires_at, public_token_hash, evidence_hash)
+               VALUES (?, 'ins_demo_usb', 'U.S. Bank', 'exchanged_pending', 'demo_usb_pending', 'hash',
+                       '2999-01-01T00:00:00Z', 'public-hash', 'evidence-hash')""", (db.now(),))
     conn.close()
     srv = Server(path, today=today)
     yield srv
@@ -461,4 +473,36 @@ def test_a_cancel_that_loses_the_race_says_the_connection_is_active(browser, sit
     settle(browser, 2)
     msg = browser.js("document.querySelector('#msg').innerText")
     assert "Cancel did not go through" in msg and "already checked and is active" in msg, msg
+    assert browser.problems() == []
+
+
+def test_a_row_cancel_works_after_the_overlap_prompt_was_dismissed(browser, site, data_dir):
+    """Round 6 Major 3: the owner dismisses the overlap prompt and presses Cancel on the pending row. This goes to the
+    real server, because that is where the item-only Cancel used to answer 409 while the question was still live: it
+    must settle that question with the Item, never activate it, and never call Plaid."""
+    accounts(browser, site)
+    browser.js("window.__calls = []; window.__declineFails = false; window.__declineAlready = false; "
+               "window.__declineReal = true")
+    row = ("[...document.querySelectorAll('#page .conn')].find((r) => "
+           "r.querySelector('b').textContent === 'U.S. Bank · login 2')")
+    browser.js(f"{row}.querySelector('button[data-cancelitem]').click()")
+    settle(browser)
+    assert "Cancel this connection?" in browser.js("document.querySelector('#sheet').innerText")
+    click(browser, "Cancel connection")
+    settle(browser, 4)
+    declines = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/decline"]
+    assert declines and declines[-1][1] == {"item_id": "demo_usb_pending"}, declines   # no token to answer with
+    msg = browser.js("document.querySelector('#msg').innerText")
+    assert "Cancelled U.S. Bank · login 2" in msg and "nothing was revoked at Plaid" in msg, msg
+    conn = db.connect(site.app.db_path)
+    try:
+        item = conn.execute("SELECT status, access_token, removed_at FROM items "
+                            "WHERE item_id='demo_usb_pending'").fetchone()
+        assert item["removed_at"] is not None and item["access_token"] == "declined-no-token"
+        assert item["status"] == "pending_verification"           # never activated
+        assert conn.execute("SELECT settled_how FROM link_attempts WHERE item_id='demo_usb_pending'"
+                            ).fetchone()["settled_how"] == "declined"   # the live question went with it
+    finally:
+        conn.close()
+    browser.js("window.__declineReal = false")   # the module-wide page keeps window state between tests
     assert browser.problems() == []

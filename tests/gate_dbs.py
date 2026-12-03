@@ -14,7 +14,9 @@ checks run against. No real data, no Plaid.
            silhouette (no photo found); a condo follows its Redfin Estimate with its listing photo; a cabin follows its
            Redfin Estimate with no listing photo (an OpenStreetMap tile with a pin); and a condo unit Redfin has no
            record of (no estimate, the drawn house); and (TASK-15) a saved Custom net worth selection with groups counted
-           in part (Cash, Credit cards, Vehicles), left out (Investments, Property) and whole (Loans)
+           in part (Cash, Credit cards, Vehicles), left out (Investments, Property) and whole (Loans); and (issue #41) a
+           second Nova login stored as `pending_verification` — its row, its Check again / Cancel pair and its Overview
+           alert are drawn by the layout and controls gates at every planned width in both themes
   nocaps   build only, caps removed: the suggestions hero, "Track a loan", no investment history; a car with no
            estimate yet whose Carfax check hit the bot wall (paused for 7 days: the explained fallback)
   empty    one bank, one checking account: "Nothing owed", no investments, ghost rows
@@ -194,7 +196,20 @@ def _txn(conn, tid: str, account_id: str, item_id: str, day: str, name: str, mer
                                                               demo_data.LOGOS + logo if logo else None, day, day))
 
 
-def build_full(path: Path, today: date | None = None) -> None:
+def add_pending_connection(conn) -> None:
+    """Issue #41: a connection Plaid has not confirmed, on screen the way it really is — a second login at an
+    already-connected bank (so its label is "Nova · login 2", with the logo that bank already has), stored as
+    `pending_verification` with no accounts and no transactions. The layout and controls gates then render its row in
+    Accounts (Bank connections), the sidebar and the Overview alert, with its Check again / Cancel pair, at every planned
+    width in both themes. It is never a sync target and has nothing to count."""
+    with conn:
+        conn.execute(
+            """INSERT INTO items (item_id, institution_id, institution_name, access_token, status, products, created_at)
+               VALUES ('gate_nova_pending', 'ins_demo_nova', 'Nova', 'access-production-gate-pending',
+                       'pending_verification', '["transactions"]', ?)""", (db.now(),))
+
+
+def build_full(path: Path, today: date | None = None, pending: bool = True) -> None:
     today = today or date.today()
     conn = db.connect(path)
     demo_data.build(conn, today)
@@ -277,6 +292,9 @@ def build_full(path: Path, today: date | None = None) -> None:
                                             "at": db.now()}}, allowed=list(prefs.SPEC))
     auth.mcp_token_create(conn, "Claude Desktop")
     auth.mcp_token_create(conn, "Cursor")
+    if pending:
+        # issue #41: the pending connection's row, actions and Overview alert, at every gate width
+        add_pending_connection(conn)
     conn.close()
 
 
@@ -499,7 +517,10 @@ def add_bills(conn, today: date) -> None:
 
 def build_features(path: Path, today: date | None = None) -> None:
     today = today or date.today()
-    build_full(path, today)
+    # The demo is built from this DB (scripts/build_demo.py), so it keeps the pending connection out: a visitor cannot
+    # resolve it in a read-only demo, and a stuck "Waiting for verification" row would be the only thing to click. The
+    # layout and controls gates run on `full`, which has it.
+    build_full(path, today, pending=False)
     conn = db.connect(path)
     add_features(conn, today)
     conn.close()

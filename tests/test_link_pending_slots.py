@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -351,7 +352,10 @@ def test_check_again_reaches_a_sandbox_client_in_demo_mode(conn):
         body = {"/item/get": {"item": {"item_id": "item_p", "institution_id": "ins_1"}},
                 "/accounts/get": {"accounts": [account(account_id="acc_p", name="Everyday Checking", mask="1234")]}}
         return 200, json.dumps(body[path]).encode()
-    sandbox = PlaidClient(Settings(client_id="client", secret="secret", env="sandbox"), transport=transport)
+    # A distinctive fake secret: redact.register() is process-wide, and a six-letter word here used to be scrubbed out
+    # of every later response in the same worker (conftest's redaction_reset fixture now restores the set as well).
+    sandbox = PlaidClient(Settings(client_id="client", secret="sandbox-secret-r6-not-a-key", env="sandbox"),
+                          transport=transport)
     with pytest.raises(link.LinkRefused) as refused:
         link.verify(conn, sandbox, "item_p")
     assert refused.value.code == "possible_same_login"   # past the guard: Plaid's evidence asked the question
@@ -594,3 +598,193 @@ def test_the_sweep_drops_an_active_journal_line_when_the_pending_journal_has_it(
     link.sweep_pending_journal(conn)
     assert journal(config.token_backup_path()) == []
     assert [r["item_id"] for r in journal(config.pending_token_path())] == ["item_b"]
+
+
+# --- round 6, Major 1a: one sweep, two transitions, and the active copy still there -------------------------------
+
+def test_a_mixed_sweep_keeps_the_promoted_item_in_the_active_journal(conn):
+    """Sol's case: in one sweep one Item is promoted out of the pending journal (it is active in the DB) while a
+    different legacy Item's line is migrated out of the active journal (it is still pending). The final active rewrite
+    must still contain the promotion; it used to be overwritten with the pre-sweep snapshot."""
+    add_item(conn, "item_active", "ins_1", name="Nova", token=TOKEN_NEW)                    # promote me
+    add_item(conn, "item_pending", "ins_1", name="Nova", token="access-production-pending",  # migrate me
+             status="pending_verification")
+    link.backup_pending_token({"item_id": "item_active", "access_token": TOKEN_NEW, "institution_name": "Nova",
+                               "created_at": db.now()})
+    link.backup_token({"item_id": "item_pending", "access_token": "access-production-pending",
+                       "institution_id": "ins_1"})                                          # a pre-round-4 line
+    link.sweep_pending_journal(conn)
+    assert [r["item_id"] for r in journal(config.token_backup_path())] == ["item_active"]
+    assert journal(config.token_backup_path())[0]["access_token"] == TOKEN_NEW
+    assert [r["item_id"] for r in journal(config.pending_token_path())] == ["item_pending"]
+    assert journal(config.pending_token_path())[0]["access_token"] == "access-production-pending"
+
+
+def test_a_failed_active_rewrite_keeps_the_promoted_pending_line(conn, monkeypatch):
+    """The pending line is dropped only after the final active write has succeeded. When that write fails, the token
+    still has its pending copy; the next sweep (storage recovered) promotes it properly."""
+    add_item(conn, "item_active", "ins_1", name="Nova", token=TOKEN_NEW)
+    add_item(conn, "item_pending", "ins_1", name="Nova", token="access-production-pending",
+             status="pending_verification")
+    link.backup_pending_token({"item_id": "item_active", "access_token": TOKEN_NEW, "institution_name": "Nova",
+                               "created_at": db.now()})
+    link.backup_token({"item_id": "item_pending", "access_token": "access-production-pending",
+                       "institution_id": "ins_1"})
+    real = link._rewrite_journal
+
+    def active_broken(path, lines):
+        if Path(path) == config.token_backup_path():
+            raise OSError("disk full")
+        return real(path, lines)
+    monkeypatch.setattr(link, "_rewrite_journal", active_broken)
+    link.sweep_pending_journal(conn)
+    # the migration landed in the pending journal; the promotion's pending line was NOT trimmed
+    assert sorted(r["item_id"] for r in journal(config.pending_token_path())) == ["item_active", "item_pending"]
+    monkeypatch.setattr(link, "_rewrite_journal", real)
+    link.sweep_pending_journal(conn)                       # storage recovered
+    assert [r["item_id"] for r in journal(config.token_backup_path())] == ["item_active"]
+    assert [r["item_id"] for r in journal(config.pending_token_path())] == ["item_pending"]
+
+
+# --- round 6, Major 1b: a DB-only Item never becomes active without a recovery copy --------------------------------
+
+def test_a_db_only_item_is_not_activated_without_a_recovery_copy(conn, client, fake, monkeypatch):
+    """Sol's second case: both journal writes failed at exchange, so the token lives only in the rows. Check again must
+    not activate the Item while the active journal cannot be written; once storage works again, it does."""
+    seed_login(conn)
+
+    def boom(record):
+        raise OSError("disk full")
+    real_active = link.backup_token
+    monkeypatch.setattr(link, "backup_pending_token", boom)
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    status, out = post(make_app(client), "/api/exchange", payload(accounts=(("9999", "Savings", "savings"),)))
+    assert status == 202 and out["pending"] is True and out["item_id"] == "item_b"
+    fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_1"}})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Savings", mask="9999",
+                                                  subtype="savings")]})
+    monkeypatch.setattr(link, "backup_token", boom)
+    status, body = post(make_app(client), "/api/exchange/verify", {"item_id": "item_b"})
+    assert status == 500 and body["code"] == "token_journal_failed", body
+    row = item_row(conn, "item_b")
+    assert row["status"] == "pending_verification" and row["access_token"] == TOKEN_NEW   # nothing lost, not active
+    assert "/transactions/sync" not in fake.paths()        # never synced while pending
+    assert not config.token_backup_path().exists()
+    # storage recovers: the active record is written first, then the Item is activated
+    monkeypatch.setattr(link, "backup_token", real_active)
+    fake.on("/transactions/sync", page(accounts=[account(account_id="acc_b", name="Savings", mask="9999",
+                                                         subtype="savings")]))
+    status, out = post(make_app(client), "/api/exchange/verify", {"item_id": "item_b"})
+    assert status == 200 and item_row(conn, "item_b")["status"] == "active", out
+    assert [r["item_id"] for r in journal(config.token_backup_path())] == ["item_b"]
+    assert journal(config.token_backup_path())[0]["access_token"] == TOKEN_NEW
+    assert not config.pending_token_path().exists()        # there was no pending line to clear
+
+
+# --- round 6, Major 2: the possible-slot warning survives a backup and a restore the same -------------------------
+
+def _retry_as_item(conn, app, fake, same):
+    """The overlap is gone by the retry: the same Link completion now stores its own active Item."""
+    with conn:
+        conn.execute("UPDATE items SET removed_at=? WHERE item_id='item_a'", (db.now(),))
+    acct = account(account_id="acc_b", name="Everyday Checking", mask="1234")
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/item/get", {"item": {"item_id": "item_b", "institution_id": "ins_1", "products": ["transactions"]}})
+    fake.on("/accounts/get", {"accounts": [acct]})
+    fake.on("/transactions/sync", page(accounts=[acct]))
+    status, out = post(app, "/api/exchange", same)
+    assert status == 200, out
+    assert item_row(conn, "item_b")["status"] == "active"
+
+
+def _restored_blocked(conn, tmp_path):
+    dest = backup.make_backup(conn, tmp_path / "backup.db")
+    restored = backup.restore(dest, target=tmp_path / "restored.db")
+    rc = db.connect(restored.path)
+    try:
+        assert rc.execute("SELECT completion FROM link_attempts").fetchone()[0] is None   # the key never leaves
+        return db.blocked_duplicates(rc)
+    finally:
+        rc.close()
+
+
+@pytest.mark.parametrize("state", ["open", "declined", "expired"])
+def test_a_question_an_item_answered_counts_once_live_and_after_a_restore(conn, client, fake, tmp_path, state):
+    """Sol's case, for a question he declined (the one he reproduced), one that lapsed and one still open when the
+    retry lands: the retry of the same completion creates an Item, so live the question adds nothing. A restored copy
+    has no completion key to join on, so the row's own settled state has to carry that — the counts must stay equal."""
+    seed_login(conn)
+    app = make_app(client)
+    same = payload()
+    status, asked = post(app, "/api/exchange", same)
+    assert status == 409 and asked["code"] == "possible_same_login"
+    if state == "declined":
+        assert post(app, "/api/exchange/decline", {"attempt_id": asked["attempt_id"],
+                                                  "attempt_token": asked["attempt_token"]})[0] == 200
+    elif state == "expired":
+        with conn:   # the question lapsed before the retry
+            conn.execute("UPDATE link_attempts SET challenge_expires_at='2020-01-01T00:00:00Z' WHERE id=?",
+                         (asked["attempt_id"],))
+    assert db.blocked_duplicates(conn) == 1                # nothing was exchanged: Plaid may have used a slot
+    _retry_as_item(conn, app, fake, same)
+    assert attempt(conn, asked["attempt_id"])["settled_how"] == "superseded"
+    assert db.blocked_duplicates(conn) == 0                # live: the Item counts that completion's slot
+    assert _restored_blocked(conn, tmp_path) == 0          # restored: the same, without the completion key
+
+
+def test_a_question_an_item_answered_counts_once_when_the_row_predates_the_fix(conn, tmp_path):
+    """An open question whose completion already has an Item (data an older build could leave behind): the live count
+    skips it by joining on the completion key, so the backup has to settle it before the key is stripped."""
+    add_item(conn, "item_b", "ins_1", name="Nova", token=TOKEN_NEW)
+    with conn:
+        conn.execute(
+            """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, item_id, completion)
+               VALUES (?, 'ins_1', 'Nova', 'exchanged', 'item_b', 'completion-abc')""", (db.now(),))
+        conn.execute(
+            """INSERT INTO link_attempts (created_at, institution_id, institution_name, outcome, completion)
+               VALUES (?, 'ins_1', 'Nova', 'possible_same_login', 'completion-abc')""", (db.now(),))
+    assert db.blocked_duplicates(conn) == 0
+    assert _restored_blocked(conn, tmp_path) == 0
+
+
+def test_a_declined_question_with_no_item_still_counts_after_a_restore(conn, client, fake, tmp_path):
+    """The control: nothing exchanged that completion, so the possible-slot warning must survive the backup too."""
+    seed_login(conn)
+    status, asked = post(make_app(client), "/api/exchange", payload())
+    assert status == 409
+    assert post(make_app(client), "/api/exchange/decline", {"attempt_id": asked["attempt_id"],
+                                                            "attempt_token": asked["attempt_token"]})[0] == 200
+    assert db.blocked_duplicates(conn) == 1
+    assert _restored_blocked(conn, tmp_path) == 1
+
+
+# --- round 6, Major 3: a pending row's Cancel works after the overlap prompt was dismissed ------------------------
+
+def test_a_pending_rows_cancel_settles_a_live_question_without_its_token(conn, client, fake):
+    """Sol's case: the owner dismisses the overlap prompt, returns to Accounts and presses Cancel. That Cancel names
+    only the pending Item; it is the same signed-in owner, so it answers the still-live question too — and it never
+    activates the Item. A decline keyed to the attempt still needs that question's one-use token."""
+    add_item(conn, "item_a", "ins_1", name="Nova", token=TOKEN_A)
+    with conn:
+        upsert_accounts(conn, "item_a", [account(account_id="acc_chk", name="Everyday Checking", mask="1234",
+                                                 type_="depository", subtype="checking", current=1000.0)])
+    fake.on(EXCHANGE, {"access_token": TOKEN_NEW, "item_id": "item_b"})
+    fake.on("/accounts/get", {"accounts": [account(account_id="acc_b", name="Joint Checking", mask="1234")]})
+    app = make_app(client)
+    status, asked = post(app, "/api/exchange", payload(accounts=(("2222", "Second Login", "checking"),)))
+    assert status == 409 and asked["pending_item_id"] == "item_b"
+    row = attempt(conn, asked["attempt_id"])
+    assert row["challenge_hash"] and link._challenge_live(row)          # the prompt's question is still open
+    status, body = post(app, "/api/exchange/decline", {"attempt_id": asked["attempt_id"]})   # no token
+    assert status == 409 and body["code"] == "overlap_confirmation_invalid"   # answering by attempt stays bound
+    status, body = post(app, "/api/exchange/decline", {"item_id": "item_b"})                  # the row's Cancel
+    assert status == 200 and body == {"ok": True}, body
+    item = item_row(conn, "item_b")
+    assert item["status"] == "pending_verification" and item["removed_at"] is not None
+    assert item["access_token"] == link.DECLINED_TOKEN
+    row = attempt(conn, asked["attempt_id"])
+    assert (row["settled_how"], row["challenge_hash"]) == ("declined", None)
+    assert not link._challenge_live(row)
+    status, body = post(app, "/api/exchange/decline", {"item_id": "item_b"})                  # a second Cancel
+    assert status == 200 and body.get("already_settled") == "declined"
+    assert "/transactions/sync" not in fake.paths()        # a cancel never syncs or activates
