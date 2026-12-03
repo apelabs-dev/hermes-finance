@@ -66,13 +66,23 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
 
 1. `uv run finance serve`, open http://127.0.0.1:8765/
 2. **Connect a bank** (sidebar footer on every page, or the Accounts page) → a confirmation showing the
-   slots left → Plaid Link (popup; OAuth banks work without a redirect URI).
+   slots left (an estimate) → Plaid Link (popup; OAuth banks work without a redirect URI).
    Requested products: `transactions` (730 days of history); `liabilities` and `investments` are
    optional and are added only if the bank supports them.
-3. On success the server runs the duplicate guard, then:
+3. On success the server checks Link's accounts against the bank's existing connections (before anything is
+   exchanged: an overlap asks the owner first, see [Plaid setup](plaid.md#duplicates)), then:
    - exchanges the token,
-   - appends it to `data/tokens.backup.jsonl` (0600, fsync'd) before anything else can fail,
-   - stores the Item in the DB,
+   - appends it to `data/tokens.pending.jsonl` (0600, fsync'd) at once: a copy of a token whose Item is not stored
+     yet, so a crash between the exchange and the insert loses nothing. If that write fails the connect stops before
+     any further Plaid call and stores the token in a `pending_verification` Item instead (out of sync and out of
+     totals, with its slot): the token is never left only in memory, and Plaid's new Item is never lost,
+   - asks Plaid for the Item's institution and accounts (`/item/get`, `/accounts/get`) and compares those with the
+     existing logins; unresolved evidence, or a provider overlap that is not the evidence the owner approved, stores
+     the Item as *pending verification* (stored with its slot, out of totals until **Check again**),
+   - stores the Item in the DB, with the institution id Plaid reports for it,
+   - for an **active** Item, appends it to `data/tokens.backup.jsonl` (0600, fsync'd) and only then removes its
+     pending line. A pending-verification Item's token stays in `tokens.pending.jsonl` until **Check again** activates
+     it: it never enters the active journal while it is unresolved,
    - runs the first sync.
 
    Plaid often needs a few minutes to pull 730 days of history. If the first sync shows few or no
@@ -80,7 +90,9 @@ loan payments; the Hermes plugin can schedule the reports ([Scheduled reports](p
 4. If an Item shows `login_required` (or any error) it gets a red dot and a **Reconnect** button (sidebar,
    Overview alerts, Accounts page). Click it. When Link
    finishes, the page tells the server, which clears the error and re-syncs. There's no exchange and
-   no new Item.
+   no new Item. A *pending verification* Item never shows Reconnect: it is not a login problem, and update mode would
+   activate it without the check that keeps it out of your totals. Use **Check again** instead, or **Cancel** to stop
+   waiting: the row keeps its slot and nothing is revoked at Plaid.
 
 ## Access modes
 
@@ -179,7 +191,7 @@ type: on a credit card, a purchase is positive and a card payment is negative. I
 | `rules` | `match_field` (`merchant_name`/`name`), `match_type` (`exact` = case-insensitive equality; `regex` = case-insensitive Python `re.search`), `pattern`, `category_id`, `priority` (higher wins; ties go to the older rule), `created_from`. |
 | `holdings`, `liabilities` | Snapshots from the investments / liabilities products (key fields + `raw_json`). |
 | `sync_log` | One row per Item per sync: counts, error, details (balances/liabilities/investments outcome). |
-| `link_attempts` | Every Link completion the server saw: `exchanged`, `duplicate_blocked`, `rejected`. |
+| `link_attempts` | Every Link completion the server saw: `exchanged` (with `accounts`: the bounded name, mask and subtype Plaid reported, so a second completion or a re-link after a failed first sync is compared with it too), `exchanged_pending` (its Item is stored but Plaid's evidence is unresolved: out of totals until Check again), `possible_same_login` (accounts overlap an existing login: nothing was exchanged; the page asks, and `challenge_hash` / `public_token_hash` / `evidence_hash` bind that one question), `duplicate_blocked` / `duplicate_counted` (old-style refusals), older `duplicate_removed` rows (a re-link an earlier build exchanged and removed), `rejected`, `error`. |
 | `balance_snapshots` | `(account_id, date, current, available, iso_currency)`, PK `(account_id, date)`. One row per account per local day, upserted at the end of every successful sync. Net worth history comes only from these (never back-filled). |
 | `ai_runs` | One row per `ai-queue`: `run_id` (`ai-YYYYmmdd-HHMMSS`, UTC), `created_at`, `applied_at` (NULL until applied), `queued_groups`, `queued_txns`, `summary_json` (the `ai-apply` output). |
 | `ai_run_groups` | The queue snapshot, PK `(run_id, group_id)`: `merchant`, `rule_field`, `rule_pattern`, `transaction_ids_json`. `ai-apply` only touches transactions listed here. |
@@ -1045,12 +1057,24 @@ keys `finance doctor` says are missing. Everything, step by step: [Backup and re
 The full model is in [Security](security.md). In short:
 
 
-- `data/` is 0700. `finance.db` (and its WAL files) and `tokens.backup.jsonl` are 0600. `data/` is
-  gitignored.
-- Access tokens are stored in `items.access_token` **and** in `data/tokens.backup.jsonl`. If the DB
-  is ever lost, the backup's JSON lines (`item_id`, `access_token`, `institution_id`,
-  `institution_name`) are enough to re-insert the `items` rows. After that, `finance sync` rebuilds
-  everything with no new Items.
+- `data/` is 0700. `finance.db` (and its WAL files), `tokens.backup.jsonl` and `tokens.pending.jsonl` are 0600.
+  `data/` is gitignored.
+- Access tokens are stored in `items.access_token` **and**, for active connections, in `data/tokens.backup.jsonl`.
+  If the DB is ever lost, the active journal's JSON lines (`item_id`, `access_token`, `institution_id`,
+  `institution_name`) are enough to re-insert the `items` rows; after that, `finance sync` rebuilds everything with no
+  new Items. Only **active** records are restored that way.
+  `data/tokens.pending.jsonl` is the recovery copy of an exchanged token whose Item is not active yet: an interrupted
+  first connect, or an Item still *pending verification*. **Check again** keeps that pending copy, commits the
+  verification, and only then writes the record to `tokens.backup.jsonl` and clears the pending line — an interrupted
+  or rejected verification is never published as active. If the active write fails after the commit, the pending line
+  stays and the next sweep promotes it from the database. Restoring a pending line re-creates that Item as
+  `pending_verification` — never as active — so it stays out of totals until **Check again** resolves it. A pending
+  Item's token is never written to the active journal.
+- **Cancel** on a pending Item deletes its raw token: `items.access_token` becomes a marker (`declined-no-token`), the
+  Item keeps its row and its slot, and its line is removed from both `tokens.backup.jsonl` and
+  `tokens.pending.jsonl`. It works whether or not a question is open. The database's write-ahead log is checkpointed
+  and truncated afterwards on a best-effort basis (another process reading the file can hold that off). Nothing is
+  revoked at Plaid, and no recovery record can restore it as a connection.
 - Output and logs are passed through a redactor (the secret plus anything shaped like an
   access/public token). Plaid request/response bodies are never logged.
 - The web server binds loopback only. It accepts `Host: 127.0.0.1/localhost:<port>` (or a configured

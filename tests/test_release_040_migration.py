@@ -128,13 +128,13 @@ def migrated(request, data_dir, tmp_path):
     conn.close()
 
 
-def test_schema_version_is_25():
-    assert db.SCHEMA_VERSION == 25, "this proof follows the current schema; update it with the next migration"
+def test_schema_version_is_28():
+    assert db.SCHEMA_VERSION == 28, "this proof follows the current schema; update it with the next migration"
 
 
 def test_every_start_keeps_every_row_and_ends_with_the_36_built_ins(migrated):
     start, old, conn = migrated
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25, start
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 28, start
     after = counts(conn)
     for table, n in old["counts"].items():
         assert after.get(table) == n, f"{start}: table {table} had {n} rows, has {after.get(table)}"
@@ -203,7 +203,7 @@ def test_connecting_again_changes_nothing(migrated, tmp_path):
     conn.close()
     again = db.connect(path)
     try:
-        assert again.execute("PRAGMA user_version").fetchone()[0] == 25
+        assert again.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         assert counts(again) == first_counts, f"{start}: row counts changed on the second connect"
         assert snapshot(again, skip=set()) == first, f"{start}: rows changed on the second connect"
         assert again.execute("SELECT COUNT(*) FROM categories WHERE is_builtin = 1").fetchone()[0] == 36

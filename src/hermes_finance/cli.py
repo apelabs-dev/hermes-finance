@@ -121,6 +121,14 @@ def cmd_sync(args) -> int:
         client = None                     # SimpleFIN alone needs no Plaid keys
     conn = db.connect()
     _load_known_tokens(conn)
+    # The same journal sweep the dashboard's Sync now runs (syncnow.begin -> link.sweep_journals): it repairs a
+    # post-commit promotion a failed fsync left undone, including on a scheduled run. A sweep failure never fails
+    # the sync (the journals are recovery copies; the database is authoritative).
+    try:
+        from . import link
+        link.sweep_journals(conn)
+    except OSError as e:
+        log.warning("token journal sweep failed: %s", e)
     plaid_item = True
     if args.item:
         row = conn.execute("SELECT provider FROM items WHERE item_id=?", (args.item,)).fetchone()
@@ -152,12 +160,13 @@ def cmd_sync(args) -> int:
         logos.ensure_vendor_logos(conn, background=False)
     except Exception as e:  # never fails the sync
         log.warning("vendor logo retry failed: %s", e)
-    fail = syncnow.failure(results)
+    labels = report.connection_labels(conn)
+    fail = syncnow.failure(results, labels)
     if fail and fail["unreachable"] and not (sf and sf.get("connected") and sf.get("ok")):
         emit(syncnow.UNREACHABLE)
         return 1
     for r in results:
-        emit(r.summary())
+        emit(r.summary(labels.get(r.item_id)))
     if sf and sf.get("connected"):
         emit(simplefin_sync.summary_text(sf))
     total = len(results) + (1 if sf and sf.get("connected") else 0)

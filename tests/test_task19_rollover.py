@@ -218,10 +218,20 @@ def _no_currency(d, path=""):
             if k not in drop and not (k == "currency" and not keep_currency)}
 
 
+def _no_connection_labels(d):
+    """issue #41: the accounts / status Items carry `connection_label` ("Nova", "Nova · login 2"): a display label the
+    pre-#41 code did not have, not a number. Set it aside wherever it appears; every value that existed is compared."""
+    if isinstance(d, list):
+        return [_no_connection_labels(x) for x in d]
+    if not isinstance(d, dict):
+        return d
+    return {k: _no_connection_labels(v) for k, v in d.items() if k != "connection_label"}
+
+
 def strip_new(d: dict) -> dict:
     out = {k: ({kk: vv for kk, vv in v.items() if kk not in NEW_KEYS.get(k, ()) + TASK22_KEYS.get(k, ())} if isinstance(v, dict) else v)
            for k, v in d.items()}
-    out = _no_currency(out)
+    out = _no_connection_labels(_no_currency(out))
     # the investment / debt account rows' `counted` flag is new too
     for key in ("investments", "debt"):
         blk = out.get(key)
@@ -461,7 +471,9 @@ def unroll(new: dict, old: dict) -> None:
 def test_every_number_is_byte_identical_to_the_code_before_task19(data_dir, tmp_path, kind):
     path = tmp_path / kind / "finance.db"
     path.parent.mkdir()
-    gate_dbs.build(kind, path, TODAY)
+    # A historical comparison: the code before TASK-19 cannot know issue #41's `pending_verification` status, so the
+    # gate's pending connection (round 6) is not part of this fixture. It has no numbers to compare either way.
+    gate_dbs.build(kind, path, TODAY, pending=False)
     new = dump(path, ROOT / "src")        # first: the one-time Custom selection save happens here, not in between
     old = dump(path, old_code(tmp_path))
     a, b = within_day(*hotfix_dates(strip_new(new), old_money(old)))

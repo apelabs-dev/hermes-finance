@@ -1,8 +1,9 @@
 """Update on healthy banks + the 'Already connected' list before Plaid opens (2026-10-06, MOCK-023 pick B).
 
 Plaid creates (and counts) an Item the moment its login finishes, before the app's duplicate guard can refuse the
-exchange. So the guard that saves a slot is the Link sheet: it lists every connected bank with Update (update-mode Link
-on the existing Item, no slot) before 'Connect a different bank' opens Plaid at all.
+exchange. So the guard that saves the app from a duplicate is the Link sheet: it lists every connected bank with Update
+(update-mode Link on the existing Item, no slot) before 'Add another account' opens Plaid at all. Issue #41: a second,
+different login at the same bank is allowed; the sheet's action is 'Add another account' after the first connection.
 """
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ def test_link_sheet_lists_connected_banks_before_plaid_opens(browser, site, widt
     assert sorted(names) == ["Chase", "Nova", "U.S. Bank"]
     assert browser.js("[...document.querySelectorAll('#sheet .duplist button')].every((b) => b.textContent === 'Update')")
     go = browser.js("(() => { const b = [...document.querySelectorAll('#sheet button')].find((x) => "
-                    "x.textContent === 'Connect a different bank'); return b && !b.disabled; })()")
+                    "x.textContent === 'Add another account'); return b && !b.disabled; })()")
     assert go is True
     assert browser.js("window.__calls") == []  # merely opening the sheet never touches Plaid
     over = browser.js("(() => { const s = document.querySelector('#sheet'); return s.scrollWidth > s.clientWidth + 1; })()")
@@ -119,12 +120,17 @@ def test_link_sheet_lists_connected_banks_before_plaid_opens(browser, site, widt
     assert browser.problems() == []
 
 
-def test_update_in_the_sheet_reuses_the_item(browser, site):
+def test_update_in_the_sheet_asks_then_reuses_the_item(browser, site):
     accounts(browser, site)
     browser.js("window.__calls = []")
     browser.js(OPEN_LINK_SHEET)
     browser.js("[...document.querySelectorAll('#sheet .duplist .conn')].find((r) => "
                "r.querySelector('.grow b').textContent === 'Nova').querySelector('button').click()")
+    browser.js(f"(async () => {{ await {SETTLE}; }})()")
+    # issue #41: the question comes before Link, and nothing has been asked of Plaid yet
+    assert "Nova is already connected" in browser.js("document.querySelector('#sheet').innerText")
+    assert browser.js("window.__calls") == []
+    browser.js("[...document.querySelectorAll('#sheet button')].find((b) => b.textContent === 'Reconnect Nova').click()")
     browser.js(f"(async () => {{ await {SETTLE}; }})()")
     calls = browser.js("window.__calls")
     assert calls[0] == ["/api/link_token/update", {"item_id": "demo_nova"}]
@@ -132,11 +138,11 @@ def test_update_in_the_sheet_reuses_the_item(browser, site):
     assert browser.js("document.querySelector('#modal').classList.contains('on')") is False
 
 
-def test_connect_a_different_bank_is_the_only_way_to_a_new_item(browser, site):
+def test_add_another_account_is_the_only_way_to_a_new_item(browser, site):
     accounts(browser, site)
     browser.js("window.__calls = []")
     browser.js(OPEN_LINK_SHEET)
-    browser.js("[...document.querySelectorAll('#sheet button')].find((b) => b.textContent === 'Connect a different bank').click()")
+    browser.js("[...document.querySelectorAll('#sheet button')].find((b) => b.textContent === 'Add another account').click()")
     browser.js(f"(async () => {{ await {SETTLE}; await {SETTLE}; }})()")
     calls = browser.js("window.__calls")
     assert calls and calls[0][0] == "/api/link_token"

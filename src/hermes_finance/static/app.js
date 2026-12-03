@@ -685,6 +685,11 @@
       err.detail = j.detail;            // (0.5: the printed columns, samples and fingerprint the parser saw)
       err.proposal = j.proposal;        // (0.5: an AI layout that didn't add up, for Teach it to start from)
       err.retryAfter = j.retry_after;   // (TASK-22c: Sync now's minute between two syncs)
+      err.overlapping = j.overlapping;  // (issue #41: a possible_same_login's accounts, name + mask only)
+      err.connection_label = j.connection_label;   // (issue #41: the connection they already belong to)
+      err.attempt_id = j.attempt_id;               // (issue #41: the one question a Connect anyway answers)
+      err.attempt_token = j.attempt_token;         // (its one-use token: never stored by the page)
+      err.pending_item_id = j.pending_item_id;     // (that question's Item, already stored but not counted)
       err.status = r.status;            // (TASK-22f: 409 a sync already running, 403 refresh off)
       throw err;
     }
@@ -700,8 +705,6 @@
   const KINDS = [['all', 'All'], ['review', 'Needs review'], ['spend', 'Spending'], ['income', 'Income'], ['transfers', 'Transfers']];
   const S = {month: thisMonth(), page: null, params: new URLSearchParams(), token: 0, charts: [],
     accounts: null, accountsP: null, categories: null, counts: null, debt: null, cameFrom: null};
-  // Institutions that already have an Item: Link is closed early if one of them is picked.
-  let CONNECTED_INSTITUTIONS = new Set();
   // The extension files (TASK-18: settings.js, setup.js, import.js; TASK-19: goals.js, txmeta.js, billcal.js,
   // rollover.js, alpaca.js) fill these in (see the end of this file); each default leaves the page exactly as it was.
   // addOptions: rows pushed onto the Add account chooser; addSteps: its extra steps by name.
@@ -1029,6 +1032,14 @@
   }
 
   const reconnectBtn = (itemId) => h('button', {class: 'rc', type: 'button', 'data-item': itemId}, 'Reconnect');
+  // A stored Item whose evidence Plaid has not confirmed yet (issue #41): Reconnect would activate it without that
+  // proof, so its actions are Check again (/api/exchange/verify) and a local Cancel (the item-only decline). The
+  // confirm step says what Cancel does: the row and its slot stay, nothing is revoked at Plaid.
+  const verifyBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button', dataset: {verifyitem: itemId},
+    'aria-label': `Check ${name || 'this connection'} again with Plaid`}, 'Check again');
+  const cancelPendingBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button',
+    dataset: {cancelitem: itemId, cancelname: name || ''}, 'aria-label': `Cancel ${name || 'this connection'}`},
+    'Cancel');
   // A healthy bank: the same update-mode Link (with account selection) as Reconnect, so a card or account opened later
   // joins the connection it already has. Never a new Item, so it uses no Plaid slot.
   const updateBtn = (itemId, name) => h('button', {class: 'btn sm ghost upd', type: 'button', 'data-item': itemId,
@@ -1890,8 +1901,8 @@
     }
     if (wait.length) {  // some asked recently (Hermes' finance_sync can ask one bank): the others, and when those are
       return h('div', {class: 'spfoot'}, ask(`Ask ${plural(ready.length, 'bank')} for fresh data`),
-        wait.map((b) => h('p', {class: 'spwait'}, ia(b.institution_name, '', null, b.institution_id),
-          h('span', {}, h('b', {}, instShort(b.institution_name)), ` · asked ${askedAgo(b)} · available again in ${minutes(b.retry_after)}`))),
+        wait.map((b) => h('p', {class: 'spwait'}, ia(b.label || b.institution_name, '', null, b.institution_id),
+          h('span', {}, h('b', {}, instShort(b.label || b.institution_name)), ` · asked ${askedAgo(b)} · available again in ${minutes(b.retry_after)}`))),
         h('p', {class: 'hint'}, Cost));
     }
     return h('div', {class: 'spfoot'}, ask(ASK),
@@ -1914,12 +1925,12 @@
     const ran = (r.waiting || []).length ? r.items.length : r.banks;
     if (bad.length) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
       const ok = ran - bad.length;
-      const none = r.banks === 1 ? instShort(bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
+      const none = r.banks === 1 ? instShort(bad[0].label || bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
       const kids = [spHead(ok ? 'warn' : 'bad', 'alert', ok ? `Synced ${ok} of ${r.banks} banks` : `Couldn’t sync ${none}`, null)];
       for (const it of bad) {
         const relogin = it.error_code === 'ITEM_LOGIN_REQUIRED';
-        kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.institution_name, '', 'bad', it.institution_id),
-          h('span', {class: 'grow'}, h('b', {}, instShort(it.institution_name) || 'A bank'),
+        kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.label || it.institution_name, '', 'bad', it.institution_id),
+          h('span', {class: 'grow'}, h('b', {}, instShort(it.label || it.institution_name) || 'A bank'),
             h('span', {}, relogin ? 'Needs you to sign in again' : 'Couldn’t sync this time')),
           relogin ? h('button', {class: 'btn sm spre', type: 'button', dataset: {item: it.item_id}}, 'Reconnect') : null));
       }
@@ -1931,7 +1942,7 @@
       if (sf) kids.push(sfLine());
       return [kids, {}];
     }
-    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).institution_name)
+    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
       : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`)];
     if (sf && !sf.ok) {  // Plaid may have synced: say which provider failed, and what it changed
       const failed = [spHead('warn', 'alert', 'Couldn’t sync SimpleFIN', sf.message), sfLine()];
@@ -1961,8 +1972,8 @@
     // (HOTFIX-1) asked within a minute of a sync: nothing was synced again, and the panel says so (never "This sync")
     const skipped = r.sync_skipped;
     const part = !skipped && (r.waiting || []).length ? `${r.items.length} of ${plural(r.banks, 'bank')}` : '';
-    return [[spHead('ok', 'landmark', 'Banks asked for fresh data', asked.length === all ? banksWord(all, asked[0].institution_name)
-      : asked.length === 1 ? instShort(asked[0].institution_name) : `${asked.length} of ${all} banks`),
+    return [[spHead('ok', 'landmark', 'Banks asked for fresh data', asked.length === all ? banksWord(all, asked[0].label || asked[0].institution_name)
+      : asked.length === 1 ? instShort(asked[0].label || asked[0].institution_name) : `${asked.length} of ${all} banks`),
     h('p', {class: 'spsum'}, 'New items usually land within a few minutes. Tap Sync again then.'),
     skipped ? h('p', {class: 'spmore'}, `Not synced again: the last sync was ${Math.max(1, skipped.ago)} s ago.`) : null,
     next.length ? h('p', {class: 'spwait'}, icon('clock'), h('span', {}, `You can ask again in ${minutes(Math.min(...next))}`)) : null,
@@ -2062,7 +2073,6 @@
       S.accounts = d;
       NW.out = new Set(d.net_worth.custom.excluded.map((a) => a.id));
       setInstitutions(d.institutions);
-      CONNECTED_INSTITUTIONS = new Set(d.connected_institution_ids);
       renderSidebar(d);
       renderSync(d);
       return d;
@@ -2113,8 +2123,10 @@
     const byItem = new Map(d.net_worth.institutions.map((b) => [b.item_id, b]));
     return [...d.items, ...(d.api_items || [])].filter((it) => !it.removed_at).map((it) => {  // TASK-19: + Alpaca (API)
       const nw = byItem.get(it.item_id);
-      return {item: it, id: it.institution_id, name: it.institution_name || it.institution_id || it.item_id, net: nw ? nw.net : 0,
-        accounts: nw ? nw.accounts : [], broken: it.status !== 'active' || Boolean(it.error_code)};
+      const name = it.institution_name || it.institution_id || it.item_id;
+      // issue #41: a bank may hold several logins; the server numbers them ("Nova · login 2")
+      return {item: it, id: it.institution_id, name, label: it.connection_label || name,
+        net: nw ? nw.net : 0, accounts: nw ? nw.accounts : [], broken: it.status !== 'active' || Boolean(it.error_code)};
     });
   }
 
@@ -2139,7 +2151,7 @@
     renderSideWorth(d);
     fill($('banks'), ...(banks.length ? banks.map((b, i) => bankRow(b, i === 0)) : [h('p', {class: 'nc'}, 'No banks connected yet.')]),
       d.manual.length ? manualRow(d.manual) : null);
-    fill($('slots'), 'slots used: ', h('b', {}, `${d.slots_used} / ${d.slot_limit}`));
+    fill($('slots'), 'slots used: ', h('b', {}, `${d.slots_used} / ${d.slot_limit}`), ' (estimated)');
     const meter = $('meter');
     meter.setAttribute('aria-valuenow', String(d.slots_used));
     fill(meter, h('i', {style: {width: pct(d.slots_used / d.slot_limit)}}));
@@ -2158,6 +2170,7 @@
     const hooked = HOOKS.bankRow(b, open);
     if (hooked) return hooked;
     const accts = b.accounts;
+    const pending = !b.item.removed_at && b.item.status === 'pending_verification';   // stored, not proved
     const big = accts.filter((a) => Math.abs(a.current || 0) >= 1);
     const tiny = accts.filter((a) => Math.abs(a.current || 0) < 1);
     const line = (a) => h('div', {class: 'ac'}, nameMask(a.name, a.mask || '----', {title: acctName(a.official_name || a.name)}),
@@ -2171,10 +2184,12 @@
     if (!accts.length) rows.push(h('div', {class: 'ac'}, h('span', {}, 'No accounts yet')));
     rows.push(h('a', {class: 'go', href: hashFor('transactions', {bank: b.name})}, 'View transactions →'));
     return sideGroup(`accts-${b.item.item_id}`, {
-      label: b.name,
-      link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.name}: view transactions`},
-        ia(b.name, 's', b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.name)), h('span', {class: 'v'}, money(b.net))),
-      extra: b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
+      label: b.label,
+      link: h('a', {class: 'link', href: hashFor('transactions', {bank: b.name}), title: `${b.label}: view transactions`},
+        ia(b.name, 's', pending ? null : b.broken ? 'bad' : 'ok', b.id), h('span', {class: 'nm'}, instShort(b.label)), h('span', {class: 'v'}, money(b.net))),
+      extra: pending ? h('div', {class: 'relogin'}, h('span', {}, 'Waiting for verification · not in totals yet'),
+        h('span', {class: 'pendacts'}, verifyBtn(b.item.item_id, b.label), cancelPendingBtn(b.item.item_id, b.label)))
+        : b.broken ? h('div', {class: 'relogin'}, h('span', {}, b.item.error_code === 'ITEM_LOGIN_REQUIRED' || b.item.status === 'login_required'
         ? 'Needs a re-login' : `Connection problem (${b.item.error_code || b.item.status})`), reconnectBtn(b.item.item_id)) : null,
     }, rows, open);
   }
@@ -2211,39 +2226,139 @@
     box.appendChild(h('p', {class: 'nc warn linkerr', role: 'alert'}, text));
   }
 
+  // A bank may hold several logins (issue #41), and Plaid counts an Item at Link completion, before the app can refuse
+  // the exchange. So the choice is made in the app's own sheet *before* Link opens: Reconnect (update mode, no new
+  // Item) or "Add a different login" (a normal Link). Plaid's post-OPEN events (SELECT_INSTITUTION and the rest) arrive
+  // with onSuccess/onExit at the end of the flow, in no guaranteed order, so the page never acts on one: the server
+  // compares the accounts Link reports before it exchanges anything, and an overlap asks (409 possible_same_login).
+  function askBankChoice(it) {
+    const {used, limit, full} = slotInfo();
+    const name = it.institution_name || it.institution_id || it.item_id;
+    const label = it.connection_label || name;
+    const left = limit - used;
+    const buttons = [{label: `Reconnect ${instShort(label)}`, primary: true,
+                      onclick: () => { closeModal(); reconnect(it.item_id); }}];
+    if (!full) buttons.push({label: 'Add a different login', onclick: () => { closeModal(); connectBank(); }});
+    buttons.push({label: 'Cancel', onclick: closeModal});
+    modal(`${instShort(label)} is already connected`, h('div', {},
+      h('p', {}, 'Reconnect if this login needs signing in again (for example after a password change). It uses no new connection.'),
+      full ? h('p', {class: 'mut'}, `All ${limit} Plaid connections are used (an estimate): add another account by hand instead.`)
+        : h('p', {}, 'A different login at the same bank (another online banking profile) becomes its own connection.'),
+      full ? null : h('p', {class: 'mut'}, `${left} of ${limit} Plaid connections ${left === 1 ? 'is' : 'are'} left (an estimate).`)),
+      buttons);
+  }
+
+  // The server refused an overlap (before exchanging anything, or with the Item stored but not activated): ask whether
+  // this is a different login after all. "Connect anyway" must present that exact question — its attempt id, its
+  // one-use token and the accounts shown; the server refuses an answer that does not match.
+  function askConnectAnyway(err, again) {
+    const label = err.connection_label || 'an existing connection';
+    const overlaps = Array.isArray(err.overlapping) ? err.overlapping : [];
+    const pendingItem = err.pending_item_id || null;
+    const declineIt = async () => {
+      try {
+        await post('/api/exchange/decline', {attempt_id: err.attempt_id, attempt_token: err.attempt_token,
+          item_id: pendingItem});
+        refreshPage();   // a stored pending row becomes removed: redraw it (and the counts) in place
+      } catch (e) {      // never silent: the owner must know Cancel did not go through
+        show(`Cancel did not go through: ${e.message}`, 'error');
+      }
+    };
+    modal('These accounts may already be connected', h('div', {},
+      h('p', {}, `These accounts may already be connected through ${label}. If this is a different login (e.g. a joint account), connect it anyway; otherwise use Reconnect.`),
+      h('p', {class: 'nc warn'}, 'Continuing can count shared accounts twice in your totals.'),
+      overlaps.length ? h('ul', {class: 'mut'}, overlaps.map((a) => h('li', {}, `${a.name} ••${a.mask}`))) : null),
+      [{label: 'Connect anyway', primary: true, onclick: () => { closeModal(); again(); }},
+        {label: 'Cancel', onclick: () => { closeModal(); declineIt(); }}]);
+  }
+
   async function connectBank() {
-    let blocked = null;
     try {
-      await loadAccounts();  // fresh connected-institution list for the duplicate guard
       if (typeof Plaid === 'undefined') throw new Error('Plaid Link has not loaded yet (or was blocked). Try again in a moment.');
       const {link_token} = await post('/api/link_token');
       clearLinkError();                                         // a connect that gets this far leaves no failure note behind
       if ($('modal').classList.contains('on')) closeModal();   // the Link sheet stays up until there is a token
+      let done = false;   // onSuccess has the answer: a late event or exit must not undo it
+      const submit = async (public_token, meta, confirmOverlap, attemptId, attemptToken) => {
+        show('Saving connection and running the first sync…', 'info');
+        try {
+          const res = await post('/api/exchange', {public_token, confirm_overlap: confirmOverlap === true,
+            attempt_id: attemptId || null, attempt_token: attemptToken || null, metadata: {
+            institution: meta.institution, accounts: meta.accounts, link_session_id: meta.link_session_id}});
+          if (res.pending) {   // stored, but Plaid has not confirmed its accounts: not counted until Check again
+            show(res.message || 'Connected — waiting for Plaid to confirm this login.', 'info');
+            setTimeout(() => location.reload(), 1500);
+            return;
+          }
+          show('Connected ' + (res.institution_name || '') + ' — ' + res.sync, res.sync_ok ? 'info' : 'error');
+          setTimeout(() => location.reload(), 1500);
+        } catch (e) {
+          if (e.code === 'possible_same_login') {
+            // a stored, not-yet-counted Item is answered through verify; a question asked before the exchange through
+            // the exchange itself (its public token was never used)
+            if (e.pending_item_id) askConnectAnyway(e, () => verifyItem(e.pending_item_id, true, e.attempt_id, e.attempt_token));
+            else askConnectAnyway(e, () => submit(public_token, meta, true, e.attempt_id, e.attempt_token));
+            return;
+          }
+          show(e.message, 'error');
+        }
+      };
       const handler = Plaid.create({
         token: link_token,
-        onEvent: (name, meta) => {
-          // Early duplicate guard: close Link before credentials are submitted (before an Item exists).
-          if (name === 'SELECT_INSTITUTION' && CONNECTED_INSTITUTIONS.has(meta.institution_id)) {
-            blocked = meta.institution_name || meta.institution_id;
-            handler.exit({force: true});
-          }
-        },
-        onSuccess: async (public_token, meta) => {
-          show('Saving connection and running the first sync…', 'info');
-          try {
-            const res = await post('/api/exchange', {public_token, metadata: {
-              institution: meta.institution, accounts: meta.accounts, link_session_id: meta.link_session_id}});
-            show('Connected ' + (res.institution_name || '') + ' — ' + res.sync, res.sync_ok ? 'info' : 'error');
-            setTimeout(() => location.reload(), 1500);
-          } catch (e) { show(e.message, 'error'); }
-        },
+        // Plaid fires every post-OPEN event together with onSuccess/onExit, in no guaranteed order: never act on one.
+        onEvent: () => {},
+        onSuccess: (public_token, meta) => { done = true; submit(public_token, meta, false); },
         onExit: (err) => {
-          if (blocked) show(blocked + ' is already connected — use Reconnect instead.', 'error');
-          else if (err) show('Link exited: ' + (err.display_message || err.error_message || err.error_code), 'error');
+          if (!done && err) show('Link exited: ' + (err.display_message || err.error_message || err.error_code), 'error');
         },
       });
       handler.open();
     } catch (e) { linkFail(e.message); }
+  }
+
+  // A stored Item whose evidence is not resolved (link.verify): ask Plaid for its accounts again, activate it when they
+  // are clear (or the owner confirms the overlap Plaid reports), and leave it pending while they are not.
+  async function verifyItem(itemId, confirmOverlap, attemptId, attemptToken) {
+    try {
+      show('Checking this connection with Plaid…', 'info');
+      const res = await post('/api/exchange/verify', {item_id: itemId, confirm_overlap: confirmOverlap === true,
+        attempt_id: attemptId || null, attempt_token: attemptToken || null});
+      // A failed recovery-file write after the activation committed is not part of the sync line: say it, and name the
+      // action that retries it (the dashboard's Sync now runs the journal sweep). Text only: no HTML sinks.
+      const line = 'Connected ' + (res.institution_name || '') + ' — ' + res.sync;
+      show(res.warning ? `${line} ${res.warning}` : line, res.warning ? 'warn' : (res.sync_ok ? 'info' : 'error'));
+      refreshPage();   // in place: the row, the header and the counts, without a page reload
+    } catch (e) {
+      if (e.code === 'possible_same_login') {
+        askConnectAnyway(e, () => verifyItem(itemId, true, e.attempt_id, e.attempt_token));
+        return;
+      }
+      show(e.message, 'error');
+    }
+  }
+
+  // A pending connection can have no question open at all (its evidence was incomplete, or the question lapsed), so
+  // its row needs a way out that is not Check again: Cancel is a local decision. It keeps the row and its Plaid slot,
+  // deletes the saved token from this app, and revokes nothing at Plaid — the confirm step says both, plainly.
+  function askCancelPending(itemId, name) {
+    const label = name ? instShort(name) : 'This connection';
+    const cancel = async () => {
+      closeModal();
+      try {
+        await post('/api/exchange/decline', {item_id: itemId});   // the item-only decline: no question to answer
+        show(`Cancelled ${label}. It keeps the Plaid connection slot it used; nothing was revoked at Plaid.`, 'info');
+        refreshPage();   // the row becomes removed: redraw it and the counts in place
+      } catch (e) {      // never silent: the owner must know Cancel did not go through
+        show(`Cancel did not go through: ${e.message}`, 'error');
+        if (e.code === 'already_connected') refreshPage();   // it is active after all: show it as it is
+      }
+    };
+    modal('Cancel this connection?', h('div', {},
+      h('p', {}, `${label} keeps the Plaid connection slot it used, and nothing is revoked or changed at Plaid.`),
+      h('p', {}, 'Its saved sign-in token is deleted from this app, and it stops waiting for verification.'),
+      h('p', {class: 'mut'}, 'You can connect this login again later, but that uses another Plaid slot.')),
+      [{label: 'Cancel connection', primary: true, onclick: cancel},
+        {label: 'Keep waiting', onclick: closeModal}]);
   }
 
   async function reconnect(itemId) {
@@ -2380,28 +2495,29 @@
             ['Bridge is a paid service', '24 requests a day, shared with Sync now', 'You confirm each account type once'],
             () => openAdd('simplefin')))], {cls: 'wide'});
     } else if (step === 'plaid') {
-      // Duplicate guard that actually saves the slot: Plaid creates the Item the moment its login finishes, and Link's
-      // SELECT_INSTITUTION event only reaches us at the end of the flow, so nothing inside Link can stop it in time.
-      // This sheet is the last point the app controls: it lists the banks already connected (each with Update, which
-      // reuses the Item) before Plaid opens at all.
-      const conns = ((S.accounts && S.accounts.items) || []).filter((it) => !it.removed_at);
+      // The sheet shows the banks already connected before Plaid opens: each asks Reconnect (update mode) or "Add a
+      // different login" (issue #41: a second login is its own connection). A pending Item is left out: it has no
+      // update path until Plaid confirms its accounts (Check again on Accounts). A new bank goes on to Link.
+      const conns = ((S.accounts && S.accounts.items) || []).filter((it) => !it.removed_at && it.status !== 'pending_verification');
       const bankLine = (it) => {
         const name = it.institution_name || it.institution_id || it.item_id;
-        return h('div', {class: 'conn'}, ia(name, 's', 'ok', it.institution_id), h('span', {class: 'grow'}, h('b', {title: name}, instShort(name))),
-          h('button', {class: 'btn sm ghost upd', type: 'button', onclick: () => { closeModal(); reconnect(it.item_id); },
-            'aria-label': `Update ${instShort(name)} accounts`}, 'Update'));
+        const label = it.connection_label || name;
+        return h('div', {class: 'conn'}, ia(name, 's', 'ok', it.institution_id), h('span', {class: 'grow'}, h('b', {title: label}, instShort(label))),
+          h('button', {class: 'btn sm ghost upd', type: 'button', onclick: () => askBankChoice(it),
+            'aria-label': `Update or add a login at ${instShort(label)}`}, 'Update'));
       };
       const go = h('button', {class: 'btn w', type: 'button', disabled: full,
-        onclick: () => connectBank()}, conns.length ? 'Connect a different bank' : 'Continue to Plaid');
+        onclick: () => connectBank()}, conns.length ? 'Add another account' : 'Continue to Plaid');
       openSheet([h('div', {class: 'shd'}, backBtn(() => openAdd('home')), h('h2', {id: 'sheet-title'}, 'Link a bank or card'), closeBtn()),
         h('div', {class: 'prev'}, ring(used / limit, ACC, 62, 7, h('b', {class: 'v', style: {'font-size': '15px'}}, String(used))),
-          h('div', {}, h('b', {}, `${limit - used} of ${limit} connections left`),
+          h('div', {}, h('b', {}, `${limit - used} of ${limit} connections left (estimated)`),
             h('div', {class: 'mut', style: {'font-size': '14px'}}, 'Each bank you link uses one for good, even if you log in and back out.'))),
         conns.length ? [
           h('h3', {class: 'duph'}, 'Already connected'),
-          h('p', {class: 'mut dupp'}, 'New card or account at one of these? Use Update. It uses no connection.'),
-          h('div', {class: 'duplist'}, conns.map(bankLine))] : null,
-        full ? h('p', {class: 'nc warn'}, `All ${limit} Plaid slots are used. You can still add accounts by hand.`) : null,
+          h('p', {class: 'mut dupp'}, 'New card or account at one of these? Use Update. It uses no connection. ' +
+            'A second login at the same bank is a separate connection: choose it there.')] : null,
+        conns.length ? h('div', {class: 'duplist'}, conns.map(bankLine)) : null,
+        full ? h('p', {class: 'nc warn'}, `All ${limit} Plaid slots are used (estimated). You can still add accounts by hand.`) : null,
         h('div', {class: 'row'}, go, h('button', {class: 'btn ghost', type: 'button', onclick: () => openAdd('home')}, 'Back'))]);
     } else if (has(HOOKS.addSteps, step)) {
       HOOKS.addSteps[step]();
@@ -3095,8 +3211,11 @@
             : ` is at ${ringPctOf(a.spend + due, a.cap)}% of its budget${when}`));
       }
       const rest = a.message.startsWith(a.institution_name) ? a.message.slice(a.institution_name.length) : `: ${a.message}`;
-      return h('div', {class: 'al bad'}, ibadge('alert', RGB.bad), h('span', {}, h('b', {}, a.institution_name), rest),
-        reconnectBtn(a.item_id));
+      const pending = a.error_code === 'VERIFICATION_PENDING';   // stored, not proved: never offer Reconnect
+      return h('div', {class: `al ${pending ? 'warn' : 'bad'}`}, ibadge('alert', pending ? RGB.warn : RGB.bad),
+        h('span', {}, h('b', {}, a.institution_name), rest),
+        pending ? h('span', {class: 'pendacts'}, verifyBtn(a.item_id, a.institution_name),
+          cancelPendingBtn(a.item_id, a.institution_name)) : reconnectBtn(a.item_id));
     });
     for (const c of d.cards_due || []) {
       const k = daysFrom(c.due, d.today);
@@ -4466,6 +4585,7 @@
 
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
+    const pendingItems = active.filter((it) => it.status === 'pending_verification');
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
     const removed = d.items.filter((it) => it.removed_at);
     const api = (d.api_items || []).filter((it) => !it.removed_at);   // TASK-22f: Alpaca counts as a connection, not a bank
@@ -4473,7 +4593,7 @@
     const left = d.slot_limit - d.slots_used;
     const full = left <= 0;
     const simplefinLine = (it) => {
-      const name = it.institution_name || it.item_id;
+      const name = it.connection_label || it.institution_name || it.item_id;
       const sf = d.simplefin || {};
       const revoked = it.error_code === 'SIMPLEFIN_REVOKED' || it.status === 'login_required';
       const quota = it.error_code === 'SIMPLEFIN_QUOTA';
@@ -4493,27 +4613,37 @@
           h('span', {}, state)), action);
     };
     const line = (it) => it.provider === 'simplefin' ? simplefinLine(it) : (() => {
+      const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
-      const name = it.institution_name || it.institution_id || it.item_id;
+      const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)),
-          h('span', {}, it.removed_at ? 'Removed · still uses a slot' : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
-            ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
-        it.removed_at ? null : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
+          h('span', {}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
+            : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
+              ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
+        it.removed_at ? null : pending
+          ? h('span', {class: 'pendacts'},
+              verifyBtn(it.item_id, instShort(name), 'btn sm ghost'),
+              cancelPendingBtn(it.item_id, instShort(name), 'btn sm ghost'))
+          : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
       h('div', {class: 'slotbig'}, ring(d.slots_used / d.slot_limit, ACC, 78, 8, h('b', {class: 'v', style: {'font-size': '18px'}}, String(d.slots_used)),
         h('small', {}, `of ${d.slot_limit}`)),
-      h('div', {}, h('div', {style: {'font-weight': '650', 'font-size': '16px'}}, full ? 'No connections left' : `${plural(left, 'connection')} left`),
-        h('div', {class: 'mut', style: {'font-size': '14px', 'margin-top': '2px'}}, active.length || api.length ? (broken.length
+      h('div', {}, h('div', {style: {'font-weight': '650', 'font-size': '16px'}}, full ? 'No connections left' : `${plural(left, 'connection')} left (estimated)`),
+        h('div', {class: 'mut', style: {'font-size': '14px', 'margin-top': '2px'}}, active.length || api.length ? (pendingItems.length
+          ? `${plural(pendingItems.length, 'connection')} waiting for Plaid to confirm`
+          : broken.length
           ? `${plural(broken.length, 'bank')} need${broken.length === 1 ? 's' : ''} you to log in again`
           : apiBad.length ? `${instShort(apiBad[0].institution_name)} needs attention` : `All ${plural(active.length + api.length, 'connection')} healthy`)
           : 'No banks linked yet', d.last_sync ? ` · synced ${syncLabel(d.last_sync)}` : ''))),
       h('button', {class: 'cbtn', type: 'button', style: {'margin-top': '18px'}, dataset: {add: 'home'}}, icon('plus'), 'Add account'),
       active.length || removed.length ? h('div', {style: {'margin-top': '14px'}}, [...broken, ...active.filter((it) => !broken.includes(it))].map(line),
         removed.map(line)) : null,
-      full ? h('p', {class: 'nc warn'}, `All ${d.slot_limit} Plaid slots are used. Use Reconnect for existing banks.`) : null,
-      d.blocked_duplicate_links ? h('p', {class: 'nc warn'}, `${plural(d.blocked_duplicate_links, 'duplicate Link completion')} ${d.blocked_duplicate_links === 1 ? 'was' : 'were'} blocked before exchange; Plaid may have counted ${d.blocked_duplicate_links === 1 ? 'it' : 'them'} (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`) : null);
+      full ? h('p', {class: 'nc warn'}, `All ${d.slot_limit} Plaid slots are used (estimated). Use Reconnect for existing banks.`) : null,
+      d.blocked_duplicate_links ? h('p', {class: 'nc warn'}, d.blocked_duplicate_links === 1
+        ? `This Link completion wasn't exchanged. Plaid may still have used a Trial slot (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`
+        : `${d.blocked_duplicate_links} Link completions weren't exchanged. Plaid may still have used a Trial slot each (worst case ${d.slots_used + d.blocked_duplicate_links} / ${d.slot_limit}).`) : null);
   }
 
   // ---------- a car's / property's page (TASK-13b) --------------------------------------------------------------
@@ -5169,6 +5299,20 @@
         e.preventDefault();
         closeDrawer();
         reconnect(rc.dataset.item);
+        return;
+      }
+      const vi = e.target.closest('button[data-verifyitem]');
+      if (vi) {
+        e.preventDefault();
+        closeDrawer();
+        verifyItem(vi.dataset.verifyitem, false, null, null);
+        return;
+      }
+      const ci = e.target.closest('button[data-cancelitem]');
+      if (ci) {
+        e.preventDefault();
+        closeDrawer();
+        askCancelPending(ci.dataset.cancelitem, ci.dataset.cancelname);
       }
     });
     document.addEventListener('keydown', (e) => {

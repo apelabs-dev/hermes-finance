@@ -1093,6 +1093,13 @@ def alerts(conn: sqlite3.Connection, month: str, today: date | None = None,
                ORDER BY created_at"""):
         code = it["error_code"] or it["status"].upper()
         name = it["institution_name"] or it["institution_id"] or it["item_id"]
+        if it["status"] == "pending_verification":
+            # linked and stored, but Plaid has not confirmed its accounts: not a problem to fix at the bank
+            out.append({"key": f"item:{it['item_id']}:pending_verification", "kind": "connection",
+                        "level": "warn", "item_id": it["item_id"], "institution_name": name,
+                        "error_code": "VERIFICATION_PENDING", "error_message": None,
+                        "message": f"{name} is waiting for Plaid to confirm its accounts; not in your totals yet"})
+            continue
         relogin = code == "ITEM_LOGIN_REQUIRED" or it["status"] == "login_required"
         msg = f"{name} needs a re-login" if relogin else f"{name} has a connection problem ({code})"
         out.append({"key": f"item:{it['item_id']}:{code}", "kind": "connection", "level": "error",

@@ -32,8 +32,10 @@ the database, whatever the plan. The *Plaid plan* setting only changes the refre
 
 ## How do I disconnect a bank?
 
-The app has no remove for a Plaid connection, and it never calls Plaid's `/item/remove`. A bank that stops syncing needs
-**Reconnect**, never a second connection. See [Plaid setup](plaid.md#reconnect).
+The app has no remove for a connection you keep, and it never calls Plaid's `/item/remove`. A re-link that overlaps
+an existing login is refused *before* the exchange (a second, *different* login at one bank is fine and becomes its
+own connection); the page then offers Connect anyway or Reconnect. A bank that stops syncing needs
+**Reconnect**, never a second link of the same login. See [Plaid setup](plaid.md#reconnect).
 
 ## Why isn't a transfer or my paycheck in "spending"?
 

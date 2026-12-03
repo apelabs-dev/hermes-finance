@@ -32,8 +32,10 @@ def test_secrets_never_in_output(conn, client, fake, capsys, caplog, cli_client)
     assert call("GET", "/") == 200
     assert call("GET", "/api/status") == 200
     assert call("POST", "/api/link_token") == 200
-    meta = {"institution": {"institution_id": "ins_2", "name": "Amex"}}
+    meta = {"institution": {"institution_id": "ins_1", "name": "Chase"},
+            "accounts": [{"id": "la1", "mask": "1234", "name": "Checking", "subtype": "checking"}]}
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 200
+    # the same login again: an overlap is asked before anything is exchanged (issue #41)
     assert call("POST", "/api/exchange", {"public_token": "public-production-p", "metadata": meta}) == 409
     assert call("POST", "/api/link_token/update", {"item_id": "item_a"}) == 200
     assert call("POST", "/api/reconnected", {"item_id": "item_a"}) == 200
@@ -75,6 +77,8 @@ def test_plaid_error_and_client_repr_do_not_contain_secret(fake):
 def test_link_exchange_logs_contain_no_token(conn, client, fake, caplog):
     caplog.set_level(logging.DEBUG)
     fake.on("/item/public_token/exchange", {"access_token": TOKEN_NEW, "item_id": "item_new"})
-    link.exchange(conn, client, "public-production-p", {"institution": {"institution_id": "ins_3", "name": "X"}})
+    link.exchange(conn, client, "public-production-p", {
+        "institution": {"institution_id": "ins_3", "name": "X"},
+        "accounts": [{"id": "la1", "mask": "3003", "name": "X Checking", "subtype": "checking"}]})
     assert "item_new" in caplog.text
     assert TOKEN_NEW not in caplog.text and FAKE_SECRET not in caplog.text

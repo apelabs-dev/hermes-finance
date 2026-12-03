@@ -99,6 +99,8 @@ def test_item_login_required_recorded_not_raised(conn, client, fake, capsys, cli
 def test_one_failing_item_fails_the_exit_code(conn, fake, capsys, cli_client):
     add_item(conn, "item_a", "ins_1", token=TOKEN_A)
     add_item(conn, "item_b", "ins_2", name="Amex", token=TOKEN_B)
+    fake.on("/item/get", lambda b: {"item": {"institution_id": "ins_1" if b["access_token"] == TOKEN_A else "ins_2",
+                                             "products": ["transactions"]}})
     fake.on(SYNC, lambda b: err("ITEM_LOGIN_REQUIRED") if b["access_token"] == TOKEN_A
             else page(added=[txn("tb1", 5)], next_cursor="cb"))
 

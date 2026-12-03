@@ -228,6 +228,12 @@ def token_backup_path() -> Path:
     return data_dir() / "tokens.backup.jsonl"
 
 
+def pending_token_path() -> Path:
+    """An exchanged token whose Item is not stored yet (the window before consultation of /item/get and /accounts/get):
+    a recovery record separate from tokens.backup.jsonl, which only gets the token once the Item is stored."""
+    return data_dir() / "tokens.pending.jsonl"
+
+
 # TASK-19: the Alpaca live account's read-only API keys (alpaca.py). Never read by a test: conftest points
 # HERMES_ALPACA_KEY_FILE at a file that doesn't exist.
 DEFAULT_ALPACA_KEY_FILE = Path.home() / ".config" / "hermes-finance" / "alpaca-live.env"

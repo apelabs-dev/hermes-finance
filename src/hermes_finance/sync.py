@@ -21,6 +21,11 @@ MAX_PAGINATION_RESTARTS = 3
 ITEM_PRODUCTS_UNKNOWN = "ITEM_PRODUCTS_UNKNOWN"
 # The ledger's internal marker for an Item that simply does not grant transactions: never a Plaid error code.
 TRANSACTIONS_NOT_GRANTED_MARKER = "not in the Item's products"
+# A linked Item whose overlap question or provider lookup is unresolved (link.py): stored with its credential, but it
+# does not sync into totals until that is settled.
+PENDING_VERIFICATION = "pending_verification"
+# The sync's own refusal for one: it must never be mistaken for a Plaid error code.
+VERIFICATION_PENDING = "VERIFICATION_PENDING"
 # /transactions/sync rejections about the product or its consent: the Item's OTHER data is unaffected, so balances,
 # holdings and liabilities still refresh while the Item reports the transactions failure (decided 2026-11-05).
 # Any other fatal transactions error (ITEM_LOGIN_REQUIRED, a broken token) leaves the whole Item unfresh: no snapshot.
@@ -158,8 +163,8 @@ class ItemSyncResult:
         self.ok = True
         self.error_code = self.error_message = self.error_type = None
 
-    def summary(self) -> str:
-        name = self.institution_name or self.item_id
+    def summary(self, label: str | None = None) -> str:
+        name = label or self.institution_name or self.item_id
         if not self.ok:
             hint = " (open `finance serve` and click Reconnect)" if self.error_code == "ITEM_LOGIN_REQUIRED" else ""
             return f"{name}: ERROR {self.error_code}{hint}"
@@ -347,7 +352,7 @@ def _refresh_item_meta(conn, client, item) -> sqlite3.Row:
     if products is None:  # malformed/missing: keep the stored value for _granted_products to validate
         return item
     with conn:
-        conn.execute("UPDATE items SET products=?, institution_id=COALESCE(institution_id, ?) WHERE item_id=?",
+        conn.execute("UPDATE items SET products=?, institution_id=COALESCE(?, institution_id) WHERE item_id=?",
                      (json.dumps(sorted(products)), it.get("institution_id"), item["item_id"]))
     return conn.execute("SELECT * FROM items WHERE item_id=?", (item["item_id"],)).fetchone()
 
@@ -445,6 +450,11 @@ def _run_data_phase(result: ItemSyncResult, conn: sqlite3.Connection, label: str
 
 def sync_item(conn: sqlite3.Connection, client: PlaidClient, item: sqlite3.Row) -> ItemSyncResult:
     item_id = item["item_id"]
+    if item["status"] == PENDING_VERIFICATION:   # a linked Item whose evidence is not resolved: never a provider call
+        result = ItemSyncResult(item_id, item["institution_name"])
+        result.block(VERIFICATION_PENDING, "linked, but not verified against Plaid's own accounts yet")
+        result.derive()
+        return result
     result = ItemSyncResult(item_id, item["institution_name"])
     started = now()
     log_id = conn.execute("INSERT INTO sync_log (item_id, started_at) VALUES (?, ?)",
@@ -591,10 +601,13 @@ def _sync_item_body(conn: sqlite3.Connection, client: PlaidClient, item: sqlite3
 
 
 def sync_all(conn: sqlite3.Connection, client: PlaidClient, item_id: str | None = None) -> list[ItemSyncResult]:
-    q = "SELECT * FROM items WHERE removed_at IS NULL AND provider = 'plaid'"  # SimpleFIN items have no Plaid token
+    # SimpleFIN items have no Plaid token; a pending Item waits for link.verify (its evidence is not resolved yet)
+    q = "SELECT * FROM items WHERE removed_at IS NULL AND provider = 'plaid'"
     args: tuple = ()
-    if item_id:
+    if item_id:   # an explicit ask reaches sync_item, which answers VERIFICATION_PENDING for a pending Item
         q, args = q + " AND item_id = ?", (item_id,)
+    else:
+        q = q + f" AND status <> '{PENDING_VERIFICATION}'"
     return sync_items(conn, client, conn.execute(q + " ORDER BY created_at", args).fetchall())
 
 

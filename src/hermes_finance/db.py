@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 25  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 28  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -57,6 +57,28 @@ SCHEMA_VERSION = 25  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      #    one of the eight swatches (caticons.COLOURS); _v24_schema keeps only those eight
                      # 25 (PDF import): pdf_templates (teach-once layouts, masked fingerprints, no numbers); imports.kind
                      #    gains 'pdf' (_v25_pdf rebuilds the v11 CHECK when it is still there)
+                     # 26 (Link, issue #41): link_attempts.accounts (ADDED_COLUMNS), the accounts Link reported for a new
+                     #    Item (name, mask and subtype only, JSON), so a second completion or a re-link after a failed
+                     #    first sync is still compared with it. No data step: past attempts never kept that metadata.
+                     # 27 (Link review): link_attempts' owner / challenge_hash / challenge_expires_at /
+                     #    public_token_hash / evidence_hash / settled_at / settled_how (ADDED_COLUMNS). A possible
+                     #    same-login question is a one-use, attempt-bound confirmation; a declined or expired one keeps
+                     #    the slot warning, a confirmed one settles it, and so does the Item an unconfirmed retry of the
+                     #    same completion creates. No data step.
+                     # 28 (Link review): link_attempts.completion (ADDED_COLUMNS), the one-way id of the Link
+                     #    completion a row belongs to (SHA-256 of its public token). It is not binding data — it can
+                     #    answer nothing — but it is what makes the "Plaid may have used a slot" count one per
+                     #    completion when a question is submitted, declined, lapses or is retried. No data step.
+
+# link_attempts.outcome (documented here, never inside the stored CREATE text: a fresh and an upgraded database must
+# have byte-identical sqlite_master rows — tests/test_schema_v25_pdf.py compares them):
+#   exchanged             the Item was exchanged, activated on Plaid's evidence and synced
+#   exchanged_pending     the Item was exchanged and stored, but Plaid's evidence is not resolved: pending_verification
+#   possible_same_login   an overlap was found before the exchange; the owner was asked and nothing was exchanged
+#   duplicate_blocked     an older build (the institution-wide guard) refused the completion before the exchange
+#   duplicate_counted     the owner confirmed that older refusal cost a slot (an Item-less slot row)
+#   duplicate_removed     an older build exchanged and then removed a same-login Item (still a slot)
+#   rejected / error      no exchange: metadata the check needs was missing, or Plaid refused it
 
 # Estimated values of manual vehicles (the Carfax trade-in) and properties (the Redfin Estimate): one row per successful
 # lookup, never updated. Rows 'marketcheck' / 'rentcast' (before TASK-13b) stay as history, never shown or used.
@@ -883,6 +905,22 @@ ADDED_COLUMNS = [
     ("categories", "is_builtin", "INTEGER NOT NULL DEFAULT 0"),                     # v23 (categories)
     ("categories", "is_hidden", "INTEGER NOT NULL DEFAULT 0"),                      # v23 (categories)
     ("categories", "colour", "TEXT"),                                               # v24: NULL = follow the group
+    ("link_attempts", "accounts", "TEXT"),                                          # v26 (issue #41): the accounts
+    # Link reported for an exchanged Item (JSON: name, mask, subtype only; NULL on rows from before this version)
+    ("link_attempts", "owner", "TEXT"),                                             # v27: the session / proxy owner the
+    # question was asked of (NULL on a local app); a confirmation from another one is refused
+    ("link_attempts", "challenge_hash", "TEXT"),                                    # v27: SHA-256 of the one-use token
+    # issued with a 409 (never the token itself)
+    ("link_attempts", "challenge_expires_at", "TEXT"),                              # v27: when the question lapses
+    ("link_attempts", "public_token_hash", "TEXT"),                                 # v27: the public token the question
+    # is bound to (SHA-256): a confirmation may not exchange a different one
+    ("link_attempts", "evidence_hash", "TEXT"),                                     # v27: SHA-256 of the accounts and
+    # connection label shown in the 409: a confirmation that changes them is refused
+    ("link_attempts", "settled_at", "TEXT"),                                        # v27: when the question was resolved
+    ("link_attempts", "settled_how", "TEXT"),                                       # v27: confirmed | declined | expired
+    ("link_attempts", "completion", "TEXT"),                                        # v28 (Link review): SHA-256 of the
+    # Link completion's public token — one row per completion, so a repeated submission, a decline, a lapse or a
+    # retry never adds a second possible-slot count. Never binding: _require_match() does not read it.
 ]
 
 # v23 (categories): the 36 seeded rows, by name, are built-ins (catops.py's built-in guard reads this).
@@ -1576,7 +1614,14 @@ _ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_F
 HIDDEN_COLUMNS = frozenset({("items", "access_token"), ("auth_users", "password_hash"), ("auth_users", "totp_secret"),
                             ("auth_recovery_codes", "code_hash"), ("auth_sessions", "token_hash"),
                             ("auth_sessions", "csrf"), ("mcp_tokens", "token_hash"),
-                            ("rule_deletions", "receipt_hash")})
+                            ("rule_deletions", "receipt_hash"),
+                            # v27: the bounded account labels a pending comparison needs, and the question's binding
+                            # material (never the token itself), are not the owner's to query
+                            ("link_attempts", "accounts"), ("link_attempts", "owner"),
+                            ("link_attempts", "challenge_hash"), ("link_attempts", "public_token_hash"),
+                            ("link_attempts", "evidence_hash"),
+                            # v28: the completion key is slot history, not something to read back
+                            ("link_attempts", "completion")})
 
 
 def _readonly_authorizer(action, arg1, arg2, _db, _trigger):
@@ -1604,13 +1649,26 @@ def connect_readonly(path: Path | None = None, timeout: float = 30) -> sqlite3.C
 
 
 def slots_used(conn: sqlite3.Connection) -> int:
-    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every blocked
-    duplicate the owner confirmed Plaid counted anyway (outcome 'duplicate_counted': an Item with no access_token)."""
-    return conn.execute("SELECT (SELECT COUNT(*) FROM items WHERE provider = 'plaid') + "
-                        "(SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_counted')").fetchone()[0]
+    """Every Item ever exchanged counts, including removed ones (Plaid Trial never frees slots), plus every old-style
+    blocked duplicate the owner confirmed Plaid counted anyway ('duplicate_counted'), and the same-login re-links an
+    older build exchanged and removed ('duplicate_removed': still a slot Plaid counted). The counter is an estimate:
+    an Item Plaid counted at Link completion but never exchanged (a refused overlap, a missing metadata field) is not
+    in it."""
+    return conn.execute(
+        "SELECT (SELECT COUNT(*) FROM items WHERE provider = 'plaid') + "
+        "(SELECT COUNT(*) FROM link_attempts WHERE outcome IN ('duplicate_counted', 'duplicate_removed'))").fetchone()[0]
 
 
 def blocked_duplicates(conn: sqlite3.Connection) -> int:
-    """Blocked duplicates not yet confirmed either way: Plaid *may* have counted them (the worst-case warning)."""
+    """Link completions that may have used a Plaid slot without the app knowing: an old-style blocked duplicate and a
+    possible same-login question the owner declined, let lapse, or never answered. A confirmed one is settled and not
+    counted again, and neither is one whose own completion produced an Item (the Item counts that slot) — whether the
+    owner confirmed it or the overlap went away before a retry. One row per completion (v28's `completion` key), so a
+    repeated submission, a decline, a lapse or a retry never adds a second one. Worded as a possible, worst-case count
+    wherever it is shown."""
     return conn.execute(
-        "SELECT COUNT(*) FROM link_attempts WHERE outcome = 'duplicate_blocked'").fetchone()[0]
+        "SELECT COUNT(*) FROM link_attempts la WHERE la.outcome = 'duplicate_blocked' "
+        "OR (la.outcome = 'possible_same_login' "
+        "    AND COALESCE(la.settled_how, '') NOT IN ('confirmed', 'superseded') "
+        "    AND NOT EXISTS (SELECT 1 FROM link_attempts x "
+        "                    WHERE x.completion = la.completion AND x.item_id IS NOT NULL))").fetchone()[0]

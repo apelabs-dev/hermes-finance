@@ -49,7 +49,7 @@ def test_v24_upgrades_to_v25_and_keeps_every_row(tmp_path):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     after = _rows(conn)
     assert after == before                       # every table, every row, every id: the rebuild keeps them
     assert conn.execute("SELECT COUNT(*) FROM pdf_templates").fetchone()[0] == 0
@@ -71,7 +71,7 @@ def test_pdf_kind_is_allowed_and_init_schema_twice_changes_nothing(tmp_path):
     before = _rows(conn)
     master = _master(conn)
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 25
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert _rows(conn) == before
     assert _master(conn) == master
     assert conn.execute("SELECT COUNT(*) FROM imports WHERE kind = 'pdf'").fetchone()[0] == 1
@@ -80,7 +80,7 @@ def test_pdf_kind_is_allowed_and_init_schema_twice_changes_nothing(tmp_path):
 def test_new_database_has_the_table_and_accepts_pdf_imports(tmp_path):
     conn = db.connect(tmp_path / "fresh.db")
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 25
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         cols = {r[1] for r in conn.execute("PRAGMA table_info(pdf_templates)")}
         assert cols == {"id", "layout_id", "fingerprint", "config", "source", "created_at"}
         conn.execute("INSERT INTO manual_accounts (kind, name, balance, balance_as_of, created_at, updated_at) "

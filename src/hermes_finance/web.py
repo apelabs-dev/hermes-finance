@@ -113,7 +113,8 @@ MANUAL_PATH = re.compile(r"/api/manual/([1-9][0-9]{0,8})(/archive|/refresh|/use-
 DETAIL_PATH = re.compile(r"/api/manual/([1-9][0-9]{0,8})/detail")
 # The car / property pictures (photos.py fetched them once; served from data/images/, never hotlinked).
 IMAGE_PATH = re.compile(r"/api/images/([0-9a-f]{16}\.(?:png|jpg))")
-LINK_ROUTES = ("/api/link_token", "/api/link_token/update", "/api/exchange", "/api/reconnected")
+LINK_ROUTES = ("/api/link_token", "/api/link_token/update", "/api/exchange", "/api/exchange/verify",
+               "/api/exchange/decline", "/api/reconnected")
 PLAID_SETUP_MSG = "Plaid isn't set up yet: add your Plaid keys in Settings \u2192 Connections \u2192 Replace keys"
 RID = re.compile(r"[A-Za-z0-9_-]{1,64}")   # HOTFIX-1: the page's id for one of its syncs
 # Bank and holding logos, served from the DB (logos.py fetched them once; the page never hotlinks an image).
@@ -351,7 +352,12 @@ class App:
                 body["code"] = e.code
             return self._json(e.status, body)
         except link.LinkRefused as e:
-            return self._json(e.status, {"error": str(e)})
+            # extras may add detail (the overlapping accounts of a possible_same_login); the reserved keys come first
+            body = {k: v for k, v in e.extra.items() if k not in ("error", "code")}
+            body["error"] = str(e)
+            if e.code:
+                body["code"] = e.code
+            return self._json(e.status, body)
         except PlaidError as e:
             return self._json(502, {"error": f"Plaid error {e.error_code}: {e.display_message or e.error_message}"})
         except Exception as e:  # never leak a traceback (or anything in it) to the browser
@@ -497,7 +503,7 @@ class App:
                 return self._json(200, self._with_photo(conn, api.manual_edit(conn, int(m[1]), data, self.today())))
             if path in LINK_ROUTES:
                 try:
-                    return self._link(conn, path, data)
+                    return self._link(conn, path, data, chat._request_owner(req))
                 except config.ConfigError as e:   # no Plaid keys: a plain answer, not a logged traceback
                     return self._json(400, {"error": PLAID_SETUP_MSG if not config.hermes_credentials()
                                             else f"Plaid isn't set up yet: {e}"})
@@ -507,13 +513,27 @@ class App:
                 return self._sync(conn, data)
         return self._json(404, {"error": "not found"})
 
-    def _link(self, conn, path: str, data: dict[str, Any]) -> tuple[int, str, bytes]:
+    def _link(self, conn, path: str, data: dict[str, Any], owner: str | None = None) -> tuple[int, str, bytes]:
         if path == "/api/link_token":
             return self._json(200, link.new_link_token(conn, self.client))
         if path == "/api/link_token/update":
             return self._json(200, link.update_link_token(conn, self.client, str(data.get("item_id", ""))))
         if path == "/api/exchange":
-            return self._json(200, link.exchange(conn, self.client, data.get("public_token", ""), data.get("metadata")))
+            out = link.exchange(conn, self.client, data.get("public_token", ""), data.get("metadata"),
+                                confirm_overlap=data.get("confirm_overlap") is True,
+                                attempt_id=_attempt_id(data.get("attempt_id")),
+                                attempt_token=_attempt_token(data.get("attempt_token")), owner=owner)
+            return self._json(202 if out.get("pending") else 200, out)
+        if path == "/api/exchange/verify":
+            return self._json(200, link.verify(conn, self.client, str(data.get("item_id", "")),
+                                               confirm_overlap=data.get("confirm_overlap") is True,
+                                               attempt_id=_attempt_id(data.get("attempt_id")),
+                                               attempt_token=_attempt_token(data.get("attempt_token")), owner=owner))
+        if path == "/api/exchange/decline":
+            return self._json(200, link.decline(conn, attempt_id=_attempt_id(data.get("attempt_id")),
+                                                attempt_token=_attempt_token(data.get("attempt_token")),
+                                                item_id=(str(data["item_id"]) if data.get("item_id") else None),
+                                                owner=owner))
         return self._json(200, link.reconnected(conn, self.client, str(data.get("item_id", ""))))
 
     def _sync(self, conn, data: dict[str, Any]) -> tuple[int, str, bytes]:
@@ -604,6 +624,22 @@ class _Closing:
 
 def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
+
+
+def _attempt_id(value: Any) -> int | None:
+    """A Link attempt id from a JSON body: a positive integer (or its digits), never a bool or a float."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+        return int(value)
+    return None
+
+
+def _attempt_token(value: Any) -> str | None:
+    """The one-use token a possible_same_login question was answered with (bounded; never logged)."""
+    return value[:200] if isinstance(value, str) and value else None
 
 
 # (route, sidebar label, icon, phone tab label or None). The phone's tab bar has four of these pages (TASK-18 addendum)
@@ -884,13 +920,15 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
     icons = "".join(_icon(name, f' data-icon="{name}"') for name in ICONS)
     notes = []
     if full:
-        notes.append(f'<p class="nc warn">All {limit} Plaid slots are used. Linking a new bank is disabled; '
+        notes.append(f'<p class="nc warn">All {limit} Plaid slots are used (estimated). Linking a new bank is disabled; '
                      f'use Reconnect for existing banks. You can still add accounts by hand.</p>')
     if blocked:
-        one = blocked == 1
-        notes.append(f'<p class="nc warn" id="blocked-note">{blocked} duplicate Link completion{"" if one else "s"} '
-                     f'{"was" if one else "were"} blocked before exchange; Plaid may have counted {"it" if one else "them"} '
-                     f'(worst case {used + blocked} / {limit}).</p>')
+        if blocked == 1:
+            notes.append(f'<p class="nc warn" id="blocked-note">This Link completion wasn\'t exchanged. Plaid may '
+                         f'still have used a Trial slot (worst case {used + blocked} / {limit}).</p>')
+        else:
+            notes.append(f'<p class="nc warn" id="blocked-note">{blocked} Link completions weren\'t exchanged. Plaid '
+                         f'may still have used a Trial slot each (worst case {used + blocked} / {limit}).</p>')
     return f"""<!doctype html>
 <html lang="en" data-theme-pref="{theme}"{region}><head><meta charset="utf-8">
 <title>Hermes Finances</title>
@@ -934,7 +972,7 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
   <div id="banks"><span class="skel sk-row"></span><span class="skel sk-row"></span><span class="skel sk-row"></span></div>
  </section>
  <div class="foot">
-  <div class="ac slots"><span>Connections</span><span class="v" id="slots">slots used: <b>{used} / {limit}</b></span></div>
+  <div class="ac slots"><span>Connections</span><span class="v" id="slots">slots used: <b>{used} / {limit}</b> (estimated)</span></div>
   <div class="meter" id="meter" role="progressbar" aria-label="Plaid slots used" aria-valuemin="0"
    aria-valuemax="{limit}" aria-valuenow="{used}"><i style="width:{min(used / limit, 1) * 100:.0f}%"></i></div>
   <button class="cbtn" type="button" id="addacct" data-add="home" aria-haspopup="dialog">{_icon('plus')}Add account</button>
@@ -970,7 +1008,7 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
 <section class="syncp" id="syncp" role="dialog" aria-labelledby="syncp-title" tabindex="-1" hidden></section>
 <template id="icons">{icons}</template>
 <template id="art">{ART}</template>
-<noscript><p class="noscript">This dashboard needs JavaScript. Slots used: {used} / {limit}.</p></noscript>
+<noscript><p class="noscript">This dashboard needs JavaScript. Slots used (estimated): {used} / {limit}.</p></noscript>
 </body></html>"""
 
 
