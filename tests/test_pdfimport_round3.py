@@ -331,22 +331,48 @@ def _money_line_pages(count: int = 20_000):
     return [page], [(612.0, 792.0)]
 
 
-def test_parse_does_not_scan_the_line_money_words_for_every_word():
+def test_parse_does_not_scan_the_line_money_words_for_every_word(monkeypatch):
     """`gen2.py money`'s shape, scaled up: one row line of 20,000 money words, 6.9 s of parent CPU on 768794f.
 
     Built as words, not read from a PDF: at 19,500 words the read itself is past the guard child's clock, and the
     quadratic step under test is the parent's per-word identity scan over the line's own money words.
 
-    Bounded by this process's CPU, as the tests above bound their child's: wall time on a loaded runner measures the
-    runner's other work too (1.55 s and 2.14 s in two Nightlies against 0.18 s here, the no-browser phase sharing the
-    machine with two browser workers and three Chromes), so it is not the parse's time.
+    Counted, not timed. On 768794f the row loop rebuilt the money-word id set inside the per-word comprehension
+    (`not any(w is x for _, _, g in money for x in g)`), so the parse iterated every one of the 20,000 groups once per
+    word: about 4.0e8 visits. `parse` builds `money_ids` once now: 20,003 visits, one per money word. To count the
+    visits, every group `merge_money` returns is wrapped in a list that adds its length on each iteration, and the
+    parse must stay at 10 visits per word (c = 10 in c*n): room for a few more passes over the groups, and still
+    three orders of magnitude below the regression. The wrapper raises once the budget is passed, so a regression
+    fails in a fraction of a second instead of after the quadratic work. CPU time was the old bound; on a runner
+    that shares the machine with two browser workers and three Chromes it measured the other work too (1.55 s and
+    2.14 s in two Nightlies against 0.18 s here), and it read the same parse as a failure.
     """
-    pages, sizes = _money_line_pages(20_000)
-    started = time.process_time()
-    parsed = layout.parse(pages, sizes)
-    elapsed = time.process_time() - started
+    n = 20_000
+    limit = 10 * n
+    pages, sizes = _money_line_pages(n)
+    visits = [0]
+    real_merge_money = layout.merge_money
+
+    class PastBudget(Exception):
+        pass
+
+    class CountingGroup(list):
+        def __iter__(self):
+            visits[0] += len(self)
+            if visits[0] > limit:
+                raise PastBudget(visits[0])
+            return super().__iter__()
+
+    def counting_merge_money(ws):
+        return [(CountingGroup(grp), txt) for grp, txt in real_merge_money(ws)]
+
+    monkeypatch.setattr(layout, "merge_money", counting_merge_money)
+    try:
+        parsed = layout.parse(pages, sizes)
+    except PastBudget:
+        pytest.fail(f"the parse iterated the line's money words past {limit} visits for {n} words")
     assert parsed is not None
-    assert elapsed < 1.5, f"the parent spent {elapsed:.2f} s of CPU parsing one line of 20,000 money words"
+    assert visits[0] <= limit, f"the parse iterated the line's money words {visits[0]} times for {n} words"
 
 
 def test_the_running_median_answers_exactly_what_statistics_median_did():

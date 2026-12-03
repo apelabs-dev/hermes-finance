@@ -1110,20 +1110,33 @@ def _forecast_titles(b):
     """Both forecast titles as a reader sees them: innerText (a wrapped line and a hidden separator are part of what is
     shown), whitespace-normalised, beside every scroller inside them (the layout gate's clipping rule: scrollWidth >
     clientWidth + 1 cuts a title off), both cards' own boxes (content bigger than its card) and all four KPI cards with
-    their titles' heights and figures' tops (the two-line strip must be shared, or the figures stop lining up)."""
+    their titles' heights and figures' tops (the two-line strip must be shared, or the figures stop lining up).
+
+    Each title's date part (the chart's `.rp-hzr` range, the Available card's `.rp-kpi-when` date) also carries its
+    rendered line boxes: a Range over the element's contents gives one box per rendered line, so a date that soft-wraps
+    inside its line is counted even when `display: block` makes the element itself a single box.
+    """
     return b.js(r"""(() => {
-      const title = (sel) => { const t = document.querySelector(sel);
+      const oneLine = (sel) => { const e = document.querySelector(sel);
+        if (!e) return {boxes: 0, h: 0, lh: null};
+        const range = document.createRange(); range.selectNodeContents(e);
+        const boxes = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5).length;
+        const lh = getComputedStyle(e).lineHeight;
+        return {boxes, h: e.getBoundingClientRect().height, lh: lh === 'normal' ? null : parseFloat(lh)}; };
+      const title = (sel, dateSel) => { const t = document.querySelector(sel);
         const scrollers = [t, ...t.querySelectorAll('*')].filter((e) => {
           const ox = getComputedStyle(e).overflowX; return ox === 'hidden' || ox === 'clip'; });
         return {raw: t.innerText, text: t.innerText.trim().split(/\s+/).join(' '),
                 scrollers: scrollers.map((e) => ({sw: e.scrollWidth, cw: e.clientWidth,
-                                                  text: (e.innerText || '').slice(0, 30)}))}; };
+                                                  text: (e.innerText || '').slice(0, 30)})),
+                date: oneLine(dateSel)}; };
       const card = (sel) => { const e = document.querySelector(sel); return {sw: e.scrollWidth, cw: e.clientWidth}; };
       const kpi = (e) => { const h3 = e.querySelector('h3'), big = e.querySelector('.big');
         return {title: (h3.querySelector('.ttl').innerText || '').trim().split(/\s+/).join(' '),
                 h3h: h3.getBoundingClientRect().height, bigTop: big.getBoundingClientRect().top,
                 sw: e.scrollWidth, cw: e.clientWidth}; };
-      return {chart: title('.rp-chart h3 .ttl'), kpi: title('.rp-kpis .rp-kpi:last-child h3 .ttl'),
+      return {chart: title('.rp-chart h3 .ttl', '.rp-chart h3 .rp-hzr'),
+              kpi: title('.rp-kpis .rp-kpi:last-child h3 .ttl', '.rp-kpis .rp-kpi:last-child h3 .rp-kpi-when'),
               chartCard: card('.rp-chart'), kpiCard: card('.rp-kpis .rp-kpi:last-child'),
               kpis: [...document.querySelectorAll('.rp-kpis .rp-kpi')].map(kpi)}; })()""")
 
@@ -1131,7 +1144,11 @@ def _forecast_titles(b):
 def _assert_forecast_titles(b, width, chart, kpi, lines):
     """The whole rendered heading on both titles (every date, separator as rendered), nothing cut off inside them or
     past either card, the same number of lines on each, and one shared strip across the four KPI cards so their
-    figures stay level."""
+    figures stay level. Each date part must also occupy exactly one rendered line: Review round 2 of PR #53
+    (6176143246) noted that counting newlines in innerText cannot see a date range soft-wrapping inside its own line,
+    so the chart's range and the Available date are measured by their line boxes (and their height against the
+    computed line-height) rather than by their text.
+    """
     got = _forecast_titles(b)
     for part in ("chart", "kpi"):
         for s in got[part]["scrollers"]:
@@ -1142,6 +1159,11 @@ def _assert_forecast_titles(b, width, chart, kpi, lines):
     assert got["kpi"]["text"] == kpi, (width, got["kpi"])
     for part, n in zip(("chart", "kpi"), lines):
         assert len(got[part]["raw"].splitlines()) == n, (width, part, got[part]["raw"])
+    for part in ("chart", "kpi"):
+        date = got[part]["date"]
+        assert date["boxes"] == 1, (width, part, date)
+        if date["lh"]:
+            assert date["h"] <= 1.5 * date["lh"], (width, part, date)
     assert [k["title"] for k in got["kpis"]] == ["Expected in", "Expected out", "Net", kpi], (width, got["kpis"])
     for k in got["kpis"]:
         assert k["sw"] <= k["cw"] + 1, (width, k)
@@ -1195,8 +1217,10 @@ def test_a_cross_year_forecast_title_keeps_its_whole_dates_at_every_width(tmp_pa
     chart's range varies the same way ("Dec 31–Mar 30, 2027" is 270 px on one line). reports.js now marks a year-bearing
     KPI row and chart title (.rp-year) from the rendered dates and reports.css gives each date its own line on the
     shared 44 px strip at every width, so the whole heading is asserted at a phone's 360 and 390, the narrowest
-    desktop width (431), the four-column start (1320), the round-2 band's edge (1357), 1440 and 1600. Nothing inside
-    either title, or any of the four KPI cards, may overflow, and the four figures must stay level."""
+    desktop width (431), a tablet's 768, the four-column start (1320), the round-2 band's edges (1357 and 1403), 1440
+    and 1600. Nothing inside either title, or any of the four KPI cards, may overflow, each date part must occupy
+    exactly one rendered line (review round 2: a soft wrap inside a line is invisible to an innerText newline count),
+    and the four figures must stay level."""
     path = tmp_path / "cross-year.sqlite"
     with db.connect(path) as conn:
         demo_data.build(conn, today=today)
@@ -1207,7 +1231,7 @@ def test_a_cross_year_forecast_title_keeps_its_whole_dates_at_every_width(tmp_pa
             b.size(1440, 900, mobile=False)
             b.goto(f"{server.url}/#/reports?{query}")
             b.settled()
-            for width in (360, 390, 431, 1320, 1357, 1440, 1600):
+            for width in (360, 390, 431, 768, 1320, 1357, 1403, 1440, 1600):
                 mobile = width <= 430
                 b.size(width, 844 if mobile else 900, mobile=mobile)
                 b.goto(f"{server.url}/#/reports?{query}")
