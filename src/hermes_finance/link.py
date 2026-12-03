@@ -30,7 +30,7 @@ Slot safety (Plaid Trial = 10 Items for the life of the account):
 from __future__ import annotations
 
 import contextlib
-import fcntl
+import errno
 import hashlib
 import hmac
 import json
@@ -42,7 +42,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 
-from . import classify, config, logos, prefs
+from . import classify, config, filelock, logos, prefs
 from .db import now, slots_used
 from .plaid import PlaidClient, PlaidError
 from .sync import PENDING_VERIFICATION, sync_item
@@ -60,8 +60,10 @@ _journal_lock_state = threading.local()
 
 @contextlib.contextmanager
 def _journal_file_lock():
-    """Exclusive `fcntl.flock` on data/.tokens.lock around a journal read-modify-write (re-entrant per thread, so a
-    sweep can call the same append/rewrite helpers it holds the lock for)."""
+    """Exclusive cross-process lock on data/.tokens.lock around a journal read-modify-write (re-entrant per thread, so
+    a sweep can call the same append/rewrite helpers it holds the lock for). The OS backend is chosen in
+    `filelock`: `fcntl.flock` on POSIX, `msvcrt.locking` on Windows, so importing this module never needs a Unix-only
+    module (round-8 Major 1)."""
     depth = getattr(_journal_lock_state, "depth", 0)
     if depth:
         _journal_lock_state.depth = depth + 1
@@ -72,15 +74,16 @@ def _journal_file_lock():
         return
     path = config.data_dir() / ".tokens.lock"
     config.ensure_data_dir(path.parent)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    # O_NOFOLLOW where the OS has it: a symlink planted at the lock path must not redirect the lock to another file.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         _journal_lock_state.depth = 1
         try:
             yield
         finally:
             _journal_lock_state.depth = 0
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 
@@ -143,6 +146,51 @@ def _append_jsonl(path, record: dict) -> None:
         os.chmod(path, 0o600)
 
 
+def _fsync_path(path) -> None:
+    """fsync an existing journal file. Its bytes may be visible while an earlier fsync reported failure, so presence
+    alone is not durability."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(path) -> None:
+    """Make a journal's directory entry durable, where the OS allows fsyncing a directory.
+
+    Windows cannot open a directory. A filesystem that refuses the call (EINVAL / ENOTSUP) cannot do better, and the
+    file's own fsync stands. Any other error propagates: a durability claim must not be silently dropped."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return          # a host that cannot open a directory for fsync
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, getattr(errno, "ENOTSUP", None), getattr(errno, "EOPNOTSUPP", None)):
+            raise
+    finally:
+        os.close(fd)
+
+
+def _ensure_journal_line(path, record: dict) -> None:
+    """Make this Item's record durable in one journal, whether this call appends it or an earlier failed write left
+    the line readable.
+
+    A readable line is not necessarily a durable one: `_append_jsonl` writes before it fsyncs, so an fsync error
+    leaves the bytes visible while the caller was told the write failed. A retry must fsync the existing line (and
+    the directory entry, where that applies) before the record may stand as a recovery copy (round-8 Major 2)."""
+    with _journal_file_lock():
+        if not _has_line(path, record.get("item_id")):
+            _append_jsonl(path, record)
+        else:
+            _fsync_path(path)
+        _fsync_dir(path.parent)
+
+
 def _has_line(path, item_id: str) -> bool:
     """Whether this journal already holds a record for that Item (a line this code can't read never matches)."""
     for line in _journal_lines(path):
@@ -156,27 +204,25 @@ def _has_line(path, item_id: str) -> bool:
 
 def backup_token(record: dict) -> None:
     """The active journal (data/tokens.backup.jsonl): written once the Item is active in the database. Idempotent per
-    Item: the sweep may have promoted this very record from the pending journal just before the caller got here."""
-    with _journal_file_lock():
-        if not _has_line(config.token_backup_path(), record.get("item_id")):
-            _append_jsonl(config.token_backup_path(), record)
+    Item: the sweep may have promoted this very record from the pending journal just before the caller got here. A
+    repeat call re-fsyncs the existing line, because a readable line may be the leftover of a write that reported
+    failure (round-8 Major 2)."""
+    _ensure_journal_line(config.token_backup_path(), record)
 
 
 def backup_pending_token(record: dict) -> None:
     """The pending-recovery journal (data/tokens.pending.jsonl): the token an exchange just returned, written before
-    any further provider call and kept separate from the active journal until the Item is stored. Idempotent per Item."""
-    with _journal_file_lock():
-        if not _has_line(config.pending_token_path(), record.get("item_id")):
-            _append_jsonl(config.pending_token_path(), {**record, "state": "pending"})
+    any further provider call and kept separate from the active journal until the Item is stored. Idempotent per Item
+    (and the repeat re-fsyncs, as `backup_token` does)."""
+    _ensure_journal_line(config.pending_token_path(), {**record, "state": "pending"})
 
 
 def _ensure_pending_token(record: dict) -> None:
     """Make sure the pending journal holds a durable copy of this Item's token before an activation commits (round-7
     Major): the active journal is only written after the commit, so until then this line is what journal-only recovery
-    restores — and it restores as `pending_verification`, never as active."""
-    with _journal_file_lock():
-        if not _has_line(config.pending_token_path(), record["item_id"]):
-            _append_jsonl(config.pending_token_path(), {**record, "state": "pending"})
+    restores — and it restores as `pending_verification`, never as active. A repeat also fsyncs an existing line: only
+    a confirmed durable copy may let the activation proceed (round-8 Major 2)."""
+    _ensure_journal_line(config.pending_token_path(), {**record, "state": "pending"})
 
 
 def clear_pending_token(item_id: str) -> None:
@@ -209,6 +255,7 @@ def _rewrite_journal(path, lines: list[str]) -> None:
                 os.fsync(f.fileno())
             os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, path)
+            _fsync_dir(path.parent)   # the rename must be durable before the caller drops the record's other copy
         finally:
             for leftover in (tmp_name,):
                 try:
@@ -348,6 +395,7 @@ def _sweep_pending_journal(conn: sqlite3.Connection) -> None:
         except ValueError:
             pass
     keep, promoted = [], []
+    active_recheck = False   # a pending copy would be dropped on an existing active line that may not be durable
     for line in pending_lines:
         try:
             record = json.loads(line)
@@ -365,7 +413,7 @@ def _sweep_pending_journal(conn: sqlite3.Connection) -> None:
         elif not row["access_token"] or row["access_token"] == DECLINED_TOKEN:
             pass
         elif item_id in active_ids:
-            pass                                               # already has an active record
+            active_recheck = True   # its active line is readable; the fsync that would make it durable is checked below
         else:
             record = {k: record.get(k) for k in ("item_id", "access_token", "institution_id", "institution_name",
                                                  "created_at")}
@@ -376,11 +424,23 @@ def _sweep_pending_journal(conn: sqlite3.Connection) -> None:
     # 3. One final active journal, every promotion included. Written before any pending line is dropped: if it fails,
     #    each promoted Item still has its pending line as its recovery copy.
     final_active = keep_active + promoted
+    rewrote_active = False
     if moved or promoted or len(final_active) != len(active_lines):
         try:
             _rewrite_journal(active_path, final_active)
         except OSError as e:
             log.error("active token journal rewrite failed while sweeping: %s", e)
+            return
+        rewrote_active = True
+    # 3b. A pending copy dropped because the active journal already holds that Item (a post-commit promotion warning:
+    #     the bytes landed but the fsync that would have confirmed them failed) is dropped only after the active
+    #     destination is durable in THIS sweep. If that fsync fails, the pending copy stays (round-8 Major 2).
+    if active_recheck and not rewrote_active:
+        try:
+            _fsync_path(active_path)
+            _fsync_dir(active_path.parent)
+        except OSError as e:
+            log.error("active token journal fsync failed while sweeping: %s", e)
             return
     # 4. Only now trim what the active journal (or a decline) took over.
     if len(keep) != len(pending_lines):
@@ -973,8 +1033,8 @@ def verify(conn: sqlite3.Connection, client: PlaidClient, item_id: str, confirm_
         log.info("verified pending item %s (%s)", item_id, item["institution_name"])
         out = _activate_and_sync(conn, client, item_id, provider_inst_id, item["institution_name"])
         if not promoted:
-            out["warning"] = ("the connection is active, but its recovery file could not be written; the pending copy "
-                              "is kept and the next sync repairs it")
+            out["warning"] = ("The connection is active. Its pending recovery copy was kept. "
+                              "Once storage is writable, use Sync now in the dashboard to retry the recovery write.")
         return out
 
 

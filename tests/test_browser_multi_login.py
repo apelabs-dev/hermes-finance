@@ -70,7 +70,7 @@ window.fetch = (url, opts) => {
     window.__calls.push([u.split('?')[0], body]);
     if (u.startsWith('/api/exchange/verify')) {
       return json(200, {item_id: body.item_id, institution_name: 'Chase', sync: 'Chase: +0 ~0 -0',
-                        sync_ok: true});
+                        sync_ok: true, warning: window.__verifyWarning || null});
     }
     if (window.__declineReal) return _fetch(url, opts);   // the real server: a decline never calls Plaid
     if (window.__declineFails) {
@@ -424,6 +424,23 @@ def test_two_logins_at_one_bank_read_as_two_connections(browser, site):
 
 PENDING_ROW = ("[...document.querySelectorAll('#page .conn')].find((r) => "
                "r.querySelector('b').textContent === 'Harbor')")
+
+
+def test_check_again_shows_the_recovery_warning(browser, site):
+    """Round-8 Minor: a failed recovery-file write after the commit comes back as `warning`. Check again must show it
+    to the owner as text (no HTML sink) and name the action that retries the sweep."""
+    accounts(browser, site)
+    warning = ("The connection is active. Its pending recovery copy was kept. "
+               "Once storage is writable, use Sync now in the dashboard to retry the recovery write.")
+    browser.js(f"window.__verifyWarning = {warning!r}; window.__calls = []")
+    browser.js(f"{PENDING_ROW}.querySelector('button[data-verifyitem]').click()")
+    settle(browser, 2)
+
+    msg = browser.js("document.querySelector('#msg').innerText")
+    assert "Sync now in the dashboard" in msg and warning in msg, msg
+    assert browser.js("document.querySelector('#msg').className") == "warn"
+    browser.js("window.__verifyWarning = null")   # the module-wide browser keeps window state between tests
+    assert browser.problems() == []
 
 
 def test_a_pending_connection_can_be_cancelled_without_a_question(browser, site):

@@ -2323,7 +2323,10 @@
       show('Checking this connection with Plaid…', 'info');
       const res = await post('/api/exchange/verify', {item_id: itemId, confirm_overlap: confirmOverlap === true,
         attempt_id: attemptId || null, attempt_token: attemptToken || null});
-      show('Connected ' + (res.institution_name || '') + ' — ' + res.sync, res.sync_ok ? 'info' : 'error');
+      // A failed recovery-file write after the activation committed is not part of the sync line: say it, and name the
+      // action that retries it (the dashboard's Sync now runs the journal sweep). Text only: no HTML sinks.
+      const line = 'Connected ' + (res.institution_name || '') + ' — ' + res.sync;
+      show(res.warning ? `${line} ${res.warning}` : line, res.warning ? 'warn' : (res.sync_ok ? 'info' : 'error'));
       refreshPage();   // in place: the row, the header and the counts, without a page reload
     } catch (e) {
       if (e.code === 'possible_same_login') {
