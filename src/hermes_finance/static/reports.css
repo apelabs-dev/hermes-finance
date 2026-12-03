@@ -260,11 +260,21 @@ a.rp-fr:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; bord
 @media (max-width: 600px) {   /* the period is already in the pill: a phone's card title keeps its whole name */
   .rp-flow h3 small, .rp-chart h3 small { display: none; }
 }
-@media (max-width: 430px) {   /* a forecast window that crosses the year is wider than this card's title: wrap it whole */
-  .rp-chart h3 .rp-hz { white-space: normal; overflow: visible; text-overflow: clip; }
+/* A forecast date that carries a year is longer than a card's one-line title: the four-column KPI card leaves 129.5 px
+   at 1320 px for "Available Mar 30, 2027" (152 px on one line, measured in Chrome) and "Available Jan 29, 2027"
+   (150 px), and the date can be any day of the window. reports.js sets .rp-year from the rendered date, so every date
+   string takes its own line on the 44 px two-line strip at every width, and the four KPI cards share the strip so
+   their figures stay in line. The chart's cross-year range takes its own line for the same reason. An in-year window
+   has no .rp-year and keeps its one-line title. */
+.rp-kpis.rp-year .vx-kpi h3 { min-height: 44px; }
+.rp-kpis.rp-year .vx-kpi h3 .rp-kpi-when { display: block; }
+.rp-chart h3 .rp-hz.rp-year { white-space: normal; text-overflow: clip; }
+.rp-chart h3 .rp-hz.rp-year .rp-hzsep { display: none; }
+.rp-chart h3 .rp-hz.rp-year .rp-hzr { display: block; }
+@media (max-width: 430px) {   /* a phone's card title is narrow even in-year: the range takes its own line there */
+  .rp-chart h3 .rp-hz { white-space: normal; text-overflow: clip; }
   .rp-chart h3 .rp-hz .rp-hzsep { display: none; }
   .rp-chart h3 .rp-hz .rp-hzr { display: block; }
-  /* "Available Jan 1, 2027" wraps under "Available" on a phone; its two-line strip keeps the four KPI cards in line */
   .rp-kpis .vx-kpi h3 { min-height: 44px; }
   .rp-kpis .vx-kpi h3 .rp-kpi-when { display: block; }
 }
