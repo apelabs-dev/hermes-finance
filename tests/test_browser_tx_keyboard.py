@@ -27,7 +27,11 @@ from cdp import Chrome, Server, find_chrome
 from hermes_finance import db
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
-TODAY = date.today()
+# A fixed day, never date.today(): the rows are dated the last five days and the page opens on the browser's month. Run
+# in the first days of a month, most rows fell in the previous month, the current month held too few rows to scroll and
+# test_the_panel_close_button_keeps_the_scroll_position failed (Nightly 46795604467). Fixture, server and page clock
+# share this day.
+TODAY = date(2026, 11, 24)
 
 VK = {"Tab": 9, "Enter": 13, "Escape": 27, " ": 32}
 MEASURE = r"""(() => {
@@ -57,6 +61,7 @@ def site(tmp_path_factory):
 @pytest.fixture(scope="module")
 def chrome():
     with Chrome() as b:
+        b.pin_clock(TODAY)   # the page's month is the fixture's, whatever day this runs on
         yield b
 
 

@@ -338,10 +338,10 @@
   }
 
   // A hero card: centred, its small text behind the ⓘ in the corner.
-  function heroCard(title, icn, rgb, value, note, extra) {
-    return h('section', {class: 'card rp-kpi vx-kpi'}, info(note, 'vx-corner', title),
+  function heroCard(title, icn, rgb, value, note, extra, when) {
+    return h('section', {class: 'card rp-kpi vx-kpi'}, info(note, 'vx-corner', when ? `${title} ${when}` : title),
       h('span', {class: 'hi vx-hi', style: {'--rgb': rgb}}, glyph(icn)),
-      h('h3', {}, h('span', {class: 'ttl'}, title)),
+      h('h3', {}, h('span', {class: 'ttl'}, title, when ? h('span', {class: 'rp-kpi-when'}, ` ${when}`) : null)),
       value, extra || null);
   }
 
@@ -650,8 +650,8 @@
         waiting.length ? h('p', {class: 'rp-note'}, incomeNote) : null),
       kpi('Expected out', money(k.out), RGB.bad, 'bills and typical everyday spending'),
       kpi('Net', `${k.net < 0 ? '' : '+'}${money(k.net)}`, k.net < 0 ? RGB.bad : RGB.ok, k.net < 0 ? 'more out than in' : 'to the good'),
-      kpi(`Available ${fmtDate(d.available_date)}`, money(d.available), RGB.acc,
-        `expected balance ${money(d.lowest.balance)} on ${fmtDate(d.lowest.date)}`)));
+      kpi('Available', money(d.available), RGB.acc,
+        `expected balance ${money(d.lowest.balance)} on ${fmtDate(d.lowest.date)}`, null, fmtDate(d.available_date))));
     if (waiting.length) out.push(h('div', {class: 'rp-askwrap'}, waiting.map(askCard)));
     const excluded = d.paychecks.excluded_by_account || [];
     if (excluded.length) out.push(h('section', {class: 'card rp-warn'},
@@ -670,8 +670,8 @@
     return out;
   }
 
-  function kpi(title, value, rgb, foot, extra) {
-    return heroCard(title, 'dollar', rgb, h('div', {class: 'big v md'}, value), foot, extra);
+  function kpi(title, value, rgb, foot, extra, when) {
+    return heroCard(title, 'dollar', rgb, h('div', {class: 'big v md'}, value), foot, extra, when);
   }
 
   // The accounts are real checkboxes: a tick in a box, one row each, never a coloured pill.
@@ -737,7 +737,12 @@
     const hasIn = d.events.some((e) => e.amount > 0), hasOut = d.events.some((e) => e.amount < 0);
     const box = h('section', {class: 'card rp-chart'},
       h('h3', {}, h('span', {class: 'hi', style: {'--rgb': RGB.acc}}, glyph('linechart')),
-        h('span', {class: 'ttl'}, `Next ${plural(d.horizon.days, 'day')} · ${fmtDate(d.horizon.start)}${d.horizon.days > 1 ? `–${fmtDate(d.horizon.end)}` : ''}`),
+        // A window that crosses the year ("Dec 3–Jan 1, 2027") is wider than a phone's card title, so the separator and
+        // the range are separate spans: at 430 px and below the range takes its own line instead of an ellipsis.
+        h('span', {class: 'ttl rp-hz'},
+          `Next ${plural(d.horizon.days, 'day')}`,
+          h('span', {class: 'rp-hzsep'}, ' · '),
+          h('span', {class: 'rp-hzr'}, `${fmtDate(d.horizon.start)}${d.horizon.days > 1 ? `–${fmtDate(d.horizon.end)}` : ''}`)),
         h('small', {}, 'projected, chosen accounts'),
         info('A lower and a higher everyday-spending case. Bills and paychecks are the same in both.', '', 'the balance line')),
       h('div', {class: 'rp-leg'},

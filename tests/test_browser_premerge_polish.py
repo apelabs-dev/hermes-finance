@@ -25,8 +25,12 @@ from cdp import Chrome, Server, find_chrome
 from hermes_finance import catops, db, goals, insights, simplefin
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
-TODAY = date.today()
-ACCESS = "https://bridge-user:bridge-pass@bridge.example/simplefin"
+# A fixed day, never date.today(): the page opens on the browser's month, and the demo data stops at "today". Run in the
+# first days of a month, the current month held only a handful of rows (9 on 2026-12-02), so the transactions page was
+# shorter than the viewport: no row had 220 px below it to scroll and "no room to scroll the page" failed
+# (Nightly 46795604467). The fixture, the server and the page clock are all this day (2026-11-24 is a full month).
+TODAY = date(2026, 11, 24)
+ACCESS = "https://bridge-user:***@bridge.example/simplefin"
 TOKEN = base64.urlsafe_b64encode(b"https://bridge.example/simplefin/claim/synthetic").decode().rstrip("=")
 PUBLIC = lambda host, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]  # noqa: E731
 THEMES = ["dark", "light"]
@@ -54,6 +58,7 @@ def site(tmp_path, base, monkeypatch):
 @pytest.fixture(scope="module")
 def chrome():
     with Chrome() as b:
+        b.pin_clock(TODAY)   # the page's month is the fixture's, whatever day this runs on
         yield b
 
 

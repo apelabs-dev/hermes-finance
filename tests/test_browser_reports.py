@@ -154,6 +154,7 @@ def test_reports_pages_and_capture(tmp_path, width):
     SHOTS.mkdir(parents=True, exist_ok=True)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900 if width >= 1024 else 844, scale=1)
             b.goto(f"{server.url}/#/reports?view=spending&month={insights.month_of(TODAY)}")
             b.settle()
@@ -282,6 +283,7 @@ def test_a_partial_history_month_is_drawn_light_in_the_light_theme(tmp_path, wid
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900 if width >= 1024 else 844, scale=1)
             b.goto(f"{server.url}/#/reports?view=spending&month={insights.month_of(TODAY)}")
             b.settle()
@@ -320,6 +322,7 @@ def test_a_short_history_db_passes_the_layout_audit(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             for theme in ("dark", "light"):
                 res = audit_layout.run_state(b, server.url, 1440, "reports", "reports", [], "page", theme=theme)
                 assert not res["problems"], (theme, res["problems"])
@@ -365,6 +368,7 @@ def test_the_cashflow_card_counts_every_move_past_the_ten_it_lists(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow&month={month}")
             b.settle()
@@ -390,6 +394,7 @@ def test_the_cashflow_card_lists_the_newest_ten_moves(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow&month={month}")
             b.settle()
@@ -439,6 +444,7 @@ def test_answering_a_paycheck_keeps_answers_for_sources_not_detected(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=forecast")
             b.settle()
@@ -480,6 +486,7 @@ def test_reports_pages_match_the_approved_mocks(tmp_path, width):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900, scale=1, mobile=width < 500)
             for view, icons_min, words_max in (("spending", 5, 160), ("cashflow", 1, 190), ("forecast", 6, 230)):
                 b.goto(f"{server.url}/#/reports?view={view}")
@@ -527,6 +534,7 @@ def test_the_reports_pill_opens_the_transactions_sheet_and_applies_a_window(tmp_
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow")
             b.settle()
@@ -1094,5 +1102,33 @@ def test_a_phone_category_name_wraps_instead_of_ending_in_an_ellipsis(tmp_path):
                 || getComputedStyle(e).textOverflow === 'ellipsis').map((e) => e.textContent)""")
             seen = b.js("document.querySelectorAll('.rp-cat-b > b').length")
             assert seen > 0 and clipped == []
+    finally:
+        server.close()
+
+
+def test_the_forecast_title_keeps_its_whole_range_when_the_window_crosses_the_year(tmp_path):
+    """Nightly 47027637021: at 390 px the forecast chart's title read "Next 30 days · Dec 3–Jan 1, 2027" and the
+    Available KPI's read "Available Jan 1, 2027", both ending in an ellipsis, which the layout gate forbids (clipping:
+    an ellipsis where nothing should be shortened); the year only gets longer once the 30-day window crosses into
+    January. On a phone the range now takes its own line, whole, at 390 and at 360."""
+    cross = date(2026, 12, 3)
+    path = tmp_path / "cross-year.sqlite"
+    with db.connect(path) as conn:
+        demo_data.build(conn, today=cross)
+    server = Server(path, today=cross)
+    try:
+        with Chrome() as b:
+            b.pin_clock(cross)
+            for width, height in ((390, 844), (360, 780)):
+                b.size(width, height, mobile=True)
+                b.goto(f"{server.url}/#/reports?view=forecast")
+                b.settled()
+                got = b.js("""(() => { const read = (sel) => { const t = document.querySelector(sel), cs = getComputedStyle(t);
+                  return {text: t.textContent, scrollW: t.scrollWidth, clientW: t.clientWidth, ellipsis: cs.textOverflow}; };
+                  return {chart: read('.rp-chart h3 .ttl'), kpi: read('.rp-kpis .rp-kpi:last-child h3 .ttl')}; })()""")
+                assert got["chart"]["text"].endswith("Jan 1, 2027"), got
+                assert got["kpi"]["text"] == "Available Jan 1, 2027", got
+                for part in ("chart", "kpi"):
+                    assert got[part]["scrollW"] <= got[part]["clientW"] + 1, (width, got)
     finally:
         server.close()

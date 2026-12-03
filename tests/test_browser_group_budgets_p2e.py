@@ -31,6 +31,10 @@ CAPS = {"Groceries": 400, "Eating Out": 150, "Other Transport": 800, "Other Heal
         "Entertainment": 60, "Subscriptions": 50}
 SHOTS = Path(os.environ["P2E_SHOTS"]) if os.environ.get("P2E_SHOTS") else None
 WIDTHS = pytest.mark.parametrize("width", [1280, 390])
+# A fixed day, never date.today(): the Budgets page opens on the browser's month, and the demo data stops at "today".
+# Run on 2026-12-02, December held no rent yet, so the uncapped, unbudgeted Home group had no spending and its row in
+# "No budget yet" was missing (Nightly 46795604467). The fixture, the server and the page clock are all this day.
+TODAY = date(2026, 11, 24)
 
 # Every text and every control on the page (and in an open sheet), or in the boxes `sel` picks, that is on screen: text
 # under 13 px, and a control whose hit area (its box, grown by an absolutely placed ::before / ::after, or the <label>
@@ -104,10 +108,11 @@ def build(path: Path, today: date, food: float | None = None) -> Path:
 
 @contextmanager
 def site(path: Path, width: int):
-    today = date.today()
+    today = TODAY
     server = Server(path, today=today)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)   # the page's month is the fixture's, whatever day this runs on
             b.size(width, 900 if width == 1280 else 844, scale=1 if width == 1280 else 2)
             b.goto(f"{server.url}/#/budgets")
             b.settle()
@@ -181,7 +186,7 @@ def marked(b, group):
 
 @WIDTHS
 def test_a_groups_planned_is_edited_inline(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, width) as (b, url):
         assert q(b, PLAN) == "$550" and q(b, FOOD, "el.dataset.budget") == ""
         # no budget of its own: Planned is the caps' sum. Group roll-up (2026-10-22): Coffee (uncapped, $ spent) counts
@@ -235,7 +240,7 @@ def test_a_groups_planned_is_edited_inline(tmp_path, width):
 
 @WIDTHS
 def test_the_review_moves_transport_and_keeps_food(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, width) as (b, url):
         assert q(b, ".mvb p") == "Move 7 budgets to groups"
         assert b.js("[...document.querySelectorAll('.mvb button')].map((x) => x.textContent)") == ["Review", "Not now"]
@@ -302,8 +307,8 @@ def test_the_review_moves_transport_and_keeps_food(tmp_path, width):
 
 @WIDTHS
 def test_not_now_hides_the_banner_for_the_month(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today())
-    month = date.today().strftime("%Y-%m")
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
+    month = TODAY.strftime("%Y-%m")
     with site(path, width) as (b, url):
         assert q(b, ".mvb p") == "Move 7 budgets to groups"
         sizes_ok(b)
@@ -330,7 +335,7 @@ def test_not_now_hides_the_banner_for_the_month(tmp_path, width):
 
 @WIDTHS
 def test_the_over_note_and_the_overview_card(tmp_path, width):
-    path = build(tmp_path / "synthetic.sqlite", date.today(), food=500)
+    path = build(tmp_path / "synthetic.sqlite", TODAY, food=500)
     with site(path, width) as (b, url):
         assert q(b, FOOD, "el.dataset.budget") == "500" and q(b, PLAN) == "$500"
         note = f"{FOOD} .gover"
@@ -365,7 +370,7 @@ def test_the_over_note_and_the_overview_card(tmp_path, width):
 def test_a_group_with_no_budget_and_no_caps_gets_one_from_no_budget_yet(tmp_path, width):
     """(review of P2e) Home has no group budget and no capped category, so it isn't in the table: its row in
     No budget yet sets a budget on the whole group, and the group then joins the table with that budget."""
-    path = build(tmp_path / "synthetic.sqlite", date.today())
+    path = build(tmp_path / "synthetic.sqlite", TODAY)
     with site(path, width) as (b, url):
         home = '.nb .nbgrp[data-group="Home"]'
         assert q(b, 'tr.g[data-group="Home"]') is None
@@ -393,7 +398,7 @@ def test_a_group_budget_leaves_every_category_a_set(tmp_path, width):
     Spent row without one, the ones with nothing spent had no row at all. Every uncapped category of the group now has a
     Set: under the group when it has spending, else in No budget yet, saying the group already counts it. Setting one
     gives that category a budget of its own and leaves the group's."""
-    path = build(tmp_path / "synthetic.sqlite", date.today(), food=500)
+    path = build(tmp_path / "synthetic.sqlite", TODAY, food=500)
     with site(path, width) as (b, url):
         rows = b.js("""(() => { const out = {};
           for (const r of document.querySelectorAll('tbody.bg[data-group="Food"] tr.u')) out[r.dataset.category] = ['table', (r.querySelector('.plan.set') || {}).textContent];
