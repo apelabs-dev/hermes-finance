@@ -7,17 +7,21 @@ On Windows `os.fsync` is `_commit`, i.e. `FlushFileBuffers`, and that call needs
 
 The test below emulates the Windows rule — `os.fsync` refuses a descriptor that is not open for writing — and drives
 a real Check again through the app. On b5bc79d it fails with the 500; with `_fsync_path` opening the journal for
-writing it passes. The directory fsync is stubbed out: Windows returns before opening a directory, so the emulation
-models exactly the file-level rule.
+writing it passes. The descriptor's access mode is read from the flags `os.open` was called with, not from `fcntl`:
+round-9 Minor, this file must collect on a host without `fcntl` (Windows), where a module-level import aborted
+collection before any test could skip. The directory fsync is stubbed out: Windows returns before opening a
+directory, so the emulation models exactly the file-level rule.
 """
 
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import stat
+import subprocess
+import sys
+from pathlib import Path
 
 from conftest import TOKEN_NEW, account, add_item, page
 from hermes_finance import config, db, link
@@ -56,17 +60,26 @@ def test_check_again_succeeds_when_fsync_needs_a_writable_descriptor(conn, clien
     fake.on("/transactions/sync", page(accounts=[acct]))
     pending_file = config.pending_token_path().stat()      # the line verify must re-fsync before it commits
 
+    real_open = os.open
     real_fsync = os.fsync
+    opened: dict[int, int] = {}      # fd -> the flags os.open got (no fcntl: this file must collect on Windows)
     fsynced = []
+
+    def recording_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        opened[fd] = flags
+        return fd
 
     def windows_fsync(fd):
         """Windows' rule: `_commit`/`FlushFileBuffers` needs GENERIC_WRITE, so a read-only descriptor is EBADF."""
         st = os.fstat(fd)
-        if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY and stat.S_ISREG(st.st_mode):
+        read_only = opened.get(fd, os.O_RDWR) & getattr(os, "O_ACCMODE", 3) == os.O_RDONLY
+        if stat.S_ISREG(st.st_mode) and read_only:
             raise OSError(errno.EBADF, "Bad file descriptor")
         fsynced.append((st.st_dev, st.st_ino))
         return real_fsync(fd)
 
+    monkeypatch.setattr(os, "open", recording_open)
     monkeypatch.setattr(os, "fsync", windows_fsync)
     monkeypatch.setattr(link, "_fsync_dir", lambda path: None)   # Windows can't open a directory; no directory fsync
 
@@ -78,3 +91,19 @@ def test_check_again_succeeds_when_fsync_needs_a_writable_descriptor(conn, clien
     assert (pending_file.st_dev, pending_file.st_ino) in fsynced, "the pending journal line was never fsynced"
     assert journal_ids(config.token_backup_path()) == ["item_b"]
     assert journal_ids(config.pending_token_path()) == []
+
+
+def test_the_file_collects_without_fcntl():
+    """Round-9 Minor: `import fcntl` at module load aborted pytest collection on Windows (ModuleNotFoundError). With
+    fcntl unavailable the file must still collect — and the emulation above still tells a read-only handle apart,
+    from the flags os.open was called with."""
+    test_file = str(Path(__file__).resolve())
+    code = (
+        "import sys, pytest\n"
+        "sys.modules['fcntl'] = None\n"
+        f"raise SystemExit(pytest.main(['--collect-only', '-q', {test_file!r}]))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parents[1]),
+                          capture_output=True, text=True, timeout=180)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "test_check_again_succeeds_when_fsync_needs_a_writable_descriptor" in proc.stdout

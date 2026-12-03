@@ -16,6 +16,7 @@ import pytest
 import demo_data
 from cdp import Chrome, Server, find_chrome
 from hermes_finance import db
+from test_budget_editor_sheet import contrast          # the gates' existing WCAG contrast helper (round-9 Major 2)
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
 
@@ -439,6 +440,43 @@ def test_check_again_shows_the_recovery_warning(browser, site):
     msg = browser.js("document.querySelector('#msg').innerText")
     assert "Sync now in the dashboard" in msg and warning in msg, msg
     assert browser.js("document.querySelector('#msg').className") == "warn"
+    browser.js("window.__verifyWarning = null")   # the module-wide browser keeps window state between tests
+    assert browser.problems() == []
+
+
+# The warning's computed ink and the colour actually behind it: every ancestor background composited, so a translucent
+# tint (#msg.warn's .08 amber) is read against what the eye sees, not against nothing.
+EFFECTIVE_COLOURS = """(() => {
+  const parse = (s) => { const m = (s.match(/[\\d.]+/g) || []).map(Number);
+    return m.length >= 3 ? [m[0], m[1], m[2], m.length > 3 ? m[3] : 1] : null; };
+  const over = (top, bottom) => { const a = top[3];
+    return [top[0] * a + bottom[0] * (1 - a), top[1] * a + bottom[1] * (1 - a), top[2] * a + bottom[2] * (1 - a), 1]; };
+  const el = document.querySelector('#msg'), layers = [];
+  for (let e = el; e; e = e.parentElement) { const bg = parse(getComputedStyle(e).backgroundColor); if (bg) layers.push(bg); }
+  let bg = [255, 255, 255, 1];                       // a page with no background at all: white
+  for (const layer of layers.reverse()) bg = over(layer, bg);
+  const fg = parse(getComputedStyle(el).color);
+  return {fg: fg.slice(0, 3), bg: bg.slice(0, 3), shown: getComputedStyle(el).display !== 'none' && !!el.innerText};
+})()"""
+
+
+def test_the_check_again_warning_is_readable_in_both_themes(browser, site):
+    """Round 9 Major 2: `#msg.warn` hardcoded #ffc977, which is 1.32:1 on the light theme's page. Round 8's warning is
+    the first text this banner shows, so it must clear 4.5:1 in both themes: `var(--warn)` is 5.06:1 light, 9.47:1
+    dark. The contrast helper is the one tests/test_budget_editor_sheet.py already uses."""
+    accounts(browser, site)
+    browser.js("window.__verifyWarning = 'The connection is active. Its pending recovery copy was kept.'")
+    browser.js(f"{PENDING_ROW}.querySelector('button[data-verifyitem]').click()")
+    settle(browser, 2)
+
+    for theme in ("dark", "light"):
+        browser.js(f"document.documentElement.dataset.theme = {theme!r}")
+        c = browser.js(EFFECTIVE_COLOURS)
+        assert c["shown"], theme
+        ratio = contrast(c["fg"], c["bg"])
+        assert ratio >= 4.5, (theme, c, round(ratio, 2))
+
+    browser.js("document.documentElement.dataset.theme = 'dark'")
     browser.js("window.__verifyWarning = null")   # the module-wide browser keeps window state between tests
     assert browser.problems() == []
 

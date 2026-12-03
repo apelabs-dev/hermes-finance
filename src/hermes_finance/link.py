@@ -164,13 +164,20 @@ def _fsync_dir(path) -> None:
     """Make a journal's directory entry durable, where the OS allows fsyncing a directory.
 
     Windows cannot open a directory. A filesystem that refuses the call (EINVAL / ENOTSUP) cannot do better, and the
-    file's own fsync stands. Any other error propagates: a durability claim must not be silently dropped."""
+    file's own fsync stands. Any other error propagates: a durability claim must not be silently dropped (round-9
+    Major). That includes the directory open: swallowing EIO there made a failed fsync look successful, so the sweep
+    counted the active journal's rename as durable and trimmed the pending recovery copy. EACCES / EPERM propagate
+    too: this process created the data directory and writes both journals in it, so a refusal to open it read-only is
+    a real error, not a host limitation."""
     if os.name == "nt":
         return
+    unsupported = (errno.EINVAL, getattr(errno, "ENOTSUP", None), getattr(errno, "EOPNOTSUPP", None))
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    except OSError:
-        return          # a host that cannot open a directory for fsync
+    except OSError as e:
+        if e.errno not in unsupported:
+            raise
+        return          # a host that cannot open a directory for fsync: the file's own fsync stands
     try:
         os.fsync(fd)
     except OSError as e:

@@ -394,7 +394,7 @@ main { min-width: 0; padding: 24px 32px 64px; }
 #msg { display: none; margin: -4px 0 16px; padding: 10px 14px; border-radius: 12px; font-size: 14px; }
 #msg.info { display: block; background: rgba(79, 209, 165, .09); border: 1px solid rgba(79, 209, 165, .3); }
 #msg.error { display: block; background: rgba(255, 123, 123, .08); border: 1px solid rgba(255, 123, 123, .35); color: #ffc9c9; }
-#msg.warn { display: block; background: rgba(245, 180, 84, .08); border: 1px solid rgba(245, 180, 84, .35); color: #ffc977; }
+#msg.warn { display: block; background: rgba(245, 180, 84, .08); border: 1px solid rgba(245, 180, 84, .35); color: var(--warn); }
 #page:focus { outline: none; }
 #page > * { animation: mo-fade var(--mo-page) ease-out; }  /* a page switch or month switch fades in */
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; --cols: 3; }
