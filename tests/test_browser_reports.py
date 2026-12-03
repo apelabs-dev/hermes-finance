@@ -154,6 +154,7 @@ def test_reports_pages_and_capture(tmp_path, width):
     SHOTS.mkdir(parents=True, exist_ok=True)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900 if width >= 1024 else 844, scale=1)
             b.goto(f"{server.url}/#/reports?view=spending&month={insights.month_of(TODAY)}")
             b.settle()
@@ -282,6 +283,7 @@ def test_a_partial_history_month_is_drawn_light_in_the_light_theme(tmp_path, wid
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900 if width >= 1024 else 844, scale=1)
             b.goto(f"{server.url}/#/reports?view=spending&month={insights.month_of(TODAY)}")
             b.settle()
@@ -320,6 +322,7 @@ def test_a_short_history_db_passes_the_layout_audit(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             for theme in ("dark", "light"):
                 res = audit_layout.run_state(b, server.url, 1440, "reports", "reports", [], "page", theme=theme)
                 assert not res["problems"], (theme, res["problems"])
@@ -365,6 +368,7 @@ def test_the_cashflow_card_counts_every_move_past_the_ten_it_lists(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow&month={month}")
             b.settle()
@@ -390,6 +394,7 @@ def test_the_cashflow_card_lists_the_newest_ten_moves(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow&month={month}")
             b.settle()
@@ -439,6 +444,7 @@ def test_answering_a_paycheck_keeps_answers_for_sources_not_detected(tmp_path):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=forecast")
             b.settle()
@@ -480,6 +486,7 @@ def test_reports_pages_match_the_approved_mocks(tmp_path, width):
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(width, 900, scale=1, mobile=width < 500)
             for view, icons_min, words_max in (("spending", 5, 160), ("cashflow", 1, 190), ("forecast", 6, 230)):
                 b.goto(f"{server.url}/#/reports?view={view}")
@@ -527,6 +534,7 @@ def test_the_reports_pill_opens_the_transactions_sheet_and_applies_a_window(tmp_
     server = Server(path, today=TODAY)
     try:
         with Chrome() as b:
+            b.pin_clock(TODAY)
             b.size(1440, 900, scale=1)
             b.goto(f"{server.url}/#/reports?view=cashflow")
             b.settle()
@@ -1094,5 +1102,139 @@ def test_a_phone_category_name_wraps_instead_of_ending_in_an_ellipsis(tmp_path):
                 || getComputedStyle(e).textOverflow === 'ellipsis').map((e) => e.textContent)""")
             seen = b.js("document.querySelectorAll('.rp-cat-b > b').length")
             assert seen > 0 and clipped == []
+    finally:
+        server.close()
+
+
+def _forecast_titles(b):
+    """Both forecast titles as a reader sees them: innerText (a wrapped line and a hidden separator are part of what is
+    shown), whitespace-normalised, beside every scroller inside them (the layout gate's clipping rule: scrollWidth >
+    clientWidth + 1 cuts a title off), both cards' own boxes (content bigger than its card) and all four KPI cards with
+    their titles' heights and figures' tops (the two-line strip must be shared, or the figures stop lining up)."""
+    return b.js(r"""(() => {
+      const title = (sel) => { const t = document.querySelector(sel);
+        const scrollers = [t, ...t.querySelectorAll('*')].filter((e) => {
+          const ox = getComputedStyle(e).overflowX; return ox === 'hidden' || ox === 'clip'; });
+        return {raw: t.innerText, text: t.innerText.trim().split(/\s+/).join(' '),
+                scrollers: scrollers.map((e) => ({sw: e.scrollWidth, cw: e.clientWidth,
+                                                  text: (e.innerText || '').slice(0, 30)}))}; };
+      const card = (sel) => { const e = document.querySelector(sel); return {sw: e.scrollWidth, cw: e.clientWidth}; };
+      const kpi = (e) => { const h3 = e.querySelector('h3'), big = e.querySelector('.big');
+        return {title: (h3.querySelector('.ttl').innerText || '').trim().split(/\s+/).join(' '),
+                h3h: h3.getBoundingClientRect().height, bigTop: big.getBoundingClientRect().top,
+                sw: e.scrollWidth, cw: e.clientWidth}; };
+      return {chart: title('.rp-chart h3 .ttl'), kpi: title('.rp-kpis .rp-kpi:last-child h3 .ttl'),
+              chartCard: card('.rp-chart'), kpiCard: card('.rp-kpis .rp-kpi:last-child'),
+              kpis: [...document.querySelectorAll('.rp-kpis .rp-kpi')].map(kpi)}; })()""")
+
+
+def _assert_forecast_titles(b, width, chart, kpi, lines):
+    """The whole rendered heading on both titles (every date, separator as rendered), nothing cut off inside them or
+    past either card, the same number of lines on each, and one shared strip across the four KPI cards so their
+    figures stay level."""
+    got = _forecast_titles(b)
+    for part in ("chart", "kpi"):
+        for s in got[part]["scrollers"]:
+            assert s["sw"] <= s["cw"] + 1, (width, part, s)
+        card = got[part + "Card"]
+        assert card["sw"] <= card["cw"] + 1, (width, part, card)
+    assert got["chart"]["text"] == chart, (width, got["chart"])
+    assert got["kpi"]["text"] == kpi, (width, got["kpi"])
+    for part, n in zip(("chart", "kpi"), lines):
+        assert len(got[part]["raw"].splitlines()) == n, (width, part, got[part]["raw"])
+    assert [k["title"] for k in got["kpis"]] == ["Expected in", "Expected out", "Net", kpi], (width, got["kpis"])
+    for k in got["kpis"]:
+        assert k["sw"] <= k["cw"] + 1, (width, k)
+    heights = {round(k["h3h"], 1) for k in got["kpis"]}
+    assert len(heights) == 1, (width, got["kpis"])
+    if width >= 1320:                      # all four cards in one row: the figures must share a top
+        tops = [k["bigTop"] for k in got["kpis"]]
+        assert max(tops) - min(tops) <= 1, (width, tops)
+
+
+def test_the_forecast_title_keeps_its_whole_range_when_the_window_crosses_the_year(tmp_path):
+    """Nightly 47027637021: at 390 px the forecast chart's title read "Next 30 days · Dec 3–Jan 1, 2027" and the
+    Available KPI's read "Available Jan 1, 2027", both ending in an ellipsis, which the layout gate forbids (clipping:
+    an ellipsis where nothing should be shortened); the year only gets longer once the 30-day window crosses into
+    January. On a phone the range and the date take their own line, whole, at 390 and at 360, with no scroller inside
+    either title and no content past either card's box. The whole rendered heading is asserted (both dates, nothing
+    hidden), so dropping or hiding "Dec 3" fails too."""
+    cross = date(2026, 12, 3)
+    path = tmp_path / "cross-year.sqlite"
+    with db.connect(path) as conn:
+        demo_data.build(conn, today=cross)
+    server = Server(path, today=cross)
+    try:
+        with Chrome() as b:
+            b.pin_clock(cross)
+            for width, height in ((390, 844), (360, 780)):
+                b.size(width, height, mobile=True)
+                b.goto(f"{server.url}/#/reports?view=forecast")
+                b.settled()
+                _assert_forecast_titles(b, width, "Next 30 days Dec 3–Jan 1, 2027", "Available Jan 1, 2027", (2, 2))
+    finally:
+        server.close()
+
+
+CROSS_YEAR_DESKTOP_SCENES = [
+    # id, today, page query, the complete rendered chart heading (the separator is hidden once the range carries a
+    # year, as on a phone), the complete rendered Available heading
+    ("default-30-days", date(2026, 12, 31), "view=forecast",
+     "Next 30 days Dec 31–Jan 29, 2027", "Available Jan 29, 2027"),
+    ("until-90-days", date(2026, 12, 31), "view=forecast&until=2027-03-30",
+     "Next 90 days Dec 31–Mar 30, 2027", "Available Mar 30, 2027"),
+]
+
+
+@pytest.mark.parametrize("today, query, chart, kpi", [s[1:] for s in CROSS_YEAR_DESKTOP_SCENES],
+                         ids=[s[0] for s in CROSS_YEAR_DESKTOP_SCENES])
+def test_a_cross_year_forecast_title_keeps_its_whole_dates_at_every_width(tmp_path, today, query, chart, kpi):
+    """Review round 3 of PR #53: the round-2 CSS was a width band tuned to one measured string, "Available Jan 1,
+    2027" (138.64 px). The Available date is the window's last day and can be any day, so "Available Jan 29, 2027"
+    (150 px) and "Available Mar 30, 2027" (152 px) still ended in an ellipsis at 1357-1395 and 1357-1403 px, and the
+    chart's range varies the same way ("Dec 31–Mar 30, 2027" is 270 px on one line). reports.js now marks a year-bearing
+    KPI row and chart title (.rp-year) from the rendered dates and reports.css gives each date its own line on the
+    shared 44 px strip at every width, so the whole heading is asserted at a phone's 360 and 390, the narrowest
+    desktop width (431), the four-column start (1320), the round-2 band's edge (1357), 1440 and 1600. Nothing inside
+    either title, or any of the four KPI cards, may overflow, and the four figures must stay level."""
+    path = tmp_path / "cross-year.sqlite"
+    with db.connect(path) as conn:
+        demo_data.build(conn, today=today)
+    server = Server(path, today=today)
+    try:
+        with Chrome() as b:
+            b.pin_clock(today)
+            b.size(1440, 900, mobile=False)
+            b.goto(f"{server.url}/#/reports?{query}")
+            b.settled()
+            for width in (360, 390, 431, 1320, 1357, 1440, 1600):
+                mobile = width <= 430
+                b.size(width, 844 if mobile else 900, mobile=mobile)
+                b.goto(f"{server.url}/#/reports?{query}")
+                b.settled()
+                _assert_forecast_titles(b, width, chart, kpi, (2, 2))
+    finally:
+        server.close()
+
+
+def test_an_in_year_forecast_title_stays_on_one_line_on_desktop(tmp_path):
+    """An ordinary in-year window must look exactly as it does on main: no .rp-year class, so the chart and the
+    Available KPI keep their one-line titles at 1280 and 1440, whole and unclipped. This stops the cross-year
+    treatment from leaking into every month."""
+    today = date(2026, 6, 15)
+    path = tmp_path / "in-year.sqlite"
+    with db.connect(path) as conn:
+        demo_data.build(conn, today=today)
+    server = Server(path, today=today)
+    try:
+        with Chrome() as b:
+            b.pin_clock(today)
+            b.size(1440, 900, mobile=False)
+            b.goto(f"{server.url}/#/reports?view=forecast")
+            b.settled()
+            for width in (1280, 1440):
+                b.size(width, 900, mobile=False)
+                b.settled(force=True)
+                _assert_forecast_titles(b, width, "Next 30 days · Jun 15–Jul 14", "Available Jul 14", (1, 1))
     finally:
         server.close()

@@ -338,10 +338,10 @@
   }
 
   // A hero card: centred, its small text behind the ⓘ in the corner.
-  function heroCard(title, icn, rgb, value, note, extra) {
-    return h('section', {class: 'card rp-kpi vx-kpi'}, info(note, 'vx-corner', title),
+  function heroCard(title, icn, rgb, value, note, extra, when) {
+    return h('section', {class: 'card rp-kpi vx-kpi'}, info(note, 'vx-corner', when ? `${title} ${when}` : title),
       h('span', {class: 'hi vx-hi', style: {'--rgb': rgb}}, glyph(icn)),
-      h('h3', {}, h('span', {class: 'ttl'}, title)),
+      h('h3', {}, h('span', {class: 'ttl'}, title, when ? h('span', {class: 'rp-kpi-when'}, ` ${when}`) : null)),
       value, extra || null);
   }
 
@@ -645,13 +645,18 @@
     const k = d.expected;
     const waiting = d.paychecks.detected.filter((s) => s.answer == null);
     const incomeNote = waiting.length === 1 ? 'Paycheck needs confirmation' : 'Paychecks need confirmation';
-    out.push(h('div', {class: 'rp-kpis'},
+    const availWhen = fmtDate(d.available_date);
+    // "Available Mar 30, 2027": a date that shows its year is longer than a one-line KPI title in the four-column
+    // grid at any width, and it can be any day of the window. reports.js marks the row from the rendered date, so
+    // reports.css gives every date string the phone's two-line strip instead of tuning a width band to one date.
+    const availYear = /\d{4}/.test(availWhen);
+    out.push(h('div', {class: `rp-kpis${availYear ? ' rp-year' : ''}`},
       kpi('Expected in', money(k.in), RGB.ok, 'Confirmed paychecks for these accounts in this window.',
         waiting.length ? h('p', {class: 'rp-note'}, incomeNote) : null),
       kpi('Expected out', money(k.out), RGB.bad, 'bills and typical everyday spending'),
       kpi('Net', `${k.net < 0 ? '' : '+'}${money(k.net)}`, k.net < 0 ? RGB.bad : RGB.ok, k.net < 0 ? 'more out than in' : 'to the good'),
-      kpi(`Available ${fmtDate(d.available_date)}`, money(d.available), RGB.acc,
-        `expected balance ${money(d.lowest.balance)} on ${fmtDate(d.lowest.date)}`)));
+      kpi('Available', money(d.available), RGB.acc,
+        `expected balance ${money(d.lowest.balance)} on ${fmtDate(d.lowest.date)}`, null, availWhen)));
     if (waiting.length) out.push(h('div', {class: 'rp-askwrap'}, waiting.map(askCard)));
     const excluded = d.paychecks.excluded_by_account || [];
     if (excluded.length) out.push(h('section', {class: 'card rp-warn'},
@@ -670,8 +675,8 @@
     return out;
   }
 
-  function kpi(title, value, rgb, foot, extra) {
-    return heroCard(title, 'dollar', rgb, h('div', {class: 'big v md'}, value), foot, extra);
+  function kpi(title, value, rgb, foot, extra, when) {
+    return heroCard(title, 'dollar', rgb, h('div', {class: 'big v md'}, value), foot, extra, when);
   }
 
   // The accounts are real checkboxes: a tick in a box, one row each, never a coloured pill.
@@ -735,9 +740,16 @@
     const lines = d.lines;
     const low = d.lowest;
     const hasIn = d.events.some((e) => e.amount > 0), hasOut = d.events.some((e) => e.amount < 0);
+    const hzRange = `${fmtDate(d.horizon.start)}${d.horizon.days > 1 ? `–${fmtDate(d.horizon.end)}` : ''}`;
+    const hzYear = /\d{4}/.test(hzRange);     // a range that crosses the year is longer than a phone's (or a narrow desktop card's) one-line title
     const box = h('section', {class: 'card rp-chart'},
       h('h3', {}, h('span', {class: 'hi', style: {'--rgb': RGB.acc}}, glyph('linechart')),
-        h('span', {class: 'ttl'}, `Next ${plural(d.horizon.days, 'day')} · ${fmtDate(d.horizon.start)}${d.horizon.days > 1 ? `–${fmtDate(d.horizon.end)}` : ''}`),
+        // The separator and the range are separate spans: a cross-year range (reports.js sets .rp-year) takes its own
+        // line, whole, instead of an ellipsis, at every width where it would not fit on one line.
+        h('span', {class: `ttl rp-hz${hzYear ? ' rp-year' : ''}`},
+          `Next ${plural(d.horizon.days, 'day')}`,
+          h('span', {class: 'rp-hzsep'}, ' · '),
+          h('span', {class: 'rp-hzr'}, hzRange)),
         h('small', {}, 'projected, chosen accounts'),
         info('A lower and a higher everyday-spending case. Bills and paychecks are the same in both.', '', 'the balance line')),
       h('div', {class: 'rp-leg'},
