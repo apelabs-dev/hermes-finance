@@ -73,7 +73,9 @@ def books(conn):
 
 @pytest.fixture
 def app(conn):
-    return web.App(config.db_path(), lambda: None, "127.0.0.1", 8765, (), ())
+    app = web.App(config.db_path(), lambda: None, "127.0.0.1", 8765, (), ())
+    app.today = lambda: TODAY             # every app-backed test reads the fixture day, never the wall clock
+    return app
 
 
 def _get(app, path):
@@ -319,7 +321,6 @@ def test_bad_query_strings_are_400(app, path):
 
 
 def test_the_two_settings_are_dashboard_writable(app, books):
-    app.today = lambda: TODAY             # the API reads the app's clock; the expected numbers are TODAY's
     key = reports.detected_paychecks(books, TODAY)["sources"][0]["key"]
     status, d = _post(app, "/api/settings", {"reports_paychecks": {key: "add"}})
     assert status == 200 and d["reports_paychecks"] == {key: "add"}
@@ -451,6 +452,7 @@ def test_the_script_never_writes_html():
 # --- 0.5 UI fix: the Reports pages take the Transactions window (a range, 30d, all time) ----------------------
 
 def test_cashflow_for_a_range_is_money_flows_own_numbers(app, books):
+    app.today = lambda: date(2026, 11, 20)      # the range ends 11-20: this case's as-of is no earlier than its end
     status, d = _get(app, "/api/reports/cashflow?since=2026-10-10&until=2026-11-20")
     flow = reports.money_flow(books, "2026-10-10", "2026-11-20")
     assert status == 200 and d["month"] is None and d["period"] == {"start": "2026-10-10", "end": "2026-11-20"}
@@ -461,8 +463,7 @@ def test_cashflow_for_a_range_is_money_flows_own_numbers(app, books):
 
 def test_a_last_n_days_window_ends_today_and_all_time_starts_at_the_first_transaction(app, books):
     status, d = _get(app, "/api/reports/cashflow?since=30d")
-    today = date.today()
-    assert status == 200 and d["period"]["end"] == d["today"] and d["window"]["days"] == 30
+    assert status == 200 and d["period"]["end"] == d["today"] == TODAY.isoformat() and d["window"]["days"] == 30
     status, d = _get(app, "/api/reports/cashflow?window=all")
     assert status == 200 and d["window"]["kind"] == "all" and d["period"]["start"] == "2025-09-01"
 
@@ -657,7 +658,7 @@ def test_spending_refuses_more_than_24_months_but_cashflow_does_not(app, books):
 
 def test_forecast_until_is_the_same_as_days(app, books):
     from datetime import timedelta
-    until = (date.today() + timedelta(days=44)).isoformat()     # `until` names the last day, counting today: 45 days
+    until = (TODAY + timedelta(days=44)).isoformat()     # `until` names the last day, counting today: 45 days
     status, d = _get(app, f"/api/reports/forecast?until={until}")
     assert status == 200 and d["horizon"]["days"] == 45
     status, e = _get(app, "/api/reports/forecast?days=45")
@@ -666,7 +667,7 @@ def test_forecast_until_is_the_same_as_days(app, books):
 
 def test_forecast_until_includes_its_day_and_stops_at_ninety(app, books):
     from datetime import timedelta
-    today = date.today()
+    today = TODAY                                        # the app's clock: the horizon is counted from this day
     ok = _get(app, f"/api/reports/forecast?until={(today + timedelta(days=89)).isoformat()}")
     assert ok[0] == 200 and ok[1]["horizon"]["days"] == 90
     assert _get(app, f"/api/reports/forecast?until={(today + timedelta(days=90)).isoformat()}")[0] == 400
