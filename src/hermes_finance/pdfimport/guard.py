@@ -15,9 +15,13 @@ The time limit is CPU time, with a wall clock behind it:
 - A POSIX child that cannot set that budget (a hard `RLIMIT_CPU` already below it, a sandbox that refuses the call)
   refuses the read instead: `pdf_unreadable`, typed `NoCpuBudget` in the parent's log, and a non-zero exit. Swallowing
   the failure read the file under the 30 s wall clock alone: three times the CPU budget, and nothing said.
-- The child also turns core dumps off (`RLIMIT_CORE` 0) before pdfplumber is imported, and on POSIX a child that
-  cannot set it refuses the read the same way (`NoCoreLimit`): SIGXCPU, the budget's normal end on macOS, dumps core
-  by default, and a core file holds the statement. Windows has no such limit, so this is POSIX-only.
+- The child also sets `RLIMIT_CORE` to 0 before pdfplumber is imported, and on POSIX a child that cannot set it
+  refuses the read the same way (`NoCoreLimit`): SIGXCPU, the budget's normal end on macOS, dumps core by default, and
+  a core file holds the statement. On POSIX the contract is the process's own: it sets the limit before it parses.
+  That zero is not a statement about the host's crash-dump policy, though. Linux ignores `RLIMIT_CORE` when dumps are
+  piped to a crash collector (`core_pattern`, which systemd-coredump uses), so a host configured that way can still
+  receive and store a dump of this child; changing that is a host or deployment decision, not this guard's
+  (https://man7.org/linux/man-pages/man5/core.5.html). Windows has no such limit, so this is POSIX-only.
 - The wall clock is `WALL_FACTOR` x that budget on POSIX (`wall_clock`): the backstop for a child that stops using CPU
   (stopped, swapping, blocked on a pipe), which a CPU budget alone would never end. On an idle machine a hostile
   CPU-bound file still ends at `seconds`, as before; on a starved one its slot is held up to `WALL_FACTOR` x longer.
