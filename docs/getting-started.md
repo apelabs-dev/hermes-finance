@@ -103,6 +103,7 @@ win over the env file's.
 |---|---|---|
 | The database | `data/finance.db` in the checkout (directory 0700, file 0600, WAL mode) | `FINANCE_DATA_DIR` |
 | Bank token backup | `data/tokens.backup.jsonl` (0600, append-only, written before a new connection is stored) | `FINANCE_DATA_DIR` |
+| Unverified bank token | `data/tokens.pending.jsonl` (0600): a token whose connection isn't verified yet; it moves to the backup once it is | `FINANCE_DATA_DIR` |
 | Car and home pictures | `data/images/` | `FINANCE_DATA_DIR` |
 | Keys pasted in the app | `~/.config/hermes-finance/secrets.env` | `FINANCE_SECRETS_FILE` |
 | Keys in an env file | `~/.hermes/.env` | `HERMES_ENV_FILE` |

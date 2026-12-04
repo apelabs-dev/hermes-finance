@@ -170,7 +170,7 @@ list. Deleting a rule leaves the transactions it filed as they are.
 
 | Variable | Default | What it is |
 |---|---|---|
-| `FINANCE_DATA_DIR` | `data/` in the checkout | The data directory: `finance.db`, `tokens.backup.jsonl`, `images/` |
+| `FINANCE_DATA_DIR` | `data/` in the checkout | The data directory: `finance.db`, `tokens.backup.jsonl`, `tokens.pending.jsonl`, `images/` |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | The env file (see the keys below) |
 | `FINANCE_SECRETS_FILE` | `~/.config/hermes-finance/secrets.env` | Keys pasted in the app (Plaid's, `AI_API_KEY`) |
 | `HERMES_ALPACA_KEY_FILE` | `~/.config/hermes-finance/alpaca-live.env` | Alpaca's read-only key |
