@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.0...v0.8.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* update the security model for the token journal, backups, SimpleFIN link and PDF guard ([#55](https://github.com/apelabs-dev/hermes-finance/issues/55)) ([e629a50](https://github.com/apelabs-dev/hermes-finance/commit/e629a50585eb6e4e4212d93630a77f280c02941f))
+
 ## [0.8.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.7.0...v0.8.0) (2026-12-03)
 
 
