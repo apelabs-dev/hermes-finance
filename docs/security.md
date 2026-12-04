@@ -11,13 +11,14 @@ protection.
   page or API response includes one. Through `finance query` and every other read-only connection they read as
   `NULL`, as do the login's hashes, the 2FA key, session and CSRF tokens, and MCP token hashes.
 - **A token whose bank connection isn't verified yet** goes to `data/tokens.pending.jsonl` (0600, fsync'd) before the
-  next Plaid request, so a crash in between can't lose it. It moves to `tokens.backup.jsonl` only when the
-  connection is verified. Both files are written under one cross-process lock (`data/.tokens.lock`). See
+  next Plaid request. If that write fails, the app tries to keep a pending row in the database instead, and reports
+  a failure if neither can be saved. The token moves to `tokens.backup.jsonl` only after the connection is
+  verified. Both files use one cross-process lock (`data/.tokens.lock`). See
   [Connecting a bank](#connecting-a-bank).
 - **Keys you paste** (Plaid, the AI key) go to the secrets file, `~/.config/hermes-finance/secrets.env`, 0600 in a
   0700 directory. They are never sent back to the browser. Alpaca's read-only key has its own 0600 file. When
-  Hermes keeps your keys, the app never opens this file for them. It opens it for one value only, the SimpleFIN access
-  link, which has no Hermes credential name. See [Configuration](configuration.md).
+  Hermes keeps your keys, the app uses only the SimpleFIN access link from this file, which has no Hermes credential
+  name. Every other key comes from Hermes. See [Configuration](configuration.md).
 - **Nothing secret is printed or logged.** Output and logs pass through a redactor that removes the Plaid secret,
   every loaded access token, and anything shaped like a Plaid access or public token. Plaid request and response
   bodies are never logged.
@@ -135,30 +136,35 @@ The full steps are in [Plaid setup](plaid.md#connecting-a-bank).
 - **Plaid's answer decides, not the page.** After the exchange the app reads the Item's institution and accounts from
   Plaid (`/item/get`, `/accounts/get`). It stores the institution id Plaid reports, not the one the browser posted.
 - **A connection it can't verify stays pending.** It keeps its token and its slot, is never synced, and is not counted
-  anywhere until **Check again** resolves it. It is never offered Reconnect, because update mode would activate it
-  without the check.
-- **A possible second login at the same bank asks you first**, before anything is exchanged. Your answer is bound to
-  that session and that exact set of accounts, works once, and expires after 30 minutes. An answer from another
-  session, or a replay, is refused. See [several logins at one bank](plaid.md#duplicates).
-- **Cancel is local.** It deletes the raw token from the database and from both token files and keeps the row and its
-  slot. Nothing is revoked at Plaid. The database log is then checkpointed and truncated on a best-effort basis.
+  in your totals until **Check again** resolves it. Reconnect is not offered for a pending connection, because update
+  mode would activate it without the check.
+- **An overlap can ask for your confirmation at two points.** If the accounts Link reports overlap an existing login,
+  the app asks before it exchanges the token. If Plaid's own accounts, read after the exchange, show an overlap you
+  haven't approved, the app holds the connection pending and asks before activating it. An answer is bound to the
+  question, the matching accounts and the signed-in session (when there is one). It works once and expires after 30
+  minutes. See [several logins at one bank](plaid.md#duplicates).
+- **Cancel is local.** Before the exchange it closes the question: there is no token to delete. For a pending
+  connection it removes the raw token from the database row and from both token files, and keeps the row and its
+  slot. Nothing is revoked at Plaid. The database log is then checkpointed and truncated on a best-effort basis, so
+  old log entries can linger if that can't finish.
 
 ## Reading a statement PDF {#pdf-guard}
 
-A PDF is untrusted input. The importer reads it in a bounded child process, in its own process group, so one kill ends
-it and anything it started. See [PDF statements](pdf-import.md).
+A PDF is untrusted input. The importer reads it in a separate, bounded process. On macOS and Linux the parent stops
+the child's whole process group. On Windows it stops only the child. See [PDF statements](pdf-import.md).
 
 - **Caps:** 50 pages and 40,000 words per file, at most 2 reads at once, and a 256 MB memory ceiling that the parent
   enforces by sampling the child's memory every 50 ms. A fast file can overshoot it between two samples, so the
   ceiling is a limit, not a guarantee.
-- **Time:** a 10-second CPU budget set by the child itself (`RLIMIT_CPU`), so a busy machine can't change the verdict.
-  A wall clock of three times that is the backstop for a child that stops using CPU.
-- **Windows** has no CPU limit and no memory ceiling: the page and word caps and the wall clock (10 seconds) still
-  apply.
-- **No core dump:** the child sets `RLIMIT_CORE` to 0 before it parses, because a core file would hold the statement.
-  On macOS and Linux a child that can't set this limit or the CPU budget refuses the read instead of running without
-  it. A Linux host that pipes core dumps to a crash collector can still store one, and that is a host setting this
-  limit doesn't cover.
+- **Time on macOS and Linux:** the child sets a 10-second CPU budget (`RLIMIT_CPU`), so ordinary machine load doesn't
+  count against a read. A separate 30-second wall-clock limit also applies, and it is elapsed time, so a heavily
+  loaded machine can still hit it.
+- **Core dumps on macOS and Linux:** the child sets `RLIMIT_CORE` to 0 before it parses, because a core file would hold
+  the statement. A child that can't set this limit or the CPU budget refuses the read instead of running without it.
+  A Linux host that pipes core dumps to a crash collector can still store one, and that is a host setting this limit
+  doesn't cover.
+- **Windows** has no CPU limit, no core-dump limit and no memory ceiling. The page and word caps and a 10-second
+  wall-clock limit still apply.
 - **A limit hit is a refusal**, shown as "too complex" or "unreadable". Nothing is imported.
 
 ## Agents and writes
