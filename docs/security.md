@@ -10,14 +10,22 @@ protection.
 - **Bank access tokens** are stored in the database and appended to `data/tokens.backup.jsonl` (0600, fsync'd). No
   page or API response includes one. Through `finance query` and every other read-only connection they read as
   `NULL`, as do the login's hashes, the 2FA key, session and CSRF tokens, and MCP token hashes.
+- **A token whose bank connection isn't verified yet** goes to `data/tokens.pending.jsonl` (0600, fsync'd) before the
+  next Plaid request, so a crash in between can't lose it. It moves to `tokens.backup.jsonl` only when the
+  connection is verified. Both files are written under one cross-process lock (`data/.tokens.lock`). See
+  [Connecting a bank](#connecting-a-bank).
 - **Keys you paste** (Plaid, the AI key) go to the secrets file, `~/.config/hermes-finance/secrets.env`, 0600 in a
-  0700 directory. They are never sent back to the browser. Alpaca's read-only key has its own 0600 file.
+  0700 directory. They are never sent back to the browser. Alpaca's read-only key has its own 0600 file. When
+  Hermes keeps your keys, the app never opens this file for them. It opens it for one value only, the SimpleFIN access
+  link, which has no Hermes credential name. See [Configuration](configuration.md).
 - **Nothing secret is printed or logged.** Output and logs pass through a redactor that removes the Plaid secret,
   every loaded access token, and anything shaped like a Plaid access or public token. Plaid request and response
   bodies are never logged.
 - **Download backup** (Settings → Data) is a consistent copy of the database with every credential taken out: bank
-  tokens, the login, sessions, lockouts and MCP tokens. The file is vacuumed so nothing is left in its free pages. It
-  never includes the secrets file. After restoring from it, you reconnect each bank and set the login up again.
+  tokens, the login, sessions, lockouts and MCP tokens. It also clears what a pending duplicate-login check keeps: the
+  account labels Link reported, the question's binding hashes and its completion key. The rows stay, so the slot count
+  survives. The file is vacuumed so nothing is left in its free pages. It never includes the secrets file or either
+  token file. After restoring from it, you reconnect each bank and set the login up again.
 
 ## Access modes {#access-modes}
 
@@ -118,6 +126,40 @@ On a fresh install, a start refused on a non-loopback `--host` creates nothing, 
   Link), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `frame-ancestors 'none'`. The page has
   no inline scripts.
 - **Errors** never carry a traceback to the browser.
+
+## Connecting a bank {#connecting-a-bank}
+
+Plaid Link finishes in your browser, so the server treats what the page posts as a claim and checks it with Plaid.
+The full steps are in [Plaid setup](plaid.md#connecting-a-bank).
+
+- **Plaid's answer decides, not the page.** After the exchange the app reads the Item's institution and accounts from
+  Plaid (`/item/get`, `/accounts/get`). It stores the institution id Plaid reports, not the one the browser posted.
+- **A connection it can't verify stays pending.** It keeps its token and its slot, is never synced, and is not counted
+  anywhere until **Check again** resolves it. It is never offered Reconnect, because update mode would activate it
+  without the check.
+- **A possible second login at the same bank asks you first**, before anything is exchanged. Your answer is bound to
+  that session and that exact set of accounts, works once, and expires after 30 minutes. An answer from another
+  session, or a replay, is refused. See [several logins at one bank](plaid.md#duplicates).
+- **Cancel is local.** It deletes the raw token from the database and from both token files and keeps the row and its
+  slot. Nothing is revoked at Plaid. The database log is then checkpointed and truncated on a best-effort basis.
+
+## Reading a statement PDF {#pdf-guard}
+
+A PDF is untrusted input. The importer reads it in a bounded child process, in its own process group, so one kill ends
+it and anything it started. See [PDF statements](pdf-import.md).
+
+- **Caps:** 50 pages and 40,000 words per file, at most 2 reads at once, and a 256 MB memory ceiling that the parent
+  enforces by sampling the child's memory every 50 ms. A fast file can overshoot it between two samples, so the
+  ceiling is a limit, not a guarantee.
+- **Time:** a 10-second CPU budget set by the child itself (`RLIMIT_CPU`), so a busy machine can't change the verdict.
+  A wall clock of three times that is the backstop for a child that stops using CPU.
+- **Windows** has no CPU limit and no memory ceiling: the page and word caps and the wall clock (10 seconds) still
+  apply.
+- **No core dump:** the child sets `RLIMIT_CORE` to 0 before it parses, because a core file would hold the statement.
+  On macOS and Linux a child that can't set this limit or the CPU budget refuses the read instead of running without
+  it. A Linux host that pipes core dumps to a crash collector can still store one, and that is a host setting this
+  limit doesn't cover.
+- **A limit hit is a refusal**, shown as "too complex" or "unreadable". Nothing is imported.
 
 ## Agents and writes
 
