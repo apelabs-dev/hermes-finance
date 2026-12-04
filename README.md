@@ -193,8 +193,10 @@ hermes config set APCA_API_SECRET_KEY <secret>
 hermes config set APCA_ENV live
 ```
 
-Under the plugin (its tools and its report jobs) the app reads keys only from Hermes.
-It never opens `secrets.env`, the Hermes `.env` file or the Alpaca key file. A missing
+Under the plugin (its tools and its report jobs) the app reads its keys only from Hermes.
+It doesn't read your Plaid, AI or Alpaca keys from `secrets.env`, the Hermes `.env` file or the Alpaca key file. The one
+exception is the SimpleFIN access link, which has no Hermes credential name and stays in `secrets.env`
+([SimpleFIN](docs/simplefin.md)). A missing
 key gives "Plaid not configured in Hermes (...)". Report jobs set up before this
 change pick it up after `hermes finance crons apply`. The standalone app is unchanged.
 
