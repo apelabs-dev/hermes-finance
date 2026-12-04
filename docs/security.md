@@ -7,7 +7,8 @@ protection.
 
 - **The database is a local file**: `data/finance.db`, SQLite in WAL mode. The directory is 0700 and the database
   files are 0600. Every file the CLI creates is owner-only (`umask 077`).
-- **Bank access tokens** are stored in the database and appended to `data/tokens.backup.jsonl` (0600, fsync'd). No
+- **Bank access tokens** are stored in the database and, once a connection is active, in `data/tokens.backup.jsonl`
+  (0600, fsync'd; the app can rewrite that file when it cleans up). No
   page or API response includes one. Through `finance query` and every other read-only connection they read as
   `NULL`, as do the login's hashes, the 2FA key, session and CSRF tokens, and MCP token hashes.
 - **A token whose bank connection isn't verified yet** goes to `data/tokens.pending.jsonl` (0600, fsync'd) before the
@@ -26,7 +27,8 @@ protection.
   tokens, the login, sessions, lockouts and MCP tokens. It also clears what a pending duplicate-login check keeps: the
   account labels Link reported, the question's binding hashes and its completion key. The rows stay, so the slot count
   survives. The file is vacuumed so nothing is left in its free pages. It never includes the secrets file or either
-  token file. After restoring from it, you reconnect each bank and set the login up again.
+  token file. A restored database holds no bank tokens, so it can't sync until each bank is connected again; set the
+  login up again too. See [Backup and restore](backup-restore.md).
 
 ## Access modes {#access-modes}
 
@@ -153,9 +155,10 @@ The full steps are in [Plaid setup](plaid.md#connecting-a-bank).
 A PDF is untrusted input. The importer reads it in a separate, bounded process. On macOS and Linux the parent stops
 the child's whole process group. On Windows it stops only the child. See [PDF statements](pdf-import.md).
 
-- **Caps:** 50 pages and 40,000 words per file, at most 2 reads at once, and a 256 MB memory ceiling that the parent
-  enforces by sampling the child's memory every 50 ms. A fast file can overshoot it between two samples, so the
-  ceiling is a limit, not a guarantee.
+- **Caps on every platform:** 50 pages and 40,000 words per file, and at most 2 reads at once.
+- **Memory on macOS and Linux:** the parent samples the child's memory every 50 ms and stops it when a sample is over
+  256 MB. It acts only on a sample, so a fast file can overshoot the figure between two samples: it is a threshold,
+  not a hard peak.
 - **Time on macOS and Linux:** the child sets a 10-second CPU budget (`RLIMIT_CPU`), so ordinary machine load doesn't
   count against a read. A separate 30-second wall-clock limit also applies, and it is elapsed time, so a heavily
   loaded machine can still hit it.
