@@ -14,12 +14,16 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
-from . import config, db
+from . import classify, config, db
 
 REDIRECT = "http://127.0.0.1:18765/enablebanking/callback"
 
 
 class Error(Exception):
+    pass
+
+
+class WrongTransactionsPeriod(Error):
     pass
 
 
@@ -67,6 +71,14 @@ def request(path, *, body=None, query=None):
         if exc.code in (401, 403):
             raise Error(f"Enable Banking refused access (HTTP {exc.code}). Check the app key or renew consent "
                         "with finance enablebanking connect.") from None
+        if exc.code in (400, 422) and path.endswith("/transactions"):
+            try:
+                with exc:
+                    detail = json.loads(exc.read(8192))
+            except (ValueError, OSError):
+                detail = None
+            if isinstance(detail, dict) and detail.get("error") == "WRONG_TRANSACTIONS_PERIOD":
+                raise WrongTransactionsPeriod("The bank rejected the transaction period.") from None
         raise Error(f"Enable Banking returned HTTP {exc.code}. Check consent and request limits.") from None
     except (KeyError, OSError, ValueError, URLError, jwt.PyJWTError):
         raise Error("Check Enable Banking configuration, connectivity and response format.") from None
@@ -159,6 +171,10 @@ def attach(conn, bank, country, session, *, renew=None, new_connection=False):
             if aid in seen:
                 raise Error("Ambiguous account identity. Reconnect selecting the original accounts individually.")
             seen.add(aid)
+            old = conn.execute("SELECT iso_currency FROM accounts WHERE account_id=? AND "
+                               "(current_balance IS NOT NULL OR available_balance IS NOT NULL)", (aid,)).fetchone()
+            if old and old[0] != account["currency"]:
+                raise Error("Account currency changed. Previous balances were preserved; check the account currency.")
             uid = str(UUID(account["uid"])) if account.get("uid") else None
             cash_type = account.get("cash_account_type")
             kind = {"CACC": "depository", "CASH": "depository", "SVGS": "depository", "LOAN": "loan"}.get(cash_type, "other")
@@ -231,13 +247,19 @@ def fetch(account):
     base = "/accounts/" + str(UUID(account["uid"]))
     balance_rows = request(base + "/balances")["balances"]
     balances = {b["balance_type"]: money(b["balance_amount"]["amount"]) for b in balance_rows
-                if b["balance_amount"]["currency"] == account["iso_currency"]}
+                if account["iso_currency"] != "XXX" and b["balance_amount"]["currency"] == account["iso_currency"]}
     query = {"transaction_status": "BOOK", "date_from": (date.today() - timedelta(days=90)).isoformat()}
     keys = set()
     entries = {}
     skipped = 0
     while True:
-        page = request(base + "/transactions", query=query)
+        try:
+            page = request(base + "/transactions", query=query)
+        except WrongTransactionsPeriod:
+            if keys or "strategy" in query:
+                raise
+            query["strategy"] = "longest"
+            continue
         for txn in page["transactions"]:
             if txn["status"] != "BOOK":
                 continue
@@ -296,7 +318,7 @@ def sync(conn, item):
                              "AND s.uid IS NOT NULL AND julianday(s.valid_until)<=julianday('now'))", (item, item))
             raise Error("Consent expired. Run finance enablebanking connect again.")
         payloads = [(a, fetch(a)) for a in accounts]
-        added = modified = skipped = 0
+        added = modified = skipped = incomplete = 0
         with conn:
             ts = db.now()
             for account, (current, available, entries, omitted) in payloads:
@@ -306,12 +328,17 @@ def sync(conn, item):
                                        (aid, account["uid"], account["revision"]))
                 if not changed.rowcount:
                     raise Error("Another sync or consent update finished first. Retry.")
-                conn.execute("UPDATE accounts SET current_balance=?,available_balance=?,updated_at=? WHERE account_id=?",
-                             (current, available, ts, aid))
-                conn.execute("INSERT INTO balance_snapshots(account_id,date,current,available,iso_currency) "
-                             "VALUES(?,?,?,?,?) ON CONFLICT(account_id,date) DO UPDATE SET current=excluded.current,"
-                             "available=excluded.available,iso_currency=excluded.iso_currency",
-                             (aid, date.today().isoformat(), current, available, account["iso_currency"]))
+                if current is None or (available is None and account["available_balance"] is not None):
+                    incomplete += 1
+                if current is not None or available is not None:
+                    conn.execute("UPDATE accounts SET current_balance=COALESCE(?,current_balance),"
+                                 "available_balance=COALESCE(?,available_balance),updated_at=? WHERE account_id=?",
+                                 (current, available, ts, aid))
+                    conn.execute("INSERT INTO balance_snapshots(account_id,date,current,available,iso_currency) "
+                                 "VALUES(?,?,?,?,?) ON CONFLICT(account_id,date) DO UPDATE SET "
+                                 "current=COALESCE(excluded.current,balance_snapshots.current),"
+                                 "available=COALESCE(excluded.available,balance_snapshots.available)",
+                                 (aid, date.today().isoformat(), current, available, account["iso_currency"]))
                 for tid, (day, amount, currency, name) in entries.items():
                     previous = conn.execute("SELECT date,amount,iso_currency,name FROM transactions "
                                             "WHERE transaction_id=?", (tid,)).fetchone()
@@ -322,15 +349,19 @@ def sync(conn, item):
                     added += previous is None
                     modified += previous is not None
                     conn.execute("INSERT INTO transactions(transaction_id,item_id,account_id,date,amount,iso_currency,"
-                                 "name,first_seen_at,updated_at,source) VALUES(?,?,?,?,?,?,?,?,?,'enablebanking') "
+                                 "name,pfc_primary,pfc_detailed,first_seen_at,updated_at,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,'enablebanking') "
                                  "ON CONFLICT(transaction_id) DO UPDATE SET name=excluded.name,amount=excluded.amount,"
-                                 "date=excluded.date,iso_currency=excluded.iso_currency,updated_at=excluded.updated_at",
-                                 (tid, item, aid, day, amount, currency, name, ts, ts))
+                                 "date=excluded.date,iso_currency=excluded.iso_currency,pfc_primary=excluded.pfc_primary,"
+                                 "pfc_detailed=excluded.pfc_detailed,updated_at=excluded.updated_at",
+                                 (tid, item, aid, day, amount, currency, name, *classify.inflow_hint(name, account["type"], amount), ts, ts))
                 skipped += omitted
-            conn.execute("UPDATE items SET last_sync_at=?,status='active' WHERE item_id=?", (ts, item))
-        return {"ok": True, "added": added, "modified": modified, "skipped": skipped,
+            classify.apply(conn)
+            warning = f"Partial sync: incomplete balances for {incomplete} account(s)." if incomplete else ""
+            conn.execute("UPDATE items SET last_sync_at=?,status='active',error_message=? WHERE item_id=?",
+                         (ts, warning or None, item))
+        return {"ok": True, "partial": bool(incomplete), "added": added, "modified": modified, "skipped": skipped,
                 "message": f"Enable Banking synced: {added} new, {modified} updated. "
-                           f"Booked entries without a reference or date: {skipped}."}
+                           f"Booked entries without a reference or date: {skipped}." + (" " + warning if warning else "")}
     except Error as exc:
         return {"ok": False, "message": str(exc)}
     except (TypeError, KeyError, ValueError, AttributeError, OverflowError):

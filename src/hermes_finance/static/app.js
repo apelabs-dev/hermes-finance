@@ -4594,6 +4594,7 @@
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
     const pendingItems = active.filter((it) => it.status === 'pending_verification');
+    const partialAis = active.filter((it) => it.provider === 'enablebanking' && it.status === 'active' && it.error_message);
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
     const removed = d.items.filter((it) => it.removed_at);
     const api = (d.api_items || []).filter((it) => !it.removed_at);   // TASK-22f: Alpaca counts as a connection, not a bank
@@ -4643,6 +4644,7 @@
           ? `${plural(pendingItems.length, 'connection')} waiting for Plaid to confirm`
           : broken.length
           ? `${plural(broken.length, 'bank')} need${broken.length === 1 ? 's' : ''} you to log in again`
+          : partialAis.length ? `Incomplete balances for ${plural(partialAis.length, 'connection')}`
           : apiBad.length ? `${instShort(apiBad[0].institution_name)} needs attention` : `All ${plural(active.length + api.length, 'connection')} healthy`)
           : 'No banks linked yet', d.last_sync ? ` · synced ${syncLabel(d.last_sync)}` : ''))),
       h('button', {class: 'cbtn', type: 'button', style: {'margin-top': '18px'}, dataset: {add: 'home'}}, icon('plus'), 'Add account'),

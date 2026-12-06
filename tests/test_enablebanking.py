@@ -58,8 +58,13 @@ def test_sync_renew_and_expire(tmp_path, monkeypatch):
         return {"transactions": [entry], "continuation_key": "page-two"}
 
     monkeypatch.setattr(eb, "request", mock)
+    from hermes_finance import classify
+    classify.add_rule(conn, "name", "Bank transaction", "Groceries")
     first = syncnow.run(conn, lambda: pytest.fail("Unexpected Plaid request"), item)
     assert first["ok"] and first["synced"] == 1
+    filing = conn.execute("SELECT c.source,k.name FROM classifications c JOIN categories k ON k.id=c.category_id").fetchone()
+    assert tuple(filing) == ("rule", "Groceries")
+    conn.execute("UPDATE classifications SET source='user'")
     assert first["changes"]["new"] == 1
     assert "reference or date: 1" in first["message"]
     consent = session(renewed, "fixture-account", ["alternate"])
@@ -71,6 +76,7 @@ def test_sync_renew_and_expire(tmp_path, monkeypatch):
     entry["transaction_id"] = "changed"
     again = eb.sync(conn, item)
     assert again["ok"] and again["added"] == again["modified"] == 0
+    assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "user"
     assert all(renewed in path for path in calls)
     assert [tuple(r) for r in conn.execute("SELECT amount,iso_currency FROM transactions")] == [(-8.4, "EUR")]
     assert [tuple(r) for r in conn.execute("SELECT current_balance FROM accounts")] == [(42,)]
@@ -319,3 +325,74 @@ def test_independent_connections_and_ambiguous_consent(tmp_path):
     with pytest.raises(eb.Error, match="selected connection"):
         authorize("Second Bank", "two", renew=first)
     assert list(conn.execute("SELECT * FROM ais_accounts ORDER BY account_id")) == before
+
+
+@pytest.mark.parametrize("error,expected_calls", [("WRONG_TRANSACTIONS_PERIOD", 3), ("WRONG_REQUEST_PARAMETERS", 1)])
+def test_history_window_transport(conn, monkeypatch, error, expected_calls):
+    import io
+    import json
+    from urllib.error import HTTPError
+    from urllib.parse import parse_qs, urlsplit
+    from uuid import uuid4
+    import jwt
+    from hermes_finance import config
+    uid = str(uuid4())
+    eb.attach(conn, "Example Bank", "ES", session(uid))
+    monkeypatch.setattr(config, "hermes_credentials", lambda: True)
+    monkeypatch.setattr(config, "hermes_value", lambda _: "synthetic")
+    monkeypatch.setattr(jwt, "encode", lambda *a, **kw: "mock-signature")
+    monkeypatch.setenv("HERMES_ENABLEBANKING", "on")
+    queries = []
+
+    class Opener:
+        def open(self, req, timeout):
+            if req.full_url.endswith("/balances"):
+                return io.BytesIO(b'{"balances":[]}')
+            queries.append(parse_qs(urlsplit(req.full_url).query))
+            if len(queries) == 1:
+                body = json.dumps({"error": error, "message": "private diagnostic"}).encode()
+                raise HTTPError(req.full_url, 422, "", {}, io.BytesIO(body))
+            if len(queries) == 2:
+                return io.BytesIO(b'{"transactions":[],"continuation_key":"next"}')
+            entry = {"entry_reference": "fixture-entry", "booking_date": "2026-03-05", "status": "BOOK",
+                     "credit_debit_indicator": "CRDT", "transaction_amount": {"currency": "EUR", "amount": "12"}}
+            return io.BytesIO(json.dumps({"transactions": [entry]}).encode())
+
+    monkeypatch.setattr(eb, "build_opener", lambda _: Opener())
+    result = eb.sync(conn, eb.items(conn)[0])
+    assert len(queries) == expected_calls
+    assert "private diagnostic" not in result["message"]
+    if expected_calls == 3:
+        assert result["ok"]
+        assert result["added"] == 1
+        assert conn.execute("SELECT pfc_primary FROM transactions").fetchone()[0] == "INCOME"
+        assert queries[1] == {**queries[0], "strategy": ["longest"]}
+        assert queries[2] == {**queries[1], "continuation_key": ["next"]}
+    else:
+        assert not result["ok"]
+
+
+@pytest.mark.parametrize("currency", ["EUR", "XXX"])
+def test_missing_and_multicurrency_balances(conn, monkeypatch, currency):
+    from uuid import uuid4
+    consent = session(str(uuid4()))
+    consent["accounts"][0]["currency"] = currency
+    eb.attach(conn, "Example Bank", "ES", consent)
+    item, = eb.items(conn)
+    def balance(kind, code, amount):
+        return {"balance_type": kind, "balance_amount": {"currency": code, "amount": amount}}
+    rows = [balance("CLBD", "EUR", "20"), balance("ITAV", "EUR", "17"), balance("CLBD", "GBP", "30")]
+    monkeypatch.setattr(eb, "request", lambda *a, **kw: {"balances": rows, "transactions": []})
+    result = eb.sync(conn, item)
+    if currency == "XXX":
+        assert result["partial"] and "Partial" in result["message"]
+        assert not conn.execute("SELECT * FROM balance_snapshots").fetchall()
+        assert conn.execute("SELECT current_balance FROM accounts").fetchone()[0] is None
+        return
+    assert not result["partial"]
+    rows[:] = [balance("ITAV", "EUR", "0")]
+    assert eb.sync(conn, item)["partial"]
+    rows.clear()
+    assert eb.sync(conn, item)["partial"]
+    assert tuple(conn.execute("SELECT current_balance,available_balance FROM accounts").fetchone()) == (20, 0)
+    assert tuple(conn.execute("SELECT current,available FROM balance_snapshots").fetchone()) == (20, 0)

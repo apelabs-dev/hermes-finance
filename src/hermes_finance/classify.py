@@ -286,8 +286,8 @@ def apply(conn: sqlite3.Connection) -> dict[str, int]:
                 new = (rule.category_id, "rule", rule.id, f"rule #{rule.id}")
             elif hint != (None, None):
                 new = (plaid_default(conn, hint[1], hint[0]), "plaid", None, None)
-            elif t["source"] == "simplefin" and not t["pfc_primary"]:
-                # SimpleFIN sends no category, and a money-out row has no hint (inflow_hint): it stays
+            elif t["source"] in ("simplefin", "enablebanking") and not t["pfc_primary"]:
+                # These providers send no category, and a money-out row has no hint (inflow_hint): it stays
                 # undecided for the AI / a person. A 'plaid' filing left by an earlier hint (the row's sign changed) goes.
                 if t["cur_source"] == "plaid":
                     conn.execute("DELETE FROM classifications WHERE transaction_id = ? AND source = 'plaid'",
