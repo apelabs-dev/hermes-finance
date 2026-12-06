@@ -110,7 +110,30 @@ def digest(*parts):
     return "ais:" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def attach(conn, bank, country, session):
+def connection_for_consent(conn, accounts, renew, new_connection):
+    # Recover historical primary identities using the existing per-item digest scheme.
+    known = {}
+    for item, aid in conn.execute("SELECT i.item_id,a.account_id FROM items i LEFT JOIN accounts a "
+                                  "ON a.item_id=i.item_id WHERE i.provider='enablebanking'"):
+        known.setdefault(item, set()).add(aid)
+    matches = [item for item, ids in known.items()
+               if any(digest(item, account["identification_hash"]) in ids for account in accounts)]
+    if len(matches) > 1:
+        raise Error("Accounts match multiple connections. Reconnect one connection at a time, "
+                    "selecting only accounts previously authorized together.")
+    if matches:
+        item = matches[0]
+        if new_connection or (renew is not None and renew != item):
+            raise Error("Accounts do not match the selected connection intent. Reconnect with "
+                        "--renew and the matching item ID from finance status --json.")
+        return item
+    if renew is not None or (known and not new_connection):
+        raise Error("The consent contains only unidentified accounts. Reconnect including a previously linked "
+                    "account with its original primary identity. Use --new-connection only for a separate bank.")
+    return digest(secrets.token_hex(32))
+
+
+def attach(conn, bank, country, session, *, renew=None, new_connection=False):
     if (session["aspsp"]["name"], session["aspsp"]["country"]) != (bank, country) or session.get("psu_type") != "personal":
         raise Error("Unexpected institution or account access type.")
     until = session["access"]["valid_until"]
@@ -119,11 +142,14 @@ def attach(conn, bank, country, session):
                     "in the Enable Banking control panel, then authorize again.")
     if instant(until) <= datetime.now(timezone.utc):
         raise Error("The returned consent has expired. Authorize again.")
-    item = digest(country, bank)
     with conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        item = connection_for_consent(conn, session["accounts"], renew, new_connection)
         conn.execute("INSERT INTO items(item_id,institution_name,access_token,status,created_at,provider) "
                      "VALUES(?,?,'','active',?,'enablebanking') ON CONFLICT(item_id) DO UPDATE SET "
-                     "status='active', removed_at=NULL,error_code=NULL,error_message=NULL", (item, bank, db.now()))
+                     "institution_name=excluded.institution_name,status='active',removed_at=NULL,error_code=NULL,error_message=NULL",
+                     (item, bank, db.now()))
         prior = {r[0] for r in conn.execute("SELECT account_id FROM accounts WHERE item_id=?", (item,))}
         seen = set()
         for account in session["accounts"]:
@@ -131,7 +157,7 @@ def attach(conn, bank, country, session):
                 raise Error("Use personal accounts with this connection.")
             aid = digest(item, account["identification_hash"])
             if aid in seen:
-                raise Error("Ambiguous account identity. Existing accounts were preserved.")
+                raise Error("Ambiguous account identity. Reconnect selecting the original accounts individually.")
             seen.add(aid)
             uid = str(UUID(account["uid"])) if account.get("uid") else None
             cash_type = account.get("cash_account_type")
@@ -145,7 +171,7 @@ def attach(conn, bank, country, session):
             conn.execute("INSERT INTO ais_accounts(account_id,uid,valid_until) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET "
                          "uid=excluded.uid,valid_until=excluded.valid_until,revision=ais_accounts.revision+1", (aid, uid, until))
         if prior - seen and seen - prior:
-            raise Error("Renewal replaced an unidentified account. Existing accounts were preserved.")
+            raise Error("Renewal replaced an unidentified account. Reconnect including the original accounts before adding new ones.")
         conn.executemany("UPDATE ais_accounts SET uid=NULL WHERE account_id=?", [(a,) for a in prior - seen])
 
 
@@ -187,7 +213,7 @@ def connect_command(args):
                 raise Error("Authorization attempt expired. Start again.")
         session = request("/sessions", body={"code": code})
         with db.connect() as conn:
-            attach(conn, args.bank, args.country, session)
+            attach(conn, args.bank, args.country, session, renew=args.renew, new_connection=args.new_connection)
     except Error as exc:
         print(str(exc))
         return 1

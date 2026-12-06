@@ -183,11 +183,14 @@ options:
 
 ```text
 usage: finance enablebanking connect [-h] --country COUNTRY --bank BANK
+                                     [--renew ITEM_ID | --new-connection]
 
 options:
   -h, --help         show this help message and exit
   --country COUNTRY  Two-letter country code
   --bank BANK        Exact institution name in the Enable Banking directory
+  --renew ITEM_ID    Require a primary account match with this existing connection
+  --new-connection   Add an independent bank with no shared accounts
 ```
 
 ## `finance simplefin` {#finance-simplefin}

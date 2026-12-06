@@ -62,7 +62,11 @@ def test_sync_renew_and_expire(tmp_path, monkeypatch):
     assert first["ok"] and first["synced"] == 1
     assert first["changes"]["new"] == 1
     assert "reference or date: 1" in first["message"]
-    eb.attach(conn, "Example Bank", "ES", session(renewed, "fixture-account", ["alternate"]))
+    consent = session(renewed, "fixture-account", ["alternate"])
+    consent["aspsp"]["name"] = "Renamed Bank"
+    eb.attach(conn, "Renamed Bank", "ES", consent)
+    assert eb.items(conn) == [item]
+    assert conn.execute("SELECT institution_name FROM items").fetchone()[0] == "Renamed Bank"
     calls.clear()
     entry["transaction_id"] = "changed"
     again = eb.sync(conn, item)
@@ -205,7 +209,7 @@ def test_consent_round_trip_over_loopback(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(eb, "HTTPServer", bind)
     monkeypatch.setattr(eb, "start", fake_start)
     monkeypatch.setattr(eb, "request", exchange)
-    assert eb.connect_command(SimpleNamespace(country="ES", bank="Example Bank")) == 0
+    assert eb.connect_command(SimpleNamespace(country="ES", bank="Example Bank", renew=None, new_connection=False)) == 0
     threads[0].join(timeout=3)
     assert response == [400, 200]
     assert "fake-code" not in "".join(capsys.readouterr())
@@ -282,6 +286,36 @@ def test_empty_page_and_reference_scope_after_renewal(conn, monkeypatch):
     with pytest.raises(eb.Error, match="link each account"):
         eb.attach(conn, "Example Bank", "ES", empty)
     assert [r[0] for r in conn.execute("SELECT uid FROM ais_accounts ORDER BY uid")] == uids
+    partial = dict(renewed, accounts=renewed["accounts"][:1])
+    eb.attach(conn, "Example Bank", "ES", partial)
+    assert [r[0] for r in conn.execute("SELECT uid FROM ais_accounts WHERE uid IS NOT NULL")] == [partial["accounts"][0]["uid"]]
+    assert eb.sync(conn, item)["added"] == 0
     repeat = True
     assert not eb.sync(conn, item)["ok"]
     assert [tuple(r) for r in conn.execute("SELECT transaction_id,account_id,amount FROM transactions ORDER BY rowid")] == before
+
+
+def test_independent_connections_and_ambiguous_consent(tmp_path):
+    from uuid import uuid4
+    conn = db.connect(tmp_path / "banks.db")
+
+    def authorize(name, *hashes, **options):
+        consent = session(str(uuid4()))
+        consent["aspsp"]["name"] = name
+        consent["accounts"] = [session(str(uuid4()), h)["accounts"][0] for h in hashes]
+        eb.attach(conn, name, "ES", consent, **options)
+
+    authorize("First Bank", "one")
+    first, = eb.items(conn)
+    with pytest.raises(eb.Error, match="previously linked"):
+        authorize("Renamed Bank", "changed-primary")
+    with pytest.raises(eb.Error, match="previously linked"):
+        authorize("Renamed Bank", "changed-primary", renew=first)
+    authorize("Second Bank", "two", new_connection=True)
+    assert len(eb.items(conn)) == 2
+    before = list(conn.execute("SELECT * FROM ais_accounts ORDER BY account_id"))
+    with pytest.raises(eb.Error, match="one connection"):
+        authorize("Renamed Bank", "one", "two", renew=first)
+    with pytest.raises(eb.Error, match="selected connection"):
+        authorize("Second Bank", "two", renew=first)
+    assert list(conn.execute("SELECT * FROM ais_accounts ORDER BY account_id")) == before

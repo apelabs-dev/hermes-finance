@@ -1078,6 +1078,9 @@ def build_parser() -> argparse.ArgumentParser:
     connect = ebsub.add_parser("connect", help="Authorize or renew personal account access")
     connect.add_argument("--country", required=True, type=str.upper, help="Two-letter country code")
     connect.add_argument("--bank", required=True, help="Exact institution name in the Enable Banking directory")
+    intent = connect.add_mutually_exclusive_group()
+    intent.add_argument("--renew", metavar="ITEM_ID", help="Require a primary account match with this existing connection")
+    intent.add_argument("--new-connection", action="store_true", help="Add an independent bank with no shared accounts")
     connect.set_defaults(func=enablebanking.connect_command)
 
     s = sub.add_parser("simplefin", help="SimpleFIN Bridge: connection status, or claim a setup token")
