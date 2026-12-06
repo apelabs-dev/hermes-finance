@@ -13,7 +13,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import ai, api, classify, config, db, insights, logos, manual, photos, reads, redact, report, reports, simplefin, simplefin_sync, syncnow, usage, valuation
+from . import ai, api, classify, config, db, enablebanking, insights, logos, manual, photos, reads, redact, report, reports, simplefin, simplefin_sync, syncnow, usage, valuation
 from .plaid import PlaidClient
 from .sync import sync_all
 
@@ -129,17 +129,20 @@ def cmd_sync(args) -> int:
         link.sweep_journals(conn)
     except OSError as e:
         log.warning("token journal sweep failed: %s", e)
-    plaid_item = True
+    provider = None
     if args.item:
         row = conn.execute("SELECT provider FROM items WHERE item_id=?", (args.item,)).fetchone()
         if row is None:
             emit(f"unknown item {args.item}", sys.stderr)
             return 2
-        plaid_item = row[0] == "plaid"
+        provider = row[0]
     before = syncnow.balances(conn)
-    results = sync_all(conn, client, args.item) if client is not None and plaid_item else []
+    results = sync_all(conn, client, args.item) if client is not None and provider in (None, "plaid") else []
+    ais = [enablebanking.sync(conn, item) for item in enablebanking.items(conn, args.item)]
+    for result in ais:
+        emit(result["message"])
     sf = None
-    if not args.item or not plaid_item:
+    if provider in (None, "simplefin"):
         if simplefin_sync.connected(conn):
             try:
                 sf = simplefin_sync.sync(conn, "daily" if args.scheduled else "manual")
@@ -147,7 +150,7 @@ def cmd_sync(args) -> int:
                 log.exception("SimpleFIN sync failed")
                 sf = {"ok": False, "connected": True, "state": "error",
                       "message": f"SimpleFIN sync failed ({type(e).__name__}). Nothing changed."}
-    if not results and not (sf and sf.get("connected")):
+    if not results and not ais and not (sf and sf.get("connected")):
         emit("No active Items to sync. Connect a bank with `finance serve`.")
         return 0
     if any(r.ok for r in results) and client is not None:
@@ -169,8 +172,8 @@ def cmd_sync(args) -> int:
         emit(r.summary(labels.get(r.item_id)))
     if sf and sf.get("connected"):
         emit(simplefin_sync.summary_text(sf))
-    total = len(results) + (1 if sf and sf.get("connected") else 0)
-    ok = sum(r.ok for r in results) + (1 if sf and sf.get("connected") and sf.get("ok") else 0)
+    total = len(results) + len(ais) + (1 if sf and sf.get("connected") else 0)
+    ok = sum(r.ok for r in results) + sum(r["ok"] for r in ais) + (1 if sf and sf.get("connected") and sf.get("ok") else 0)
     emit(f"synced {ok}/{total} item(s)")
     c = syncnow.changes(before, syncnow.balances(conn), results, insights.excluded_accounts(conn),
                             db.display_currency(conn))
@@ -1069,6 +1072,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="items, accounts, balances, errors, slots used")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_status)
+
+    eb = sub.add_parser("enablebanking", help="European read-only bank connections")
+    ebsub = eb.add_subparsers(dest="enablebanking_command", required=True)
+    connect = ebsub.add_parser("connect", help="Authorize or renew personal account access")
+    connect.add_argument("--country", required=True, type=str.upper, help="Two-letter country code")
+    connect.add_argument("--bank", required=True, help="Exact institution name in the Enable Banking directory")
+    connect.set_defaults(func=enablebanking.connect_command)
 
     s = sub.add_parser("simplefin", help="SimpleFIN Bridge: connection status, or claim a setup token")
     ssub = s.add_subparsers(dest="simplefin_command", required=True)

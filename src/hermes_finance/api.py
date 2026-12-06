@@ -418,7 +418,7 @@ def overview(conn: sqlite3.Connection, params: dict[str, str], today: date) -> d
     cats = insights.category_spend(conn, month, today, rec)
     alerts = insights.alerts(conn, month, today, cats)
     nw = insights.net_worth(conn, history=False, today=today)
-    banks = conn.execute("SELECT COUNT(*) FROM items WHERE removed_at IS NULL AND provider = 'plaid'").fetchone()[0]
+    banks = conn.execute("SELECT COUNT(*) FROM items WHERE removed_at IS NULL AND provider IN ('plaid','enablebanking')").fetchone()[0]
     api_items = alpaca.items_payload(conn)
     sf = simplefin_sync.status(conn, today)
     sf_connected = 1 if sf["connected"] else 0

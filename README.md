@@ -36,7 +36,7 @@
 ---
 
 A self-hosted personal-finance dashboard for people who already run [Hermes](#the-three-ai-modes). It pulls your
-accounts, balances and transactions from Plaid or SimpleFIN Bridge into a SQLite file on your own computer. It
+accounts, balances and transactions from Plaid, SimpleFIN Bridge or Enable Banking AIS into a SQLite file on your own computer. It
 files spending into categories and tracks budgets, recurring bills, goals, loans, investments and net worth. For what
 neither can see (a car, a home, a loan from a lender that isn't connected) you add an account by hand or import a CSV,
 OFX or QFX file.
@@ -252,6 +252,10 @@ Bank and card accounts, synced through Plaid. Keys: `PLAID_CLIENT_ID`, `PLAID_SE
 paste them into first-run setup or Settings → Connections → Replace keys, or put them in the secrets file. Read
 the 10-connection rule above first. Without them the app still runs on manual accounts and imported files. Check:
 `finance doctor` shows `ok plaid`.
+
+### Integration: European bank accounts
+
+Connect personal accounts through Enable Banking AIS to sync balances and booked transactions. The CLI handles bank consent and renewal. Dashboard, scheduled jobs and Hermes tools share the imported records. [European bank setup](docs/enablebanking.md).
 
 ### Integration: SimpleFIN Bridge (banks, no Plaid slot)
 

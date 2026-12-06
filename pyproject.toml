@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+enablebanking = ["pyjwt[crypto]>=2.10,<3"]
 # TASK-13b: cut a car's Commons photo out of its background (rembg's birefnet-general model, ~973 MB, downloaded
 # once into ~/.rembg/models). Optional: without it the photo is shown as it is, cover-cropped. `uv sync --extra photos`
 photos = ["rembg[cpu]>=2.0.61", "pillow>=10.0", "numpy>=1.26", "scipy>=1.11"]

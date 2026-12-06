@@ -10,6 +10,7 @@ Every `finance` command, with its `--help` exactly as the code prints it. Run th
 | [`serve`](#finance-serve) | local budgeting dashboard; connect / reconnect banks |
 | [`sync`](#finance-sync) | pull transactions, balances, liabilities, holdings (Plaid and SimpleFIN) |
 | [`status`](#finance-status) | items, accounts, balances, errors, slots used |
+| [`enablebanking`](#finance-enablebanking) | European read-only bank connections |
 | [`simplefin`](#finance-simplefin) | SimpleFIN Bridge: connection status, or claim a setup token |
 | [`query`](#finance-query) | read-only SQL against the database |
 | [`export`](#finance-export) | export transactions (JSON to stdout, or CSV) |
@@ -57,16 +58,17 @@ Every `finance` command, with its `--help` exactly as the code prints it. Run th
 
 ```text
 usage: finance [-h] [-v]
-               {serve,sync,status,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
+               {serve,sync,status,enablebanking,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
                ...
 
 Plaid -> local SQLite budgeting pipeline
 
 positional arguments:
-  {serve,sync,status,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
+  {serve,sync,status,enablebanking,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
     serve               local budgeting dashboard; connect / reconnect banks
     sync                pull transactions, balances, liabilities, holdings (Plaid and SimpleFIN)
     status              items, accounts, balances, errors, slots used
+    enablebanking       European read-only bank connections
     simplefin           SimpleFIN Bridge: connection status, or claim a setup token
     query               read-only SQL against the database
     export              export transactions (JSON to stdout, or CSV)
@@ -162,6 +164,30 @@ usage: finance status [-h] [--json]
 options:
   -h, --help  show this help message and exit
   --json
+```
+
+## `finance enablebanking` {#finance-enablebanking}
+
+```text
+usage: finance enablebanking [-h] {connect} ...
+
+positional arguments:
+  {connect}
+    connect   Authorize or renew personal account access
+
+options:
+  -h, --help  show this help message and exit
+```
+
+### `finance enablebanking connect` {#finance-enablebanking-connect}
+
+```text
+usage: finance enablebanking connect [-h] --country COUNTRY --bank BANK
+
+options:
+  -h, --help         show this help message and exit
+  --country COUNTRY  Two-letter country code
+  --bank BANK        Exact institution name in the Enable Banking directory
 ```
 
 ## `finance simplefin` {#finance-simplefin}

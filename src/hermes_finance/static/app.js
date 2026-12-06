@@ -1911,6 +1911,9 @@
   const unreachable = () => [[spHead('bad', 'alert', 'Couldn’t reach Plaid', 'Nothing changed; try again in a minute.')], {}];
   function resultView(r) {  // [the panel's content, its options] for a sync's answer
     if (!r.banks) return [[spLine('mut', 'info', r.message)], {brief: true}];
+    if (r.enablebanking && r.enablebanking.some((bank) => !bank.ok)) {
+      return [[spHead('warn', 'alert', 'Bank sync needs attention', r.message)], {}];
+    }
     if (r.unreachable) return unreachable();
     const c = r.changes;
     const bad = r.items.filter((it) => !it.ok);
@@ -1950,6 +1953,7 @@
       return [failed, {}];
     }
     if (sf) kids.push(sfLine());
+    for (const bank of r.enablebanking || []) kids.push(h('p', {class: 'spsum'}, bank.message));
     const spend = c.new_spend || [];
     const more = c.new_more || {};
     if (!counts && !c.balances.length && !(sf && (sf.added || sf.modified || sf.removed))) {  // nothing new: closes itself
@@ -2006,11 +2010,11 @@
     e.lost = true;
     return e;
   }
-  async function syncRun(refresh) {
+  async function syncRun(refresh, itemId) {
     const rid = newRid();
     let r = null;
     try {
-      r = await post('/api/sync', refresh ? {refresh: true, rid} : {rid});
+      r = await post('/api/sync', {...(refresh ? {refresh: true} : {}), ...(itemId ? {item_id: itemId} : {}), rid});
     } catch (e) {
       if (e.status) throw e;   // the server answered: a refusal (409, 429, 403, 400) or an error
     }                          // (else no answer: look it up)
@@ -2033,7 +2037,7 @@
     }
     return r;
   }
-  async function syncNow(refresh = false) {
+  async function syncNow(refresh = false, itemId = null) {
     if (SY.busy) return;
     SY.busy = true;
     closeSyncPanel();
@@ -2041,7 +2045,7 @@
     syncButton(refresh ? 'Asking banks…' : 'Syncing…');
     let view;
     try {
-      const r = await syncRun(refresh);
+      const r = await syncRun(refresh, itemId);
       view = refresh ? askedView(r) : resultView(r);
       refreshPage();   // its /api/accounts redraws the status from the last sync that worked ("Synced just now" after one)
     } catch (e) {
@@ -2362,6 +2366,10 @@
   }
 
   async function reconnect(itemId) {
+    if (S.accounts?.items.some((item) => item.item_id === itemId && item.provider === 'enablebanking')) {
+      show('Renew consent with finance enablebanking connect, then sync again.', 'info');
+      return;
+    }
     try {
       if (typeof Plaid === 'undefined') throw new Error('Plaid Link has not loaded yet (or was blocked). Try again in a moment.');
       const {link_token} = await post('/api/link_token/update', {item_id: itemId});
@@ -4612,7 +4620,7 @@
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name), tag('SimpleFIN', 'sf', 'Connected through SimpleFIN Bridge')),
           h('span', {}, state)), action);
     };
-    const line = (it) => it.provider === 'simplefin' ? simplefinLine(it) : (() => {
+    const line = (it) => it.provider === 'enablebanking' ? HF.enableBankingRow(it) : it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
       const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;

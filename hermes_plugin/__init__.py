@@ -48,7 +48,8 @@ TOOLSET = "hermes-finance"
 APP_DIR = "HERMES_FINANCE_APP_DIR"
 DATA_DIR = "HERMES_FINANCE_DATA_DIR"
 # the optional keys (plugin.yaml config_schema, type secret): only finance_sync and the report jobs use them
-CREDENTIALS = ("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "APCA_ENV")
+CREDENTIALS = ("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "APCA_ENV",
+               "ENABLE_BANKING_APP_ID", "ENABLE_BANKING_PRIVATE_KEY")
 OLD_APP = ("{tool} isn't available: the hermes-finance app checkout is too old to take its keys from Hermes. Update it "
            "(git pull, then uv sync in the checkout {setting} names) and try again. Nothing was changed.")
 

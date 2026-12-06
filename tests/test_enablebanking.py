@@ -1,0 +1,287 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from hermes_finance import db
+from hermes_finance import enablebanking as eb
+
+
+def test_callback():
+    assert eb.callback(eb.REDIRECT + '?state=xyz&code=abc', 'xyz') == 'abc'
+    for suffix in ('?state=no&code=c', '?state=xyz&code=a&code=b', '?state=xyz'):
+        with pytest.raises(eb.Error):
+            eb.callback(eb.REDIRECT + suffix, 'xyz')
+    with pytest.raises(eb.Error):
+        eb.callback('https://example.org/?state=xyz&code=c', 'xyz')
+
+
+def test_upgrade(tmp_path):
+    path = tmp_path / 'old.db'
+    old = sqlite3.connect(path)
+    old.executescript(Path('tests/fixtures/schema_v28.sql').read_text())
+    original = {name: old.execute(f'SELECT * FROM "{name}"').fetchall()
+                for name, in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    old.close()
+    conn = db.connect(path)
+    for name, rows in original.items():
+        assert rows == [tuple(r) for r in conn.execute(f'SELECT * FROM "{name}"')]
+    assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+
+
+def session(uid, primary="fixture-account", aliases=None):
+    return {"psu_type": "personal", "aspsp": {"country": "ES", "name": "Example Bank"},
+            "access": {"valid_until": "2099-01-01T00:00:00Z"},
+            "accounts": [{"identification_hash": primary, "identification_hashes": aliases or [],
+                          "uid": uid, "name": "Current", "currency": "EUR"}]}
+
+
+def test_sync_renew_and_expire(tmp_path, monkeypatch):
+    from uuid import uuid4
+    from hermes_finance import syncnow
+    conn = db.connect(tmp_path / "bank.db")
+    initial, renewed = str(uuid4()), str(uuid4())
+    eb.attach(conn, "Example Bank", "ES", session(initial))
+    item, = eb.items(conn)
+    calls = []
+    entry = {"status": "BOOK", "entry_reference": "booked-a", "booking_date": "2026-01-02",
+             "transaction_id": "unstable", "transaction_amount": {"amount": "8.40", "currency": "EUR"},
+             "credit_debit_indicator": "CRDT"}
+
+    def mock(path, *, query=None):
+        calls.append(path)
+        if path.endswith("/balances"):
+            return {"balances": [{"balance_type": "CLBD", "balance_amount": {"amount": "42", "currency": "EUR"}}]}
+        if query.get("continuation_key"):
+            return {"transactions": [dict(entry, entry_reference=None)]}
+        assert query["transaction_status"] == "BOOK"
+        return {"transactions": [entry], "continuation_key": "page-two"}
+
+    monkeypatch.setattr(eb, "request", mock)
+    first = syncnow.run(conn, lambda: pytest.fail("Unexpected Plaid request"), item)
+    assert first["ok"] and first["synced"] == 1
+    assert first["changes"]["new"] == 1
+    assert "reference or date: 1" in first["message"]
+    eb.attach(conn, "Example Bank", "ES", session(renewed, "fixture-account", ["alternate"]))
+    calls.clear()
+    entry["transaction_id"] = "changed"
+    again = eb.sync(conn, item)
+    assert again["ok"] and again["added"] == again["modified"] == 0
+    assert all(renewed in path for path in calls)
+    assert [tuple(r) for r in conn.execute("SELECT amount,iso_currency FROM transactions")] == [(-8.4, "EUR")]
+    assert [tuple(r) for r in conn.execute("SELECT current_balance FROM accounts")] == [(42,)]
+    with pytest.raises(eb.Error, match="unidentified"):
+        eb.attach(conn, "Example Bank", "ES", session(str(uuid4()), "unrelated", ["fixture-account"]))
+    assert conn.execute("SELECT uid FROM ais_accounts").fetchone()[0] == renewed
+    conn.execute("UPDATE ais_accounts SET valid_until='2000-01-01T00:00:00Z'")
+    calls.clear()
+    assert "expired" in eb.sync(conn, item)["message"]
+    assert not calls
+
+
+def test_repeated_page_rolls_back(tmp_path, monkeypatch):
+    from uuid import uuid4
+    conn = db.connect(tmp_path / "bank.db")
+    eb.attach(conn, "Example Bank", "ES", session(str(uuid4())))
+    monkeypatch.setattr(eb, "request", lambda path, **kw: {"balances": [], "transactions": [], "continuation_key": "same"})
+    assert "pagination" in eb.sync(conn, eb.items(conn)[0])["message"]
+    assert conn.execute("SELECT last_sync_at FROM items").fetchone()[0] is None
+
+
+def test_start_personal_ais(monkeypatch):
+    calls = []
+    def mock(path, **kwargs):
+        calls.append((path, kwargs))
+        if path == "/aspsps":
+            return {"aspsps": [{"name": "Example Bank", "country": "ES", "maximum_consent_validity": 600}]}
+        return {"url": "https://auth.enablebanking.com/ais/start"}
+    monkeypatch.setattr(eb, "request", mock)
+    assert eb.start("ES", "Example Bank", "state").startswith("https://")
+    assert calls[0][1]["query"]["service"] == "AIS"
+    body = calls[1][1]["body"]
+    assert body["psu_type"] == "personal" and body["redirect_url"] == eb.REDIRECT and body["state"] == "state"
+    assert set(body["access"]) == {"valid_until"}
+
+
+def test_signed_transport_and_hermes_credential_source(tmp_path, monkeypatch):
+    import io
+    import json
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from hermes_finance import config
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    observed = []
+
+    class Opener:
+        def open(self, req, timeout):
+            observed.append((req.full_url, req.get_method(), json.loads(req.data), timeout))
+            token = req.get_header("Authorization").split()[1]
+            claims = jwt.decode(token, key.public_key(), algorithms=["RS256"], issuer="enablebanking.com",
+                                audience="api.enablebanking.com")
+            assert claims["exp"] - claims["iat"] == 300
+            assert jwt.get_unverified_header(token)["kid"] == "example-app"
+            return io.BytesIO(b'{"session_id":"synthetic"}')
+
+    monkeypatch.setattr(eb, "build_opener", lambda handler: Opener())
+    monkeypatch.setenv("HERMES_ENABLEBANKING", "on")
+    monkeypatch.setenv("ENABLE_BANKING_KEY_FILE", str(tmp_path / "nonexistent"))
+    monkeypatch.setattr(config, "_provider", {"ENABLE_BANKING_PRIVATE_KEY": pem.decode(),
+                                              "ENABLE_BANKING_APP_ID": "example-app"}.get)
+    assert eb.request("/sessions", body={"code": "example"}) == {"session_id": "synthetic"}
+    assert observed == [("https://api.enablebanking.com/sessions", "POST", {"code": "example"}, 30)]
+    monkeypatch.setenv("HERMES_ENABLEBANKING", "off")
+    with pytest.raises(eb.Error, match="disabled"):
+        eb.request("/aspsps")
+    assert len(observed) == 1
+
+
+def test_backup_omits_session_uid_but_preserves_history(tmp_path):
+    from uuid import uuid4
+    from hermes_finance import backup
+    conn = db.connect(tmp_path / "source.db")
+    uid = str(uuid4())
+    eb.attach(conn, "Example Bank", "ES", session(uid))
+    saved = backup.make_backup(conn, tmp_path / "backup.db")
+    assert uid.encode() not in saved.read_bytes()
+    with sqlite3.connect(saved) as copy:
+        assert copy.execute("SELECT uid FROM ais_accounts").fetchone() == (None,)
+        assert copy.execute("SELECT status FROM items").fetchone() == ("login_required",)
+
+
+def test_manual_and_scheduled_cli(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from hermes_finance import cli, config
+    path = tmp_path / "cli.db"
+    monkeypatch.setattr(config, "db_path", lambda: path)
+    with db.connect() as conn:
+        eb.attach(conn, "Example Bank", "ES", session(str(uuid4())))
+    monkeypatch.setattr(eb, "request", lambda path, **kw: {"balances": [], "transactions": []})
+    for scheduled in (False, True):
+        assert cli.cmd_sync(SimpleNamespace(item=None, scheduled=scheduled)) == 0
+        assert "synced 1/1" in capsys.readouterr().out
+
+
+def test_consent_round_trip_over_loopback(tmp_path, monkeypatch, capsys):
+    import http.client
+    import threading
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from hermes_finance import config
+    from urllib.parse import urlencode
+
+    target = session(str(uuid4()))
+    path = tmp_path / "callback.db"
+    monkeypatch.setattr(config, "db_path", lambda: path)
+    listener = eb.HTTPServer
+    response = []
+    threads = []
+
+    def bind(addr, handler):
+        server = listener(("127.0.0.1", 0), handler)
+        monkeypatch.setattr(eb, "REDIRECT", f"http://127.0.0.1:{server.server_port}/enablebanking/callback")
+        return server
+
+    def fake_start(country, bank, state):
+        def complete():
+            for sent_state in ("different", state):
+                peer = http.client.HTTPConnection(eb.urlsplit(eb.REDIRECT).netloc, timeout=3)
+                peer.request("GET", "/enablebanking/callback?" + urlencode({"state": sent_state, "code": "fake-code"}))
+                response.append(peer.getresponse().status)
+                peer.close()
+        t = threading.Thread(target=complete)
+        threads.append(t)
+        t.start()
+        return "https://auth.enablebanking.com/ais/start"
+
+    def exchange(path, *, body):
+        assert path == "/sessions" and body == {"code": "fake-code"}
+        return target
+
+    monkeypatch.setattr(eb, "HTTPServer", bind)
+    monkeypatch.setattr(eb, "start", fake_start)
+    monkeypatch.setattr(eb, "request", exchange)
+    assert eb.connect_command(SimpleNamespace(country="ES", bank="Example Bank")) == 0
+    threads[0].join(timeout=3)
+    assert response == [400, 200]
+    assert "fake-code" not in "".join(capsys.readouterr())
+    with db.connect() as conn:
+        assert len(eb.items(conn)) == 1
+
+
+def test_dashboard_and_tool_contract(conn, monkeypatch):
+    import json
+    from datetime import date
+    from uuid import uuid4
+    from hermes_finance import config, tooldefs
+    from hermes_finance.web import App
+
+    uid = str(uuid4())
+    eb.attach(conn, "Example Bank", "ES", session(uid))
+    path = config.db_path()
+    monkeypatch.setattr(eb, "request", lambda path, **kw: {"transactions": [], "balances": [
+        {"balance_type": "ITBD", "balance_amount": {"amount": "12.25", "currency": "EUR"}}]})
+    checked, approval = tooldefs.approval_needed("finance_sync", {}, path)
+    assert approval is None
+    assert tooldefs.run_action("finance_sync", checked, path, date.today())["ok"]
+    app = App(path, lambda: pytest.fail("Unexpected Plaid call"), "127.0.0.1", 8765)
+    headers = {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}
+    status, _, raw = app.handle("GET", "/api/accounts", headers, b"")
+    assert status == 200 and uid.encode() not in raw
+    item, = json.loads(raw)["items"]
+    assert item["provider"] == "enablebanking" and item["accounts"][0]["current_balance"] == 12.25
+    status, _, raw = app.handle("POST", "/api/sync", headers, json.dumps({"item_id": item["item_id"]}).encode())
+    assert status == 200 and json.loads(raw)["synced"] == 1
+    from hermes_finance import link
+    for operation in (link.update_link_token, link.reconnected):
+        with pytest.raises(link.LinkRefused):
+            operation(conn, None, item["item_id"])
+    with db.connect_readonly(path) as reader:
+        assert reader.execute("SELECT uid FROM ais_accounts").fetchone()[0] is None
+
+
+def test_empty_page_and_reference_scope_after_renewal(conn, monkeypatch):
+    from uuid import uuid4
+
+    def two_accounts():
+        result = session(str(uuid4()), "primary-one")
+        result["accounts"].extend(session(str(uuid4()), "primary-two")["accounts"])
+        return result
+
+    initial = two_accounts()
+    eb.attach(conn, "Example Bank", "ES", initial)
+    item, = eb.items(conn)
+    filters = {}
+    entry = {"status": "BOOK", "booking_date": "2026-02-03", "credit_debit_indicator": "DBIT",
+             "transaction_amount": {"currency": "EUR", "amount": "6.00"}, "remittance_information": ["Lunch"]}
+    repeat = False
+
+    def pages(path, *, query=None):
+        if path.endswith("/balances"):
+            return {"balances": []}
+        if "continuation_key" not in query:
+            filters[path] = dict(query)
+            return {"transactions": [], "continuation_key": "second"}
+        assert query == {**filters[path], "continuation_key": "second"}
+        # Both accounts use the same two references. The charges otherwise look identical.
+        return {"transactions": [dict(entry, entry_reference="r1"), dict(entry, entry_reference="r1" if repeat else "r2")]}
+
+    monkeypatch.setattr(eb, "request", pages)
+    assert eb.sync(conn, item)["added"] == 4
+    before = [tuple(r) for r in conn.execute("SELECT transaction_id,account_id,amount FROM transactions ORDER BY rowid")]
+    renewed = two_accounts()
+    eb.attach(conn, "Example Bank", "ES", renewed)
+    assert eb.sync(conn, item)["added"] == 0
+    assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 2
+    uids = sorted(a["uid"] for a in renewed["accounts"])
+    empty = dict(renewed, accounts=[])
+    with pytest.raises(eb.Error, match="link each account"):
+        eb.attach(conn, "Example Bank", "ES", empty)
+    assert [r[0] for r in conn.execute("SELECT uid FROM ais_accounts ORDER BY uid")] == uids
+    repeat = True
+    assert not eb.sync(conn, item)["ok"]
+    assert [tuple(r) for r in conn.execute("SELECT transaction_id,account_id,amount FROM transactions ORDER BY rowid")] == before

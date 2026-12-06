@@ -9,4 +9,4 @@ it on sys.path) and from scripts/ (they add tests/ to sys.path); `tests/test_off
 from __future__ import annotations
 
 VENDOR_SWITCHES = {"HERMES_PLAID": "off", "HERMES_SIMPLEFIN": "off"}
-OFFLINE_SWITCHES = {**VENDOR_SWITCHES, "HERMES_ALPACA": "off", "HERMES_CHROME_DEVTOOLS": "off"}
+OFFLINE_SWITCHES = {**VENDOR_SWITCHES, "HERMES_ENABLEBANKING": "off", "HERMES_ALPACA": "off", "HERMES_CHROME_DEVTOOLS": "off"}

@@ -546,7 +546,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
          "Hidden categories are also named separately: never offer one as a new filing target.",
          {}, _categories_read, "categories"),
     Tool("finance_sync",
-         "Sync now: pull what the banks already sent Plaid (new transactions, balances) and say what changed, with "
+         "Sync connected Plaid, SimpleFIN and Enable Banking accounts (transactions and balances) and report changes with "
          "data_age. refresh=true first asks the banks for fresh data, if Settings allows it; on a paid Plaid plan that "
          "needs the user's approval.",
          {"refresh": {"type": "boolean", "description": "first ask the banks for fresh data (Plaid's refresh; default "
