@@ -1976,6 +1976,13 @@
   }
   function askedView(r) {  // after "Ask banks for fresh data"
     const asked = r.refresh_requested || [];
+    // A refresh request and an import have independent outcomes. Keep the import's normal
+    // breakdown and controls when another provider ran or a failed request accompanied a sync.
+    if (r.show_import_result) {
+      const [kids, options] = resultView(r);
+      kids.push(h('p', {class: 'spsum'}, r.note));
+      return [kids, {...options, brief: false}];
+    }
     if (!asked.length) return r.unreachable || r.errors.length ? resultView(r) : [[spLine('mut', 'clock', r.note)], {}];
     const all = (r.refresh.banks || []).length;
     const ids = new Set(asked.map((a) => a.item_id));

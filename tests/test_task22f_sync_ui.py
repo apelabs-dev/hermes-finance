@@ -767,3 +767,40 @@ def test_login_failure_with_failed_ais_panel(chrome, mixed_bank_site, monkeypatc
     assert any("Fixture connection unavailable" in line for line in panel["sums"])
     assert chrome.js("!!document.querySelector('#syncp button.spre')")
     assert chrome.problems() == []
+
+
+@pytest.mark.parametrize("ask_fails,ais_fails", [(True, False), (False, False), (True, True)])
+def test_ask_outcome_is_separate_from_imports(mixed_bank_site, monkeypatch, ask_fails, ais_fails):
+    s = mixed_bank_site
+    mixed_outage(s, monkeypatch, ais_fails)
+    if not ask_fails:
+        s.fake.mode = "sync"
+    result = syncnow.run(s.conn, s.fake.client, refresh=True)
+    assert bool(result["refresh_failed"]) == ask_fails
+    assert bool(result["refresh_requested"]) != ask_fails
+    assert result["show_import_result"]
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in result["note"]
+    assert "Nothing changed" not in result["note"]
+    assert result["enablebanking"][0]["ok"] != ais_fails
+    if not ais_fails:
+        assert result["enablebanking"][0]["added"] == 1
+        assert result["enablebanking"][0]["partial"]
+
+
+@chrome_only
+@pytest.mark.parametrize("ask_fails", [False, True])
+def test_ask_keeps_ais_import_and_warning(chrome, mixed_bank_site, monkeypatch, ask_fails):
+    s = mixed_bank_site
+    go(chrome, s)
+    sync(chrome)
+    mixed_outage(s, monkeypatch, False)
+    if not ask_fails:
+        s.fake.mode = "sync"
+    later(monkeypatch, 120)
+    chrome.js("document.querySelector('#syncp .spask').click()")
+    chrome.js(OPEN)
+    panel = chrome.js(PANEL)
+    assert "Enable Banking synced: 1 new" in panel["text"] and "Partial sync" in panel["text"]
+    assert "Nothing changed" not in panel["text"]
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in panel["text"]
+    assert chrome.problems() == []

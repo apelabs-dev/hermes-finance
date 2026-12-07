@@ -464,7 +464,7 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
     finally:
         _release(p)
     fail = failure(results, labels)   # (TASK-22c: Plaid out of reach is one line, not one error per bank)
-    mixed_outage = bool(ais and fail and fail["unreachable"])
+    mixed_outage = bool((ais or (sf and sf.get("connected"))) and fail and fail["unreachable"])
     if mixed_outage:
         fail = {"unreachable": False, "lines": ["Couldn't reach Plaid."]}
     inst = {it["item_id"]: it["institution_id"] for it in p["items"]}
@@ -502,7 +502,21 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
                    note=REFRESH_NOTE if requested else UNREACHABLE if passing else   # (TASK-22c)
                    "Banks were asked for fresh data in the last 30 minutes; tap Sync in a few minutes." if p["refresh_wait"]
                    else "No connected bank can be asked for fresh data right now.")
-        if not results and not ais and p["sync_wait"]:
+        # The panel normally summarizes a Plaid request. Show the import independently
+        # when another provider ran or the request and import had different outcomes.
+        out["show_import_result"] = bool(ais or (sf and sf.get("connected"))
+                                         or (out["synced"] and out["refresh_failed"])
+                                         or (requested and fail))
+        if out["show_import_result"]:
+            notices = []
+            if requested:
+                notices.append(f"Fresh data requested from {len(requested)} Plaid connection(s). "
+                               "New items may arrive in a few minutes.")
+            if out["refresh_failed"]:
+                notices.append(f"Fresh-data requests failed for {len(out['refresh_failed'])} Plaid connection(s).")
+            if notices:
+                out["note"] = " ".join(notices)
+        if not results and not ais and not (sf and sf.get("connected")) and p["sync_wait"]:
             # HOTFIX-1: every bank synced under a minute ago, so asking them didn't sync them again: say so, and when a
             # sync can run (never "synced"; the live evening's "Ask banks" came 40 s after a sync)
             ago, wait = COOLDOWN - max(p["sync_wait"].values()), min(p["sync_wait"].values())
