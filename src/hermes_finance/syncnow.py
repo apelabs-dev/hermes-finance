@@ -464,6 +464,9 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
     finally:
         _release(p)
     fail = failure(results, labels)   # (TASK-22c: Plaid out of reach is one line, not one error per bank)
+    mixed_outage = bool(ais and fail and fail["unreachable"])
+    if mixed_outage:
+        fail = {"unreachable": False, "lines": ["Couldn't reach Plaid."]}
     inst = {it["item_id"]: it["institution_id"] for it in p["items"]}
     # (TASK-22f: banks = the Plaid banks a sync covers, the panel's "All 8 banks"; previous_sync = the last one before)
     sf_ok = sf is None or not sf.get("connected") or sf.get("ok")
@@ -482,6 +485,9 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
            "changes": c, "errors": fail["lines"] if fail else [],
            "last_sync": _last_sync(conn), "previous_sync": previous,
            "data_age": report.data_age(conn), "refresh": refresh_state(conn)}
+    if mixed_outage:
+        out["plaid_unreachable"] = True
+        out["items"] = []
     if ais:
         out["enablebanking"] = ais
         out["ok"] = out["ok"] and all(r["ok"] for r in ais)
@@ -496,7 +502,7 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
                    note=REFRESH_NOTE if requested else UNREACHABLE if passing else   # (TASK-22c)
                    "Banks were asked for fresh data in the last 30 minutes; tap Sync in a few minutes." if p["refresh_wait"]
                    else "No connected bank can be asked for fresh data right now.")
-        if not results and p["sync_wait"]:
+        if not results and not ais and p["sync_wait"]:
             # HOTFIX-1: every bank synced under a minute ago, so asking them didn't sync them again: say so, and when a
             # sync can run (never "synced"; the live evening's "Ask banks" came 40 s after a sync)
             ago, wait = COOLDOWN - max(p["sync_wait"].values()), min(p["sync_wait"].values())

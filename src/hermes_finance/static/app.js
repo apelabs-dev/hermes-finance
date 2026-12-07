@@ -1930,11 +1930,12 @@
       : `SimpleFIN: ${sf.message || 'not synced'}`) : null);
     const counts = changeCounts(c);
     // (HOTFIX-1) the banks this sync covered: one synced in the last minute waits (r.waiting), and isn't claimed
-    const ran = (r.waiting || []).length ? r.items.length : r.banks;
-    if (bad.length) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
-      const ok = ran - bad.length;
-      const none = r.banks === 1 ? instShort(bad[0].label || bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
+    const ran = r.banks - (r.waiting || []).length;
+    if (bad.length || r.plaid_unreachable || (r.enablebanking || []).some((bank) => !bank.ok)) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
+      const ok = r.synced;
+      const none = r.banks === 1 ? instShort(bad[0]?.label || bad[0]?.institution_name) || 'your bank' : `your ${r.banks} banks`;
       const kids = [spHead(ok ? 'warn' : 'bad', 'alert', ok ? `Synced ${ok} of ${r.banks} banks` : `Couldn’t sync ${none}`, null)];
+      if (r.plaid_unreachable) kids.push(h('p', {class: 'spsum bad'}, 'Couldn’t reach Plaid.'));
       for (const it of bad) {
         const relogin = it.error_code === 'ITEM_LOGIN_REQUIRED';
         kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.label || it.institution_name, '', 'bad', it.institution_id),
@@ -1951,8 +1952,10 @@
       return [kids, {}];
     }
     const title = attention ? (r.ok ? 'Partial bank sync' : 'Bank sync needs attention') : 'Synced just now';
-    const kids = [spHead(attention ? 'warn' : 'ok', attention ? 'alert' : 'check', title, ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
-      : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`)];
+    const partial = (r.enablebanking || []).filter((bank) => bank.partial && bank.ok).length;
+    const subtitle = partial ? `${r.synced - partial} complete · ${partial} partial` : ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
+      : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`;
+    const kids = [spHead(attention ? 'warn' : 'ok', attention ? 'alert' : 'check', title, subtitle)];
     if (sf && !sf.ok) {  // Plaid may have synced: say which provider failed, and what it changed
       const failed = [spHead('warn', 'alert', 'Couldn’t sync SimpleFIN', sf.message), sfLine()];
       if (counts) failed.push(h('p', {class: 'spsum'}, counts));

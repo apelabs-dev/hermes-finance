@@ -13,7 +13,7 @@
   const KIND_LABEL = {save: 'Save up', payoff: 'Pay off', monthly: 'Monthly savings'};
   const TRACK_TEXT = {account: 'whole account', earmark: 'part of', manual: 'logged by you'};
   const r2 = (x) => Math.round(x * 100) / 100;
-  const pctText = (g) => `${Math.floor(clamp(g.pct || 0, 0, 999))}%`;
+  const pctText = (g) => g.progress == null ? 'balance unknown' : `${Math.floor(clamp(g.pct || 0, 0, 999))}%`;
   const goalColour = (g) => g.colour || (g.kind === 'payoff' ? WARN : OK);
   const goalRGB = (g) => goalColour(g).slice(1).match(/../g).map((c) => parseInt(c, 16)).join(',');
   const goalIcon = (g) => g.icon || 'piggy-bank';
@@ -62,13 +62,14 @@
     const iconName = goalIcon(g);
     const rgb = goalRGB(g);
     const color = goalColour(g);
-    if (g.excluded_account) {
+    if (g.excluded_account || g.progress == null) {
+      const reason = g.excluded_account ? 'Its account is excluded by the account policy' : 'Booked balance unknown';
       // The account policy is a reversible read filter, not a deleted account: no ring, no figure, no pace or archive
       // advice. The card still opens the edit sheet.
       const el = h('section', {class: 'card goal', dataset: {goal: String(g.id)}, tabindex: '0', role: 'button',
-        'aria-label': `${g.name}: its account is excluded by the account policy · open to change it`},
+        'aria-label': `${g.name}: ${reason} · open to change it`},
       h('div', {class: 'hd'}, ibadge(iconName, rgb), h('span', {class: 'grow'}, h('b', {}, g.name), h('span', {}, KIND_LABEL[g.kind]))),
-      h('p', {class: 'gpace'}, h('span', {class: 'mut'}, 'Its account is excluded by the account policy')));
+      h('p', {class: 'gpace'}, h('span', {class: 'mut'}, reason)));
       const open = () => editSheet(g);
       el.addEventListener('click', (e) => { if (!e.target.closest('button')) open(); });
       el.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); open(); } });
@@ -179,14 +180,14 @@
 
   function summaryCard(d) {
     const all = d.goals.filter((g) => g.kind === 'save' && g.target);
-    const saves = all.filter((g) => !g.excluded_account);
+    const saves = all.filter((g) => !g.excluded_account && g.currency === d.currency);
     const t = d.totals;
     return card({cls: 'gsum', title: 'Saving toward', icon: 'target', rgb: RGB.acc, extra: small(plural(all.length, 'goal'))},
-      saves.length ? [bigMoney(t.saved, 's'),
+      t.saved == null ? h('p', {class: 'sub'}, 'Savings total unavailable until booked balances are reported.') : saves.length ? [bigMoney(t.saved, 's'),
         h('div', {class: 'sub'}, `of ${money(t.saving_target)} · `, h('b', {}, `${Math.round(t.pct || 0)}%`)),
         h('div', {class: 'stk', role: 'img', 'aria-label': saves.map((g) => `${g.name} ${money(Math.min(g.progress, g.target))}`).join(', ')},
           saves.map((g) => h('i', {style: {width: `${(Math.min(Math.max(g.progress, 0), g.target) / t.saving_target) * 100}%`, background: goalColour(g)}})))]
-        : h('p', {class: 'sub'}, all.length
+        : h('p', {class: 'sub'}, all.some((g) => !g.excluded_account) ? `No savings goals in ${d.currency}.` : all.length
           ? 'Its account is excluded by the account policy, so the saving total waits until the policy includes it.'
           : 'No Save up goal yet. A target turns a savings account into progress you can see.'),
       h('button', {class: 'ghost-row', type: 'button', dataset: {add: 'goal'}, 'aria-label': 'Add a new goal',
@@ -275,7 +276,7 @@
     h('label', {for: opts.for}, label, opts.optional ? h('em', {}, 'optional') : null), control, h('p', {class: 'ferr', role: 'alert'}));
   const choice = (on, iconName, rgb, title, text) => h('button', {class: `choice${on ? ' on' : ''}`, type: 'button', role: 'radio',
     'aria-checked': String(on)}, ibadge(iconName, rgb), h('span', {class: 'grow'}, h('b', {}, title), h('span', {}, text)), h('span', {class: 'rad'}));
-  const accountOpt = (a, selected) => h('option', {value: a.id, selected}, `${acctName(a.label)} · ${moneyIn(a.currency, a.balance, true)}`);
+  const accountOpt = (a, selected) => h('option', {value: a.id, selected}, `${acctName(a.label)} · ${a.balance == null ? 'Booked balance unknown' : moneyIn(a.currency, a.balance, true)}`);
   const monthInput = (value, id) => h('input', {type: 'month', id, 'aria-label': 'By', value: value || '', min: thisMonth()});
 
   // The API owns the exact whitelist (the same 100 icons categories use): the shared picker draws them, and the eight
@@ -400,13 +401,13 @@
           const pre = amt.parentNode.querySelector('.pre');
           if (pre) pre.textContent = X.currencyPrefix(a.currency);
           unasLbl.textContent = `Unassigned in ${acctName(a.name) || 'this account'}`;
-          unas.textContent = moneyIn(a.currency, a.unassigned, true);
+          unas.textContent = a.unassigned == null ? 'Unknown' : moneyIn(a.currency, a.unassigned, true);
           const n = amt.value.trim() === '' ? 0 : parseAmount(amt.value);
-          const bad = n == null || Number.isNaN(n) || n < 0 || Math.round(n * 100) > Math.round(a.unassigned * 100);
+          const bad = a.unassigned == null || n == null || Number.isNaN(n) || n < 0 || Math.round(n * 100) > Math.round(a.unassigned * 100);
           amt.toggleAttribute('aria-invalid', bad);
           create.disabled = bad;
           left.className = `${bad ? 'ferr' : 'hint'} gleft`;
-          left.textContent = bad ? `Only ${moneyIn(a.currency, a.unassigned, true)} is unassigned in ${acctName(a.name) || 'this account'}. Set aside that much or less.`
+          left.textContent = a.unassigned == null ? 'Booked balance unknown.' : bad ? `Only ${moneyIn(a.currency, a.unassigned, true)} is unassigned in ${acctName(a.name) || 'this account'}. Set aside that much or less.`
             : `After this, ${moneyIn(a.currency, a.unassigned - (n || 0), true)} stays unassigned.`;
         };
         sel.addEventListener('change', upd);
@@ -494,7 +495,7 @@
         const bad = n == null || Number.isNaN(n) || n < 0 || (Math.round(n * 100) > Math.round(free * 100) && n > (g.earmark || 0));
         amt.toggleAttribute('aria-invalid', bad);
         hint.className = bad ? 'ferr' : 'hint';
-        hint.textContent = bad ? `At most ${gm(g, free, true)} can be set aside in ${a ? acctName(a.name) : 'this account'}.` : `Up to ${gm(g, free, true)} available in ${a ? acctName(a.label) : 'this account'}.`;
+        hint.textContent = a && a.unassigned == null ? 'Booked balance unknown.' : bad ? `At most ${gm(g, free, true)} can be set aside in ${a ? acctName(a.name) : 'this account'}.` : `Up to ${gm(g, free, true)} available in ${a ? acctName(a.label) : 'this account'}.`;
       };
       amt.addEventListener('input', upd);
       upd();
