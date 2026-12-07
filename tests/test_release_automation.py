@@ -155,7 +155,10 @@ def test_release_config_and_all_version_updaters():
     assert json.loads((ROOT / FILES[4]).read_text()) == {'.': current}
     workflow = (ROOT / '.github/workflows/release-please.yml').read_text()
     assert re.search(r'googleapis/release-please-action@[0-9a-f]{40}', workflow)
-    assert 'secrets.GITHUB_TOKEN' in workflow and 'secrets.RELEASE_PLEASE_TOKEN' in workflow
+    # Release PRs are opened with a short-lived GitHub App token so their CI starts without a manual approval.
+    assert re.search(r'actions/create-github-app-token@[0-9a-f]{40}', workflow)
+    assert 'token: ${{ steps.app-token.outputs.token }}' in workflow
+    assert 'secrets.GITHUB_TOKEN' not in workflow and 'secrets.RELEASE_PLEASE_TOKEN' not in workflow
 
 
 def test_readme_pngs_and_capture_dependencies():

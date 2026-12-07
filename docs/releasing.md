@@ -135,18 +135,20 @@ gh api repos/<owner>/hermes-finance/actions/permissions/workflow
 gh api --method PUT repos/<owner>/hermes-finance/actions/permissions/workflow -F can_approve_pull_request_reviews=true
 ```
 
-PRs created using `GITHUB_TOKEN` do not trigger other workflows. To have normal CI
-run automatically on the release PR, an operator may configure a fine-grained PAT
-for this repository with Contents and Pull requests read/write access, and store it
-as `RELEASE_PLEASE_TOKEN`:
+PRs created using `GITHUB_TOKEN` do not trigger other workflows, so the release
+workflow mints a short-lived GitHub App installation token with
+`actions/create-github-app-token` and passes it to release-please. The release PR
+then gets normal CI without a manual approval. An operator stores the App ID as the
+repository variable `RELEASE_APP_ID` and its private key as the secret
+`RELEASE_APP_PRIVATE_KEY`, and installs the App with Contents, Pull requests and
+Issues read/write access:
 
 ```sh
-gh secret set RELEASE_PLEASE_TOKEN --repo <owner>/hermes-finance
+gh variable set RELEASE_APP_ID --repo <owner>/hermes-finance --body <app-id>
+gh secret set RELEASE_APP_PRIVATE_KEY --repo <owner>/hermes-finance < <private-key.pem>
 ```
 
-The command prompts securely; do not put a token in a command or log. The workflow
-prefers that optional secret, otherwise falls back to `GITHUB_TOKEN`. Without the
-PAT, run CI through the existing manual/maintainer process before merging a release
-PR (for example, explicitly dispatch a suitably authorized check or test the PR
-locally); the default token does not imply PR CI ran. No settings, secrets, pushes,
-tags or releases are changed by local implementation tests.
+Never put the key in a command argument or log. If the token step fails, the release
+workflow fails instead of silently falling back to `GITHUB_TOKEN`; do not merge a
+release PR whose CI did not run. No settings, secrets, pushes, tags or releases are
+changed by local implementation tests.
