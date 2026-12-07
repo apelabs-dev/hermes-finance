@@ -32,7 +32,7 @@ import pytest
 
 import sync_scene
 from cdp import NO_REDUCE, Chrome, Server, find_chrome
-from hermes_finance import api, db, insights, prefs, syncnow
+from hermes_finance import api, db, enablebanking, insights, prefs, syncnow
 from hermes_finance.web import App
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -413,6 +413,46 @@ def test_with_reduced_motion_the_border_is_lit_and_still(chrome, site):
     finally:
         b.call("Emulation.setEmulatedMedia", features=NO_REDUCE)
     assert b.problems() == []
+
+
+@pytest.fixture
+def mixed_bank_site(site, monkeypatch):
+    from uuid import uuid4
+    s = site()
+    enablebanking.attach(s.conn, "Fixture AIS", "ES", {
+        "aspsp": {"country": "ES", "name": "Fixture AIS"}, "psu_type": "personal",
+        "access": {"valid_until": "2099-01-01T00:00:00Z"},
+        "accounts": [{"uid": str(uuid4()), "identification_hash": "fixture-mixed-account",
+                      "cash_account_type": "CACC", "currency": "EUR"}]})
+    monkeypatch.setattr(enablebanking, "request", lambda *args, **kwargs: {"balances": [], "transactions": []})
+    return s
+
+
+def test_mixed_provider_sync_response(mixed_bank_site):
+    s = mixed_bank_site
+    result = syncnow.run(s.conn, s.fake.client)
+    assert result["ok"] and result["enablebanking"][0]["partial"]
+    assert result["changes"]["new"] == 12 and result["changes"]["balances"]
+    assert result["refresh"]["allowed"] and result["refresh"]["banks"]
+
+
+@chrome_only
+def test_partial_ais_keeps_plaid_breakdown_and_controls(chrome, mixed_bank_site):
+    go(chrome, mixed_bank_site)
+    panel = sync(chrome)
+    assert panel["title"] == "Partial bank sync"
+    assert any("Partial sync: incomplete balances" in line for line in panel["sums"])
+    assert "12 new transactions · 10 updated" in panel["sums"]
+    assert any(row["name"] == "Chase ••3591" for row in panel["moved"])
+    assert any(row["name"] == "Whole Foods" for row in panel["spend"])
+    assert panel["ask"] == {"text": "Ask banks for fresh data", "disabled": False}
+    assert chrome.js("""(() => {
+        const panel = document.getElementById('syncp');
+        const warning = [...panel.querySelectorAll('.spsum')].find(el => el.textContent.includes('Partial sync:'));
+        return [panel.querySelector('.spcols'), panel.querySelector('.spask'), warning].every(el =>
+            el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === 'visible');
+    })()""")
+    assert chrome.problems() == []
 
 
 @chrome_only

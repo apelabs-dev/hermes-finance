@@ -83,7 +83,7 @@ def test_v21_to_v23_keeps_every_row_and_marks_the_36_built_ins(data_dir):
 
     conn = db.connect(path)   # the app's own startup path
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-    assert counts(conn) == {**before_counts, "pdf_templates": 0, "ais_accounts": 0}
+    assert counts(conn) == {**before_counts, "pdf_templates": 0, "ais_accounts": 0, "ais_balance_state": 0}
     assert rows(conn, "SELECT id, name, is_income, is_transfer, group_id, icon, sort FROM categories ORDER BY id") == \
         before_categories
     assert rows(conn, "SELECT transaction_id, category_id, source, rule_id FROM classifications ORDER BY rowid") == before_users

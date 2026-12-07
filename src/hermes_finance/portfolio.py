@@ -18,7 +18,7 @@ from datetime import date
 from typing import Any
 
 from . import alpaca, insights, manual
-from .db import account_policy_sql
+from .db import ais_balance_state, account_policy_sql
 
 _r = insights._r
 
@@ -285,6 +285,7 @@ def _matched(conn: sqlite3.Connection, row: sqlite3.Row, limit: int = 24) -> lis
 
 
 def debt(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
+    observations = ais_balance_state(conn)
     policy = set(insights.excluded_accounts(conn))
     display = insights._display(conn)
     liab = {(r["account_id"]): r for r in conn.execute(
@@ -298,6 +299,7 @@ def debt(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
     cards, loans, others = [], [], []
     for a in plaid:
         l = liab.get(a["account_id"])
+        observation = observations.get(a["account_id"], {})
         bal = _r(a["current_balance"] or 0.0)
         currency = (a["iso_currency"] or "").strip().upper() or display
         base = {"id": a["account_id"], "manual": False, "name": a["name"], "official_name": a["official_name"],
@@ -318,7 +320,8 @@ def debt(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
                                                   date.fromisoformat(base["due_date"]) if base["due_date"]
                                                   else manual.add_one_month(today)),
                           "next_payment": base["due_date"], "last_payment": None, "payments": [], "history": [],
-                          "match_pattern": None, "balance_as_of": None, "stale": False})
+                          "match_pattern": None, "balance_as_of": observation.get("booked_as_of"),
+                          "stale": observation.get("retained_booked", False)})
     for r in manual.rows(conn):
         if r["kind"] not in manual.LIABILITY_KINDS or insights.manual_nw_id(r["id"]) in policy:
             continue

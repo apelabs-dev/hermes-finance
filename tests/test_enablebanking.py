@@ -443,6 +443,7 @@ def test_ambiguous_credit_has_no_default_income(conn, monkeypatch, kind):
     eb.attach(conn, "Example Bank", "ES", consent)
     txn = {"entry_reference": "credit", "booking_date": "2026-03-05", "status": "BOOK",
            "credit_debit_indicator": "CRDT", "transaction_amount": {"currency": "EUR", "amount": "12"}}
+    txn["remittance_information"] = ["Tax refund"]
     monkeypatch.setattr(eb, "request", lambda *a, **kw: {"balances": [], "transactions": [txn]})
     assert eb.sync(conn, eb.items(conn)[0])["added"] == 1
     assert conn.execute("SELECT pfc_primary FROM transactions").fetchone()[0] is None
@@ -453,7 +454,7 @@ def test_ambiguous_credit_has_no_default_income(conn, monkeypatch, kind):
     assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "plaid"
     assert eb.sync(conn, eb.items(conn)[0])["added"] == 0
     assert not conn.execute("SELECT * FROM classifications").fetchall()
-    classify.add_rule(conn, "name", "Bank transaction", "Groceries")
+    classify.add_rule(conn, "name", "Tax refund", "Groceries")
     eb.sync(conn, eb.items(conn)[0])
     assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "rule"
     conn.execute("UPDATE classifications SET source='user'")
@@ -500,3 +501,91 @@ def test_decoder_failure_is_redacted(conn, monkeypatch, http_error):
     assert not result["ok"] and result["synced"] == 1 and result["banks"] == 2
     assert "fixture" not in result["message"]
     failure.assert_called_once()
+
+
+def test_balance_observations_across_consent(conn, monkeypatch):
+    from datetime import date
+    from uuid import uuid4
+    from hermes_finance import reads, report, reports
+    accounts = []
+    for key, currency in (("local", "USD"), ("foreign", "EUR")):
+        acct = session(str(uuid4()), key)["accounts"][0]
+        acct.update(cash_account_type="CACC", product=key, currency=currency)
+        accounts.append(acct)
+    consent = dict(session(str(uuid4())), accounts=accounts)
+    eb.attach(conn, "Example Bank", "ES", consent)
+    item, = eb.items(conn)
+    instant = "2026-01-01T12:00:00Z"
+    monkeypatch.setattr(db, "now", lambda: instant)
+    values = {"CLBD": "30", "ITAV": "20"}
+    def fetch(path, **kwargs):
+        acct = next(a for a in accounts if a["uid"] in path)
+        return {"transactions": [], "balances": [
+            {"balance_type": k, "balance_amount": {"currency": acct["currency"], "amount": v}}
+            for k, v in values.items()]}
+    monkeypatch.setattr(eb, "request", fetch)
+    assert eb.sync(conn, item)["ok"]
+    first = instant
+    instant = "2026-01-02T12:00:00Z"
+    values.clear()
+    values["CLBD"] = "40"
+    assert eb.sync(conn, item)["partial"]
+    table = reports.forecast_accounts(conn)
+    assert table["opening"] == 20 and table["other_currencies"][0]["available"] == 20
+    assert reports._as_of(conn, table["accounts"][0]) == first[:10]
+    assert table["accounts"][0]["retained_available"]
+    opening = reports.forecast(conn, date(2026, 1, 2))["opening"]
+    assert (opening["balance"], opening["as_of"], opening["stale"]) == (20, first[:10], True)
+    eb.attach(conn, "Example Bank", "ES", dict(consent, accounts=accounts[1:]))
+    instant = "2026-01-03T12:00:00Z"
+    values.update(ITAV="50")
+    assert eb.sync(conn, item)["partial"]
+    worth = reads.networth(conn, date(2026, 1, 3))
+    local = next(a for g in worth["groups"] for a in g["accounts"] if a["name"] == "local")
+    assert local["stale"] and local["as_of"].startswith("2026-01-02") and worth["assets"] == 40
+    assert not worth["other_currencies"][0]["stale"] and worth["other_currencies"][0]["balance"] == 40
+    by_name = {a["name"]: a for a in report.status(conn)["items"][0]["accounts"]}
+    assert by_name["local"]["retained_booked"] and by_name["local"]["retained_available"]
+    assert by_name["foreign"]["available_as_of"] == instant and not by_name["foreign"]["retained_booked"]
+    eb.attach(conn, "Example Bank", "ES", consent)
+    instant = "2026-01-04T12:00:00Z"
+    del values["CLBD"]
+    assert eb.sync(conn, item)["partial"]
+    local = reports.forecast_accounts(conn)["accounts"][0]
+    assert reports._as_of(conn, local) == instant[:10] and not local["retained_available"]
+    assert local["retained_booked"] and local["current"] == 40
+    values["CLBD"] = "0"
+    assert not eb.sync(conn, item)["partial"]
+    assert not reports.forecast_accounts(conn)["accounts"][0]["retained_booked"]
+    assert reads.networth(conn, date(2026, 1, 4))["assets"] == 0
+
+    # New account has never supplied a balance in either currency.
+    third = session(str(uuid4()), "never-observed")["accounts"][0]
+    third.update(currency="GBP", product="missing", cash_account_type="CACC")
+    eb.attach(conn, "Example Bank", "ES", dict(consent, accounts=accounts + [third]))
+    missing = next(r for r in reads.networth(conn, date(2026, 1, 4))["other_currencies"] if r["currency"] == "GBP")
+    assert missing["balance"] is None and missing["as_of"] is None
+    assert next(r for r in reports.forecast_accounts(conn)["other_currencies"] if r["currency"] == "GBP")["available"] is None
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    with db.connect_readonly(Path(path)) as reader:
+        foreign = next(r for r in reads.networth(reader, date(2026, 1, 4))["other_currencies"] if r["currency"] == "EUR")
+        assert foreign["stale"] and foreign["as_of"] == instant
+
+
+def test_v29_balance_dates_upgrade_from_independent_snapshots(tmp_path):
+    from uuid import uuid4
+    path = tmp_path / "upgrade.db"
+    conn = db.connect(path)
+    eb.attach(conn, "Example Bank", "ES", session(str(uuid4())))
+    aid = conn.execute("SELECT account_id FROM accounts").fetchone()[0]
+    with conn:
+        conn.execute("UPDATE accounts SET current_balance=0, available_balance=9")
+        conn.executemany("INSERT INTO balance_snapshots(account_id,date,current,available,iso_currency) "
+                         "VALUES(?,?,?,?,'EUR')", [(aid, "2025-06-01", 0, None), (aid, "2025-06-03", None, 9)])
+        conn.execute("DROP TABLE ais_balance_state")
+        conn.execute("PRAGMA user_version=29")
+    conn.close()
+    with db.connect(path) as migrated:
+        assert db.ais_balance_state(migrated)[aid] == {
+            "booked_as_of": "2025-06-01", "available_as_of": "2025-06-03",
+            "retained_booked": True, "retained_available": True}

@@ -188,7 +188,13 @@ def attach(conn, bank, country, session, *, renew=None, new_connection=False):
                          "uid=excluded.uid,valid_until=excluded.valid_until,revision=ais_accounts.revision+1", (aid, uid, until))
         if prior - seen and seen - prior:
             raise Error("Renewal replaced an unidentified account. Reconnect including the original accounts before adding new ones.")
+        conn.executemany("INSERT INTO ais_balance_state(account_id) VALUES(?) ON CONFLICT(account_id) DO UPDATE SET "
+                         "booked_observed=0,available_observed=0", [(a,) for a in prior | seen])
         conn.executemany("UPDATE ais_accounts SET uid=NULL WHERE account_id=?", [(a,) for a in prior - seen])
+        if prior:
+            conn.execute("UPDATE items SET error_message='Renewed consent: balances await refresh.' "
+                         "WHERE item_id=? AND EXISTS(SELECT 1 FROM accounts WHERE item_id=? AND "
+                         "(current_balance IS NOT NULL OR available_balance IS NOT NULL))", (item, item))
 
 
 def connect_command(args):
@@ -321,6 +327,8 @@ def sync(conn, item):
         added = modified = skipped = incomplete = 0
         with conn:
             ts = db.now()
+            incomplete += conn.execute("SELECT COUNT(*) FROM ais_accounts s JOIN accounts a USING(account_id) "
+                                       "WHERE a.item_id=? AND s.uid IS NULL", (item,)).fetchone()[0]
             for account, (current, available, entries, omitted) in payloads:
                 aid = account["account_id"]
                 changed = conn.execute("UPDATE ais_accounts SET revision=revision+1 "
@@ -330,6 +338,10 @@ def sync(conn, item):
                     raise Error("Another sync or consent update finished first. Retry.")
                 if current is None or (available is None and account["available_balance"] is not None):
                     incomplete += 1
+                conn.execute("UPDATE ais_balance_state SET booked_as_of=COALESCE(?,booked_as_of),"
+                             "available_as_of=COALESCE(?,available_as_of),booked_observed=?,available_observed=? "
+                             "WHERE account_id=?", (ts if current is not None else None, ts if available is not None else None,
+                                                   current is not None, available is not None, aid))
                 if current is not None or available is not None:
                     conn.execute("UPDATE accounts SET current_balance=COALESCE(?,current_balance),"
                                  "available_balance=COALESCE(?,available_balance),"
@@ -344,8 +356,8 @@ def sync(conn, item):
                 if not known_type:
                     # Older AIS imports supplied deposit hints even for cards and unknown account types.
                     conn.execute("UPDATE transactions SET pfc_primary=NULL,pfc_detailed=NULL WHERE account_id=? "
-                                 "AND source='enablebanking' AND pfc_primary=? AND pfc_detailed=?",
-                                 (aid, *classify.INCOME_HINT))
+                                 "AND source='enablebanking' AND pfc_primary=?",
+                                 (aid, classify.INCOME_HINT[0]))
                 for tid, (day, amount, currency, name) in entries.items():
                     previous = conn.execute("SELECT date,amount,iso_currency,name FROM transactions "
                                             "WHERE transaction_id=?", (tid,)).fetchone()
@@ -354,7 +366,7 @@ def sync(conn, item):
                     if previous is not None and tuple(previous)[:3] != (day, amount, currency):
                         raise Error("A booked entry reference changed date, amount or currency. Import paused.")
                     hint = classify.inflow_hint(name, account["type"], amount)
-                    if not known_type and hint == classify.INCOME_HINT:
+                    if not known_type and hint[0] == classify.INCOME_HINT[0]:
                         hint = (None, None)
                     added += previous is None
                     modified += previous is not None

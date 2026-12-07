@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 29  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 30  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -1024,6 +1024,36 @@ def _v29_enablebanking(conn: sqlite3.Connection) -> None:
         conn.execute("RELEASE ais_schema")
 
 
+def _v30_ais_balances(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS ais_balance_state (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(account_id),
+        booked_as_of TEXT, available_as_of TEXT,
+        booked_observed INTEGER NOT NULL DEFAULT 0, available_observed INTEGER NOT NULL DEFAULT 0)""")
+    # Older snapshots prove a day, never a time or continued access after renewal.
+    conn.execute("""INSERT OR IGNORE INTO ais_balance_state(account_id, booked_as_of, available_as_of)
+                    SELECT a.account_id, MAX(CASE WHEN b.current IS NOT NULL THEN b.date END),
+                           MAX(CASE WHEN b.available IS NOT NULL THEN b.date END)
+                    FROM ais_accounts a LEFT JOIN balance_snapshots b USING(account_id) GROUP BY a.account_id""")
+
+
+def ais_balance_state(conn: sqlite3.Connection) -> dict:
+    """Non-secret observation metadata shared by dashboard, forecasts and read-only tools."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 29:
+        return {}
+    if version == 29:  # Read-only callers can open a database before its first writable upgrade.
+        rows = conn.execute("""SELECT a.account_id, NULL, NULL, a.current_balance IS NOT NULL,
+                               a.available_balance IS NOT NULL FROM accounts a JOIN ais_accounts USING(account_id)""")
+    else:
+        rows = conn.execute("""SELECT a.account_id, s.booked_as_of, s.available_as_of,
+                               a.current_balance IS NOT NULL AND NOT s.booked_observed,
+                               a.available_balance IS NOT NULL AND NOT s.available_observed
+                               FROM ais_balance_state s JOIN accounts a USING(account_id)""")
+    return {aid: {"booked_as_of": booked, "available_as_of": available,
+                  "retained_booked": bool(rb), "retained_available": bool(ra)}
+            for aid, booked, available, rb, ra in rows}
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     before = conn.execute("PRAGMA user_version").fetchone()[0]
     with conn:
@@ -1073,6 +1103,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
             _v24_schema(conn)
         _v25_pdf(conn)    # idempotent: pdf_templates, and imports.kind gains 'pdf'
         _v29_enablebanking(conn)
+        if before < 30:
+            _v30_ais_balances(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

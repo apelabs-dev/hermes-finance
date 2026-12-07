@@ -11,7 +11,7 @@ from typing import Any, Iterable, Sequence
 
 from . import config, insights
 from .money import money
-from .db import blocked_duplicates, slots_used
+from .db import ais_balance_state, blocked_duplicates, slots_used
 
 
 def connection_labels(conn: sqlite3.Connection) -> dict[str, str]:
@@ -35,6 +35,7 @@ def status(conn: sqlite3.Connection) -> dict[str, Any]:
     policy = set(insights.excluded_accounts(conn))
     labels = connection_labels(conn)
     items = []
+    observations = ais_balance_state(conn)
     for it in conn.execute("SELECT * FROM v_items ORDER BY created_at"):
         item = dict(it)
         item["connection_label"] = labels.get(it["item_id"]) or item["institution_name"] or item["institution_id"]
@@ -45,6 +46,7 @@ def status(conn: sqlite3.Connection) -> dict[str, Any]:
                FROM accounts WHERE item_id=? ORDER BY type, name""", (it["item_id"],))]
         item["excluded_account_count"] = 0
         for a in item["accounts"]:
+            a.update(observations.get(a["account_id"], {}))
             a["excluded"] = a["account_id"] in policy
             item["excluded_account_count"] += 1 if a["excluded"] else 0
         total = conn.execute(
@@ -137,6 +139,8 @@ def status_text(s: dict[str, Any]) -> str:
                 f"    {account_name(a['name'], a['mask']) or '?'} ••{a['mask'] or '----'}  {a['type']}/{a['subtype']}  "
                 f"current {money(a['current_balance'], currency=a['iso_currency'])}  "
                 f"available {money(a['available_balance'], currency=a['iso_currency'])}"
+                + (f"  booked carried from {a['booked_as_of'] or 'unknown date'}" if a.get("retained_booked") else "")
+                + (f"  available carried from {a['available_as_of'] or 'unknown date'}" if a.get("retained_available") else "")
                 + (f"  limit {money(a['credit_limit'], currency=a['iso_currency'])}"
                    if a["credit_limit"] is not None else "")
                 + ("  left out by the account policy" if a.get("excluded") else "")

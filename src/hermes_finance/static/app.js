@@ -1911,13 +1911,14 @@
   }
   const unreachable = () => [[spHead('bad', 'alert', 'Couldn’t reach Plaid', 'Nothing changed; try again in a minute.')], {}];
   function resultView(r) {  // [the panel's content, its options] for a sync's answer
+    const ais = r.enablebanking || [];
+    const attention = ais.some((bank) => !bank.ok || bank.partial);
+    const [kids, options] = syncSummary(r, attention);
+    for (const bank of ais) kids.push(h('p', {class: bank.ok ? 'spsum' : 'spsum bad'}, bank.message));
+    return [kids, attention ? {...options, brief: false} : options];
+  }
+  function syncSummary(r, attention) {
     if (!r.banks) return [[spLine('mut', 'info', r.message)], {brief: true}];
-    if (r.enablebanking && r.enablebanking.some((bank) => !bank.ok)) {
-      return [[spHead('warn', 'alert', 'Bank sync needs attention', r.message)], {}];
-    }
-    if (r.enablebanking && r.enablebanking.some((bank) => bank.partial) && r.ok) {
-      return [[spHead('warn', 'alert', 'Partial bank sync', r.message)], {}];
-    }
     if (r.unreachable) return unreachable();
     const c = r.changes;
     const bad = r.items.filter((it) => !it.ok);
@@ -1949,7 +1950,8 @@
       if (sf) kids.push(sfLine());
       return [kids, {}];
     }
-    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
+    const title = attention ? (r.ok ? 'Partial bank sync' : 'Bank sync needs attention') : 'Synced just now';
+    const kids = [spHead(attention ? 'warn' : 'ok', attention ? 'alert' : 'check', title, ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
       : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`)];
     if (sf && !sf.ok) {  // Plaid may have synced: say which provider failed, and what it changed
       const failed = [spHead('warn', 'alert', 'Couldn’t sync SimpleFIN', sf.message), sfLine()];
@@ -1957,10 +1959,9 @@
       return [failed, {}];
     }
     if (sf) kids.push(sfLine());
-    for (const bank of r.enablebanking || []) kids.push(h('p', {class: 'spsum'}, bank.message));
     const spend = c.new_spend || [];
     const more = c.new_more || {};
-    if (!counts && !c.balances.length && !(sf && (sf.added || sf.modified || sf.removed))) {  // nothing new: closes itself
+    if (!attention && !counts && !c.balances.length && !(sf && (sf.added || sf.modified || sf.removed))) {  // nothing new: closes itself
       kids.push(h('p', {class: 'spsum'}, r.previous_sync ? `Nothing new since ${syncLabel(r.previous_sync)}.` : 'Nothing new.'));
       return [kids, {brief: true, foot: askFoot(r.refresh)}];
     }
@@ -4134,7 +4135,7 @@
     const used = credit && a.current && util != null ? Math.round(util * 100) : null;
     const facts = [...payments.map((e) => ({text: `${money2(e.amount)} payment on its way`, dataset: {transit: e.transaction_id}})),
       used != null && !payments.length ? `${used}% of ${money(a.limit)}` : null];
-    const rest = [a.booked_as_of ? `Booked balance as of ${fmtDate(a.booked_as_of.slice(0, 10), true)}` : null,
+    const rest = [a.booked_as_of ? `${a.retained_booked ? 'Carried forward · observed' : 'Booked balance observed'} ${fmtDate(a.booked_as_of.slice(0, 10), true)}` : a.retained_booked ? 'Carried forward · date unknown' : null,
       used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
       credit ? a.current ? util != null ? null : 'Credit card' : 'No balance' : sub].filter(Boolean).join(' · ');
     const row = h('div', {class: 'li acct r2', dataset: {account: a.account_id}}, ia(inst, '', null, instId),
@@ -4418,16 +4419,17 @@
     const foreign = nw.foreign || [];
     if (foreign.length) {
       const totals = {};
-      for (const a of foreign) totals[a.currency] = (totals[a.currency] || 0) + (a.signed || 0);
+      for (const a of foreign) if (a.signed != null) totals[a.currency] = (totals[a.currency] || 0) + (a.signed || 0);
       const rows = foreign.map((a) => h('div', {class: 'account-entry'}, h('div', {class: 'li acct r2'},
         ia(a.institution || a.name, 's'),
         h('span', {class: 'grow'}, h('b', {class: 'nmrow'},
           h('span', {class: 'nm', title: a.name || ''}, acctName(a.name) || 'Account'),
           h('span', {class: 'tag'}, a.currency)),
           h('span', {class: 'meta2'}, h('span', {class: 'mt'},
-            [a.mask ? `••${a.mask}` : null, a.subtype, a.institution].filter(Boolean).join(' · ')))),
+            [a.mask ? `••${a.mask}` : null, a.subtype, a.institution,
+              a.retained_booked ? `Carried forward · ${a.booked_as_of ? fmtDate(a.booked_as_of.slice(0, 10), true) : 'date unknown'}` : null].filter(Boolean).join(' · ')))),
         h('span', {class: 'rt'}, h('span', {class: 'amt v'},
-          moneyIn(a.currency, a.signed == null ? a.balance : a.signed, true))))));
+          a.balance == null ? '—' : moneyIn(a.currency, a.signed == null ? a.balance : a.signed, true))))));
       const sec = card({cls: 'acctgrp', title: 'Other currencies', icon: 'globe', rgb: '155,162,182',
         extra: h('small', {}, `${foreign.length} · `, h('b', {class: 'v', style: {color: 'var(--fg)'}},
           Object.keys(totals).sort().map((c) => moneyIn(c, totals[c], true)).join(' · ')))}, rows);
