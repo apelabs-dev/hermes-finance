@@ -124,31 +124,32 @@ does not duplicate it.
 
 ## GitHub setup (operator only)
 
-Default authentication is `GITHUB_TOKEN`, with workflow-scoped `contents: write`
-and `pull-requests: write`. In repository Settings → Actions → General → Workflow
-permissions enable **Allow GitHub Actions to create and approve pull requests**.
-An organization policy may prevent changing it. Operator commands (never part of
-export or sync):
+A pull request opened with `GITHUB_TOKEN` gets its CI queued, but GitHub holds the
+run until a maintainer approves it. To avoid that, the release workflow mints a
+short-lived GitHub App installation token with `actions/create-github-app-token`
+and passes it to release-please; the release PR then gets normal CI with no
+approval. The workflow's built-in token has `permissions: {}`, so the
+"Allow GitHub Actions to create and approve pull requests" setting is not needed.
+
+The App needs Contents, Pull requests and Issues read/write on this repository.
+The token step requests exactly those three permissions. Store the App's Client
+ID (not its numeric App ID) as the repository variable `RELEASE_APP_CLIENT_ID`.
+Store its private key only as a secret of the `release` environment, and limit
+that environment's deployment branches to `main`, so no other branch's workflow
+can read the key. Keep no repository-level copy of the key. Operator commands
+(never part of export or sync):
 
 ```sh
-gh api repos/<owner>/hermes-finance/actions/permissions/workflow
-gh api --method PUT repos/<owner>/hermes-finance/actions/permissions/workflow -F can_approve_pull_request_reviews=true
-```
-
-PRs created using `GITHUB_TOKEN` do not trigger other workflows, so the release
-workflow mints a short-lived GitHub App installation token with
-`actions/create-github-app-token` and passes it to release-please. The release PR
-then gets normal CI without a manual approval. An operator stores the App ID as the
-repository variable `RELEASE_APP_ID` and its private key as the secret
-`RELEASE_APP_PRIVATE_KEY`, and installs the App with Contents, Pull requests and
-Issues read/write access:
-
-```sh
-gh variable set RELEASE_APP_ID --repo <owner>/hermes-finance --body <app-id>
-gh secret set RELEASE_APP_PRIVATE_KEY --repo <owner>/hermes-finance < <private-key.pem>
+gh api -X PUT repos/<owner>/hermes-finance/environments/release \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/<owner>/hermes-finance/environments/release/deployment-branch-policies -f name=main -f type=branch
+gh variable set RELEASE_APP_CLIENT_ID --repo <owner>/hermes-finance --body <client-id>
+gh secret set RELEASE_APP_PRIVATE_KEY --env release --repo <owner>/hermes-finance < <private-key.pem>
 ```
 
 Never put the key in a command argument or log. If the token step fails, the release
 workflow fails instead of silently falling back to `GITHUB_TOKEN`; do not merge a
-release PR whose CI did not run. No settings, secrets, pushes, tags or releases are
-changed by local implementation tests.
+release PR whose CI did not run. After changing the setup, check that the next
+release PR starts CI without a manual approval. No settings, secrets, pushes, tags
+or releases are changed by local implementation tests.

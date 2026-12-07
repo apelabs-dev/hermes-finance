@@ -159,6 +159,13 @@ def test_release_config_and_all_version_updaters():
     assert re.search(r'actions/create-github-app-token@[0-9a-f]{40}', workflow)
     assert 'token: ${{ steps.app-token.outputs.token }}' in workflow
     assert 'secrets.GITHUB_TOKEN' not in workflow and 'secrets.RELEASE_PLEASE_TOKEN' not in workflow
+    # The built-in token gets no grants and the App key is read only from the main-only release environment.
+    assert re.search(r'^permissions: \{\}$', workflow, re.M)
+    assert re.search(r'^    environment: release$', workflow, re.M)
+    assert "github.ref == 'refs/heads/main'" in workflow
+    assert 'client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}' in workflow and 'app-id:' not in workflow
+    for grant in ('contents', 'pull-requests', 'issues'):
+        assert 'permission-{}: write'.format(grant) in workflow
 
 
 def test_readme_pngs_and_capture_dependencies():

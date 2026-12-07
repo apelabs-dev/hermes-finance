@@ -5,9 +5,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+# The built-in token gets nothing: every write goes through the GitHub App installation token below.
+permissions: {}
 
 concurrency:
   group: release-please-${{ github.ref }}
@@ -16,14 +15,16 @@ concurrency:
 jobs:
   release:
     # Never in the private development repository: it would open release PRs against development history.
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
+    # The App private key lives only in this environment, which deploys from main alone.
+    environment: release
     runs-on: ubuntu-latest
     steps:
       - name: Mint release app token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
