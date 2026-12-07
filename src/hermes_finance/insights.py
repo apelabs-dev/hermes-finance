@@ -1413,7 +1413,11 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
     for a in [*conn.execute(
             f"""SELECT a.account_id, a.name, a.official_name, a.mask, a.type, a.subtype, a.current_balance,
                       a.available_balance, a.credit_limit, a.iso_currency, i.item_id, i.institution_name,
-                      i.institution_id, i.status, i.error_code
+                      i.institution_id, i.status, i.error_code,
+                      CASE WHEN i.provider='enablebanking' AND a.current_balance IS NOT NULL
+                           THEN a.updated_at END AS booked_as_of,
+                      (i.provider='enablebanking' AND i.error_message IS NOT NULL
+                       AND a.current_balance IS NOT NULL AND a.updated_at < i.last_sync_at) AS retained_booked
                FROM accounts a JOIN items i ON i.item_id = a.item_id
                WHERE i.removed_at IS NULL AND {account_policy_sql("a")}
                ORDER BY i.created_at, a.type, a.name"""),
@@ -1421,12 +1425,14 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
         bal = a["current_balance"] or 0.0
         signed = bal if a["type"] in ASSET_TYPES else -bal if a["type"] in DEBT_TYPES else None
         code = (a["iso_currency"] or "").strip().upper() or display
+        booked_as_of = a["booked_as_of"] if "booked_as_of" in a.keys() else None
+        retained = bool(booked_as_of and a["retained_booked"])
         if code != display:   # D2: never converted, never added to the one-number totals
             foreign.append({"id": a["account_id"], "source": "plaid", "name": a["name"], "mask": a["mask"],
                             "institution": a["institution_name"] or a["institution_id"], "type": a["type"],
                             "subtype": a["subtype"], "group": GROUP_OF_TYPE.get(a["type"]),
                             "balance": bal, "current": bal, "signed": None if signed is None else _r(signed),
-                            "currency": code, "as_of": None, "stale": False})
+                            "currency": code, "as_of": booked_as_of, "stale": retained})
             continue
         if a["type"] in groups:
             groups[a["type"]] += bal
@@ -1440,6 +1446,7 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
             "account_id": a["account_id"], "name": a["name"], "official_name": a["official_name"],
             "mask": a["mask"], "type": a["type"], "subtype": a["subtype"],
             "current": a["current_balance"], "available": a["available_balance"], "limit": a["credit_limit"],
+            **({"booked_as_of": booked_as_of, "retained_booked": retained} if booked_as_of else {}),
             "iso_currency": a["iso_currency"], "currency": code, "signed": None if signed is None else _r(signed)})
     manual_by_kind: dict[str, float] = defaultdict(float)
     manual_counts: dict[str, int] = defaultdict(int)
@@ -1556,6 +1563,7 @@ def net_worth_history(conn: sqlite3.Connection, excluded: Iterable[str] = (),
         f"""SELECT s.date, s.account_id, s.current, a.type FROM balance_snapshots s
            JOIN accounts a ON a.account_id = s.account_id JOIN items i ON i.item_id = a.item_id
            WHERE i.removed_at IS NULL AND a.type IN ('depository', 'investment', 'credit', 'loan')
+             AND (i.provider <> 'enablebanking' OR s.current IS NOT NULL)
              AND {currency_is_sql(display, "s.iso_currency", "a.iso_currency")}
            ORDER BY s.date""").fetchall()
     alp = [r for r in alpaca.history_rows(conn)

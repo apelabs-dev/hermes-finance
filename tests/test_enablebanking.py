@@ -337,7 +337,9 @@ def test_history_window_transport(conn, monkeypatch, error, expected_calls):
     import jwt
     from hermes_finance import config
     uid = str(uuid4())
-    eb.attach(conn, "Example Bank", "ES", session(uid))
+    consent = session(uid)
+    consent["accounts"][0]["cash_account_type"] = "CACC"
+    eb.attach(conn, "Example Bank", "ES", consent)
     monkeypatch.setattr(config, "hermes_credentials", lambda: True)
     monkeypatch.setattr(config, "hermes_value", lambda _: "synthetic")
     monkeypatch.setattr(jwt, "encode", lambda *a, **kw: "mock-signature")
@@ -396,3 +398,105 @@ def test_missing_and_multicurrency_balances(conn, monkeypatch, currency):
     assert eb.sync(conn, item)["partial"]
     assert tuple(conn.execute("SELECT current_balance,available_balance FROM accounts").fetchone()) == (20, 0)
     assert tuple(conn.execute("SELECT current,available FROM balance_snapshots").fetchone()) == (20, 0)
+
+
+def test_available_only_keeps_booked_date_and_history(conn, monkeypatch):
+    from datetime import date
+    from uuid import uuid4
+    from hermes_finance import insights, portfolio
+
+    consent = session(str(uuid4()))
+    consent["accounts"][0].update(cash_account_type="LOAN", currency="USD")
+    eb.attach(conn, "Example Bank", "ES", consent)
+    item, = eb.items(conn)
+    class Day(date):
+        day_number = 1
+        @classmethod
+        def today(cls):
+            return cls(2026, 1, cls.day_number)
+    monkeypatch.setattr(eb, "date", Day)
+    monkeypatch.setattr(db, "now", lambda: Day.today().isoformat() + "T12:00:00Z")
+    rows = [{"balance_type": "CLBD", "balance_amount": {"currency": "USD", "amount": "-25"}}]
+    monkeypatch.setattr(eb, "request", lambda *a, **kw: {"balances": rows, "transactions": []})
+    assert not eb.sync(conn, item)["partial"]
+    booked = db.now()
+    Day.day_number = 2
+    rows[:] = [{"balance_type": "ITAV", "balance_amount": {"currency": "USD", "amount": "9"}}]
+    assert eb.sync(conn, item)["partial"]
+    assert tuple(conn.execute("SELECT current_balance,available_balance,updated_at FROM accounts").fetchone()) == (25, 9, booked)
+    worth = insights.net_worth(conn)
+    assert worth["institutions"][0]["accounts"][0]["booked_as_of"] == booked
+    assert worth["institutions"][0]["accounts"][0]["retained_booked"]
+    assert worth["debts"] == 25
+    assert [p["date"] for p in worth["history"]] == ["2026-01-01"]
+    assert portfolio.debt(conn, Day.today())["loans"][0]["updated_at"] == booked
+    rows.append({"balance_type": "CLBD", "balance_amount": {"currency": "USD", "amount": "-20"}})
+    assert not eb.sync(conn, item)["partial"]
+    assert insights.net_worth(conn)["institutions"][0]["accounts"][0]["booked_as_of"] == db.now()
+
+
+@pytest.mark.parametrize("kind", ["CARD", "unrecognized"])
+def test_ambiguous_credit_has_no_default_income(conn, monkeypatch, kind):
+    from uuid import uuid4
+    consent = session(str(uuid4()))
+    consent["accounts"][0]["cash_account_type"] = kind
+    eb.attach(conn, "Example Bank", "ES", consent)
+    txn = {"entry_reference": "credit", "booking_date": "2026-03-05", "status": "BOOK",
+           "credit_debit_indicator": "CRDT", "transaction_amount": {"currency": "EUR", "amount": "12"}}
+    monkeypatch.setattr(eb, "request", lambda *a, **kw: {"balances": [], "transactions": [txn]})
+    assert eb.sync(conn, eb.items(conn)[0])["added"] == 1
+    assert conn.execute("SELECT pfc_primary FROM transactions").fetchone()[0] is None
+    assert not conn.execute("SELECT * FROM classifications").fetchall()
+    from hermes_finance import classify
+    conn.execute("UPDATE transactions SET pfc_primary=?,pfc_detailed=?", classify.INCOME_HINT)
+    classify.apply(conn)
+    assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "plaid"
+    assert eb.sync(conn, eb.items(conn)[0])["added"] == 0
+    assert not conn.execute("SELECT * FROM classifications").fetchall()
+    classify.add_rule(conn, "name", "Bank transaction", "Groceries")
+    eb.sync(conn, eb.items(conn)[0])
+    assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "rule"
+    conn.execute("UPDATE classifications SET source='user'")
+    eb.sync(conn, eb.items(conn)[0])
+    assert conn.execute("SELECT source FROM classifications").fetchone()[0] == "user"
+
+
+@pytest.mark.parametrize("http_error", [False, True])
+def test_decoder_failure_is_redacted(conn, monkeypatch, http_error):
+    import io
+    import jwt
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+    from uuid import uuid4
+    from hermes_finance import config
+
+    from types import SimpleNamespace
+    from hermes_finance import syncnow
+    good_uid = str(uuid4())
+    eb.attach(conn, "Example Bank", "ES", session(str(uuid4())))
+    good = session(good_uid, "independent")
+    good["aspsp"]["name"] = "Another Bank"
+    eb.attach(conn, "Another Bank", "ES", good, new_connection=True)
+    monkeypatch.setenv("HERMES_ENABLEBANKING", "on")
+    monkeypatch.setattr(config, "hermes_credentials", lambda: True)
+    monkeypatch.setattr(config, "hermes_value", lambda _: "fixture")
+    monkeypatch.setattr(jwt, "encode", lambda *a, **kw: "fixture")
+    class Opener:
+        def open(self, req, timeout):
+            if req.full_url.endswith("/balances"):
+                return io.BytesIO(b'{"balances":[]}')
+            if good_uid in req.full_url:
+                return io.BytesIO(b'{"transactions":[]}')
+            if http_error:
+                raise HTTPError(req.full_url, 422, "", {}, io.BytesIO(b"fixture"))
+            return io.BytesIO(b"fixture")
+    monkeypatch.setattr(eb, "build_opener", lambda _: Opener())
+    parse = eb.json.loads
+    failure = Mock(side_effect=RecursionError("internal fixture detail"))
+    def decode(raw):
+        return failure() if raw == b"fixture" else parse(raw)
+    monkeypatch.setattr(eb, "json", SimpleNamespace(loads=decode, dumps=eb.json.dumps))
+    result = syncnow.run(conn, lambda: pytest.fail("Unexpected Plaid request"))
+    assert not result["ok"] and result["synced"] == 1 and result["banks"] == 2
+    assert "fixture" not in result["message"]
+    failure.assert_called_once()

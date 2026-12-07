@@ -75,12 +75,12 @@ def request(path, *, body=None, query=None):
             try:
                 with exc:
                     detail = json.loads(exc.read(8192))
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 detail = None
             if isinstance(detail, dict) and detail.get("error") == "WRONG_TRANSACTIONS_PERIOD":
                 raise WrongTransactionsPeriod("The bank rejected the transaction period.") from None
         raise Error(f"Enable Banking returned HTTP {exc.code}. Check consent and request limits.") from None
-    except (KeyError, OSError, ValueError, URLError, jwt.PyJWTError):
+    except (KeyError, OSError, ValueError, RecursionError, URLError, jwt.PyJWTError):
         raise Error("Check Enable Banking configuration, connectivity and response format.") from None
 
 
@@ -332,13 +332,20 @@ def sync(conn, item):
                     incomplete += 1
                 if current is not None or available is not None:
                     conn.execute("UPDATE accounts SET current_balance=COALESCE(?,current_balance),"
-                                 "available_balance=COALESCE(?,available_balance),updated_at=? WHERE account_id=?",
-                                 (current, available, ts, aid))
+                                 "available_balance=COALESCE(?,available_balance),"
+                                 "updated_at=CASE WHEN ? IS NULL THEN updated_at ELSE ? END WHERE account_id=?",
+                                 (current, available, current, ts, aid))
                     conn.execute("INSERT INTO balance_snapshots(account_id,date,current,available,iso_currency) "
                                  "VALUES(?,?,?,?,?) ON CONFLICT(account_id,date) DO UPDATE SET "
                                  "current=COALESCE(excluded.current,balance_snapshots.current),"
                                  "available=COALESCE(excluded.available,balance_snapshots.available)",
                                  (aid, date.today().isoformat(), current, available, account["iso_currency"]))
+                known_type = account["type"] in ("depository", "loan", "credit")
+                if not known_type:
+                    # Older AIS imports supplied deposit hints even for cards and unknown account types.
+                    conn.execute("UPDATE transactions SET pfc_primary=NULL,pfc_detailed=NULL WHERE account_id=? "
+                                 "AND source='enablebanking' AND pfc_primary=? AND pfc_detailed=?",
+                                 (aid, *classify.INCOME_HINT))
                 for tid, (day, amount, currency, name) in entries.items():
                     previous = conn.execute("SELECT date,amount,iso_currency,name FROM transactions "
                                             "WHERE transaction_id=?", (tid,)).fetchone()
@@ -346,6 +353,9 @@ def sync(conn, item):
                         continue
                     if previous is not None and tuple(previous)[:3] != (day, amount, currency):
                         raise Error("A booked entry reference changed date, amount or currency. Import paused.")
+                    hint = classify.inflow_hint(name, account["type"], amount)
+                    if not known_type and hint == classify.INCOME_HINT:
+                        hint = (None, None)
                     added += previous is None
                     modified += previous is not None
                     conn.execute("INSERT INTO transactions(transaction_id,item_id,account_id,date,amount,iso_currency,"
@@ -353,7 +363,7 @@ def sync(conn, item):
                                  "ON CONFLICT(transaction_id) DO UPDATE SET name=excluded.name,amount=excluded.amount,"
                                  "date=excluded.date,iso_currency=excluded.iso_currency,pfc_primary=excluded.pfc_primary,"
                                  "pfc_detailed=excluded.pfc_detailed,updated_at=excluded.updated_at",
-                                 (tid, item, aid, day, amount, currency, name, *classify.inflow_hint(name, account["type"], amount), ts, ts))
+                                 (tid, item, aid, day, amount, currency, name, *hint, ts, ts))
                 skipped += omitted
             classify.apply(conn)
             warning = f"Partial sync: incomplete balances for {incomplete} account(s)." if incomplete else ""

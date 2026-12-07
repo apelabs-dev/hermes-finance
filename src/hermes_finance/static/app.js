@@ -1782,13 +1782,14 @@
   function renderSync(d) {  // the header's status (and on a phone its copy under the page title)
     const active = d.items.filter((it) => !it.removed_at);
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
-    const dot = `dot ${!active.length ? '' : broken.length ? 'bad' : 'ok'}`;
+    const partial = active.some((it) => it.provider === 'enablebanking' && it.error_message);
+    const dot = `dot ${!active.length ? '' : broken.length ? 'bad' : partial ? 'warn' : 'ok'}`;
     $('syncdot').className = dot;
     $('syncdot2').className = dot;
     $('syncbox').title = broken.length ? `${plural(broken.length, 'connection')} need${broken.length === 1 ? 's' : ''} attention`
-      : 'All connections healthy';
+      : partial ? 'Incomplete bank balances' : 'All connections healthy';
     const fresh = d.last_sync && Date.now() - new Date(d.last_sync).getTime() < 6e4;
-    $('sync').textContent = d.last_sync ? `Synced ${fresh ? 'just now' : syncLabel(d.last_sync)}` : 'Not synced yet';
+    $('sync').textContent = partial ? 'Partial bank sync' : d.last_sync ? `Synced ${fresh ? 'just now' : syncLabel(d.last_sync)}` : 'Not synced yet';
     $('sync2').textContent = $('sync').textContent;
   }
 
@@ -1913,6 +1914,9 @@
     if (!r.banks) return [[spLine('mut', 'info', r.message)], {brief: true}];
     if (r.enablebanking && r.enablebanking.some((bank) => !bank.ok)) {
       return [[spHead('warn', 'alert', 'Bank sync needs attention', r.message)], {}];
+    }
+    if (r.enablebanking && r.enablebanking.some((bank) => bank.partial) && r.ok) {
+      return [[spHead('warn', 'alert', 'Partial bank sync', r.message)], {}];
     }
     if (r.unreachable) return unreachable();
     const c = r.changes;
@@ -4130,7 +4134,8 @@
     const used = credit && a.current && util != null ? Math.round(util * 100) : null;
     const facts = [...payments.map((e) => ({text: `${money2(e.amount)} payment on its way`, dataset: {transit: e.transaction_id}})),
       used != null && !payments.length ? `${used}% of ${money(a.limit)}` : null];
-    const rest = [used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
+    const rest = [a.booked_as_of ? `Booked balance as of ${fmtDate(a.booked_as_of.slice(0, 10), true)}` : null,
+      used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
       credit ? a.current ? util != null ? null : 'Credit card' : 'No balance' : sub].filter(Boolean).join(' · ');
     const row = h('div', {class: 'li acct r2', dataset: {account: a.account_id}}, ia(inst, '', null, instId),
       h('span', {class: 'grow'},
@@ -4280,6 +4285,7 @@
     const nw = d.net_worth;
     const later = [];
     const stale = d.manual.filter((m) => m.stale);
+    const retained = nw.institutions.flatMap((bank) => bank.accounts).filter((a) => a.retained_booked && a.signed != null);
     // In Custom a group it leaves out entirely stays listed with its total, dimmed, "Not counted" in place of its share;
     // a group it counts in part shows the counted total and "N of M counted". The shares are of the mode's own assets /
     // debts.
@@ -4324,7 +4330,8 @@
     const transit = h('div');
     const groups = h('div', {style: {'margin-top': '14px'}});
     const worth = card({cls: `s2${nw.history.length >= 2 ? ' grow' : ''}`, title: 'Net worth', icon: 'landmark', rgb: RGB.ok, extra: [nwSeg(), what]},
-      h('div', {class: 'herohead'}, big, stale.length ? pill('warn sm', 'clock', `${plural(stale.length, 'balance')} to update`) : null),
+      h('div', {class: 'herohead'}, big, retained.length ? pill('warn sm', 'clock', `${plural(retained.length, 'booked balance')} carried forward`) : null,
+        stale.length ? pill('warn sm', 'clock', `${plural(stale.length, 'balance')} to update`) : null),
       note, split, ownowe, transit, groups, trend);
     let drawn = false;
     nwView('accounts', worth, () => {
