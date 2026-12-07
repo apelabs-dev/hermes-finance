@@ -787,18 +787,50 @@ def test_ask_outcome_is_separate_from_imports(mixed_bank_site, monkeypatch, ask_
         assert result["enablebanking"][0]["partial"]
 
 
+def prepare_ask_during_cooldown(s, monkeypatch, ask_fails):
+    assert any(path == "/transactions/sync" for path, _ in s.fake.calls)
+    assert s.conn.execute("SELECT COUNT(*) FROM transactions WHERE source='enablebanking'").fetchone()[0] == 0
+    s.fake.calls.clear()
+    mixed_outage(s, monkeypatch, False)
+    if not ask_fails:
+        s.fake.mode = "sync"
+    monkeypatch.setattr(syncnow, "clock", lambda: MORNING + timedelta(seconds=10))
+
+
+def assert_refresh_only_and_ais_row(s):
+    assert s.fake.calls
+    assert {path for path, _ in s.fake.calls} == {"/transactions/refresh"}
+    assert {item for _, item in s.fake.calls} == {item for item, _, _ in sync_scene.BANKS}
+    rows = s.conn.execute("SELECT date, amount, iso_currency FROM transactions WHERE source='enablebanking'").fetchall()
+    assert [tuple(row) for row in rows] == [("2026-03-05", 12, "EUR")]
+
+
+@pytest.mark.parametrize("ask_fails", [False, True])
+def test_ask_imports_ais_during_plaid_cooldown(mixed_bank_site, monkeypatch, ask_fails):
+    s = mixed_bank_site
+    at_morning(monkeypatch)
+    assert syncnow.run(s.conn, s.fake.client)["ok"]
+    prepare_ask_during_cooldown(s, monkeypatch, ask_fails)
+    result = syncnow.run(s.conn, s.fake.client, refresh=True)
+    assert_refresh_only_and_ais_row(s)
+    assert len(result["waiting"]) == 8 and result["items"] == []
+    assert len(result["refresh_requested"]) == (0 if ask_fails else 8)
+    assert len(result["refresh_failed"]) == (8 if ask_fails else 0)
+    assert result["enablebanking"][0]["partial"] and result["enablebanking"][0]["added"] == 1
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in result["note"]
+
+
 @chrome_only
 @pytest.mark.parametrize("ask_fails", [False, True])
 def test_ask_keeps_ais_import_and_warning(chrome, mixed_bank_site, monkeypatch, ask_fails):
     s = mixed_bank_site
+    at_morning(monkeypatch)
     go(chrome, s)
     sync(chrome)
-    mixed_outage(s, monkeypatch, False)
-    if not ask_fails:
-        s.fake.mode = "sync"
-    later(monkeypatch, 120)
+    prepare_ask_during_cooldown(s, monkeypatch, ask_fails)
     chrome.js("document.querySelector('#syncp .spask').click()")
     chrome.js(OPEN)
+    assert_refresh_only_and_ais_row(s)
     panel = chrome.js(PANEL)
     assert "Enable Banking synced: 1 new" in panel["text"] and "Partial sync" in panel["text"]
     assert "Nothing changed" not in panel["text"]
