@@ -219,7 +219,7 @@ def enablebanking_check() -> Check:
     hermes = config.hermes_credentials()
     keys = (["ENABLE_BANKING_APP_ID", "ENABLE_BANKING_PRIVATE_KEY"] if hermes
             else ["ENABLE_BANKING_APP_ID", "ENABLE_BANKING_KEY_FILE"])
-    if (os.environ.get("HERMES_ENABLEBANKING") or "").strip().lower() == "off":   # first: nothing else is looked at
+    if os.environ.get("HERMES_ENABLEBANKING") == "off":   # the exact string enablebanking.request() tests; first: nothing else is looked at
         return Check("enablebanking", "off", "disabled (HERMES_ENABLEBANKING=off)", keys)
     if importlib.util.find_spec("jwt") is None:
         return Check("enablebanking", "missing", "the optional signing package isn't installed "
@@ -232,7 +232,7 @@ def enablebanking_check() -> Check:
     missing = [k for k in keys if not (os.environ.get(k) or "").strip()]
     if missing:
         return Check("enablebanking", "missing", " and ".join(missing) + " not set", keys, missing)
-    path = Path(os.environ["ENABLE_BANKING_KEY_FILE"].strip())
+    path = Path(os.environ["ENABLE_BANKING_KEY_FILE"])   # as the signer opens it, untrimmed
     try:
         mode = path.stat().st_mode
     except OSError as e:
