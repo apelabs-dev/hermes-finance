@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.1...v0.9.0) (2026-12-09)
+
+
+### Features
+
+* add read-only Enable Banking account sync ([#59](https://github.com/apelabs-dev/hermes-finance/issues/59)) ([f051a90](https://github.com/apelabs-dev/hermes-finance/commit/f051a90bb1930972fb7258ff42296894c6ad844b)), closes [#58](https://github.com/apelabs-dev/hermes-finance/issues/58)
+* **doctor:** report Enable Banking setup and list it in the docs ([#63](https://github.com/apelabs-dev/hermes-finance/issues/63)) ([d37a8b1](https://github.com/apelabs-dev/hermes-finance/commit/d37a8b1384deb032023fba65a180c04c06bced1e))
+* **doctor:** report SimpleFIN setup ([#65](https://github.com/apelabs-dev/hermes-finance/issues/65)) ([479960e](https://github.com/apelabs-dev/hermes-finance/commit/479960ef1faf5f88ce6cc9a840580b2d6d3a4f10))
+
+
+### Bug Fixes
+
+* **doctor:** match the Enable Banking settings sync actually uses ([#64](https://github.com/apelabs-dev/hermes-finance/issues/64)) ([1734b4c](https://github.com/apelabs-dev/hermes-finance/commit/1734b4c5221bd0ab941fa606981018726fc2a2b0))
+
 ## [0.8.1](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.0...v0.8.1) (2026-12-04)
 
 
