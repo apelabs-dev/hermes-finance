@@ -88,7 +88,7 @@ def _account_json(a: dict[str, Any] | None, display: str) -> dict[str, Any] | No
     if a is None:
         return None
     return {"id": a["id"], "name": a["name"], "mask": a["mask"], "institution": a["institution"], "kind": a["kind"],
-            "group": a["group"], "balance": _r(a["balance"]), "label": _label(a),
+            "group": a["group"], "balance": _r(a["balance"]) if a["balance"] is not None else None, "label": _label(a),
             "currency": a.get("currency") or display}
 
 
@@ -170,6 +170,8 @@ def _earmark_cover(goals: list[sqlite3.Row], by_id: dict[str, dict[str, Any]]) -
         if g["kind"] == "save" and g["track"] == "earmark" and g["archived_at"] is None:
             per_account.setdefault(g["account_id"], []).append(g)
     for aid, gs in per_account.items():
+        if aid in by_id and by_id[aid]["balance"] is None:
+            continue
         left = max(by_id[aid]["balance"], 0.0) if aid in by_id else 0.0
         for g in sorted(gs, key=lambda x: x["id"]):
             take = min(g["earmark"] or 0.0, left)
@@ -207,6 +209,11 @@ def _goal_json(conn: sqlite3.Connection, g: sqlite3.Row, today: date, by_id: dic
         if g["kind"] == "save" and g["track"] in ("earmark", "manual"):
             out["entry_count"] = 0
         return out
+    if acct and acct["balance"] is None and (g["track"] == "account" or g["kind"] == "payoff"):
+        out.update(progress=None, pct=None, left=None, done=False)
+        if g["kind"] == "payoff":
+            out.update(target=g["start_balance"], remaining=None)
+        return out
     if g["kind"] == "monthly":
         cur = flow["months"][-1]
         progress = cur["net"]
@@ -240,7 +247,7 @@ def _goal_json(conn: sqlite3.Connection, g: sqlite3.Row, today: date, by_id: dic
             if acct is None:
                 out["missing_account"] = True
             covered = cover.get(g["id"], 0.0)
-            if covered + 0.005 < progress:
+            if (not acct or acct["balance"] is not None) and covered + 0.005 < progress:
                 out["short"] = {"amount": _r(progress - covered), "covered": covered}
         else:
             progress = _r(sum(e["amount"] for e in entries))
@@ -277,7 +284,7 @@ def suggestions(conn: sqlite3.Connection, rows: list[sqlite3.Row], by_id: dict[s
     out = []
     for r in conn.execute("""SELECT a.account_id, a.subtype, a.name FROM accounts a JOIN items i ON i.item_id = a.item_id
                              WHERE i.removed_at IS NULL AND a.type = 'depository' ORDER BY i.created_at, a.name"""):
-        if r["account_id"] in skip or r["account_id"] not in by_id:
+        if r["account_id"] in skip or by_id.get(r["account_id"], {}).get("balance") is None:
             continue
         if (r["subtype"] or "").lower() in SAVINGS_SUBTYPES or SAVINGS_NAME_RE.search(r["name"] or ""):
             out.append({**_account_json(by_id[r["account_id"]], display), "subtype": r["subtype"],
@@ -312,7 +319,7 @@ def payload(conn: sqlite3.Connection, today: date, archived: bool = False) -> di
             whole[g["account_id"]] = g["name"]
     display = display_currency(conn)
     assets = [{**_account_json(a, display), "earmarked": _r(earmarked.get(a["id"], 0.0)),
-               "unassigned": _r(max(a["balance"] - earmarked.get(a["id"], 0.0), 0.0)), "whole_goal": whole.get(a["id"])}
+               "unassigned": _r(max(a["balance"] - earmarked.get(a["id"], 0.0), 0.0)) if a["balance"] is not None else None, "whole_goal": whole.get(a["id"])}
               for a in accts if _asset(a)]
     saves = [g for g in goals if g["kind"] == "save" and g["target"] and not g["excluded_account"]]
     shown = [g for g in saves if g["currency"] == display]
@@ -321,11 +328,14 @@ def payload(conn: sqlite3.Connection, today: date, archived: bool = False) -> di
         e = by_currency.setdefault(g["currency"], {"currency": g["currency"], "count": 0, "saving_target": 0.0, "saved": 0.0})
         e["count"] += 1
         e["saving_target"] += g["target"]
-        e["saved"] += min(g["progress"], g["target"])
+        if g["progress"] is None:
+            e["saved"] = None
+        elif e["saved"] is not None:
+            e["saved"] += min(g["progress"], g["target"])
     for e in by_currency.values():
         e["saving_target"] = _r(e["saving_target"])
-        e["saved"] = _r(e["saved"])
-        e["pct"] = _r(e["saved"] / e["saving_target"] * 100) if e["saving_target"] else None
+        e["saved"] = _r(e["saved"]) if e["saved"] is not None else None
+        e["pct"] = _r(e["saved"] / e["saving_target"] * 100) if e["saved"] is not None and e["saving_target"] else None
     monthly = next((g for g in goals if g["kind"] == "monthly"), None)
     return {
         "appearance": {"icons": list(ICONS), "colours": list(COLOURS), "quick": list(caticons.QUICK_GOAL)},
@@ -338,12 +348,11 @@ def payload(conn: sqlite3.Connection, today: date, archived: bool = False) -> di
         "cashflow": flow["months"],
         "suggestions": suggestions(conn, rows, by_id),
         "accounts": assets,
-        "debts": [{**_account_json(a, display)} for a in accts if _debt(a) and a["balance"] > 0],
+        "debts": [{**_account_json(a, display)} for a in accts if _debt(a) and a["balance"] is not None and a["balance"] > 0],
         "totals": {"count": len(goals), "save_count": len(shown),
                    "saving_target": _r(sum(g["target"] for g in shown)),
-                   "saved": _r(sum(min(g["progress"], g["target"]) for g in shown)),
-                   "pct": _r(sum(min(g["progress"], g["target"]) for g in shown)
-                             / sum(g["target"] for g in shown) * 100) if shown else None},
+                   "saved": by_currency.get(display, {}).get("saved", 0.0),
+                   "pct": by_currency.get(display, {}).get("pct")},
         "totals_by_currency": list(by_currency.values()),
         "currency": display,
     }
@@ -357,7 +366,7 @@ def tile(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
         return {"count": 0, "monthly": None, "top": None}
     p = payload(conn, today)
     saves = [g for g in p["goals"] if g["kind"] == "save" and g["target"] and not g["missing_account"]
-             and not g["excluded_account"]]
+             and not g["excluded_account"] and g["progress"] is not None]
     open_ = [g for g in saves if not g["done"]]
     top = max(open_ or saves, key=lambda g: (g["pct"] or 0, -g["id"]), default=None)
     m = p["monthly"]
@@ -414,6 +423,8 @@ def unassigned(conn: sqlite3.Connection, account_id: str, balance: float, except
 
 
 def _check_earmark(conn: sqlite3.Connection, a: dict[str, Any], amount: float, except_goal: int | None = None) -> None:
+    if a["balance"] is None:
+        raise GoalError("the booked balance is unknown", field="earmark")
     free = unassigned(conn, a["id"], a["balance"], except_goal)
     if round(amount * 100) > round(free * 100):
         raise GoalError(f"only {money(free)} is unassigned in {_label(a)}: set aside that much or less", field="earmark")
@@ -447,6 +458,8 @@ def create(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[
         a = by_id.get(data.get("account_id"))
         if a is None or not _debt(a):
             raise GoalError("pick a loan or a card to pay off", field="account_id")
+        if a["balance"] is None:
+            raise GoalError("the booked balance is unknown", field="account_id")
         if a["balance"] <= 0:
             raise GoalError(f"{_label(a)} has nothing owed", field="account_id")
         if conn.execute("SELECT 1 FROM goals WHERE kind = 'payoff' AND archived_at IS NULL AND account_id = ?", (a["id"],)).fetchone():
@@ -619,6 +632,9 @@ def text(p: dict[str, Any]) -> str:
         if g.get("excluded_account"):
             lines.append(f"#{g['id']} {g['name']} [{head}{src}]: its account is excluded by the account policy")
             continue
+        if g["progress"] is None:
+            lines.append(f"#{g['id']} {g['name']} [{head}{src}]: booked balance unknown")
+            continue
         pct = "-" if g["pct"] is None else f"{g['pct']:.0f}%"
         line = f"#{g['id']} {g['name']} [{head}{src}]: {m(g['progress'], c)} of {m(g['target'], c)} ({pct})"
         if g["kind"] == "monthly":
@@ -647,7 +663,9 @@ def text(p: dict[str, Any]) -> str:
         lines.append("Suggested (savings accounts without a goal): " + ", ".join(
             f"{s['label']} {m(s['balance'], s.get('currency'))}" for s in p["suggestions"]))
     for t in p.get("totals_by_currency") or []:
-        if t.get("count"):
+        if t["saved"] is None:
+            lines.append(f"{t['currency']} savings total unavailable: booked balance unknown")
+        elif t.get("count"):
             lines.append(f"Saving toward {m(t['saving_target'], t['currency'])}: {m(t['saved'], t['currency'])} saved "
                          f"({(t['pct'] or 0):.0f}%)")
     lines.append("(goals never change net worth, budgets or any other total)")

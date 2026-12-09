@@ -456,7 +456,7 @@ No arguments.
 
 ## `finance_sync` {#finance-sync}
 
-Sync now: pull what the banks already sent Plaid (new transactions, balances) and say what changed, with data_age. refresh=true first asks the banks for fresh data, if Settings allows it; on a paid Plaid plan that needs the user's approval.
+Sync connected Plaid, SimpleFIN and Enable Banking accounts (transactions and balances) and report changes with data_age. refresh=true first asks the banks for fresh data, if Settings allows it; on a paid Plaid plan that needs the user's approval.
 
 Kind: action.
 

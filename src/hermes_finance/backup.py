@@ -51,6 +51,10 @@ def make_backup(conn: sqlite3.Connection, dest: Path) -> Path:
             dst.execute("PRAGMA secure_delete = ON")
             with dst:
                 dst.execute("UPDATE items SET access_token = ?", (STRIPPED_TOKEN,))
+                dst.execute("UPDATE ais_accounts SET uid=NULL")
+                if dst.execute("PRAGMA user_version").fetchone()[0] >= 30:
+                    dst.execute("UPDATE ais_balance_state SET booked_observed=0,available_observed=0")
+                dst.execute("UPDATE items SET status='login_required' WHERE provider='enablebanking'")
                 # v27/v28: never in a downloadable backup — the comparison labels and the question's binding material
                 # (owner fingerprint, one-use token hash, public-token hash, evidence digest) and the completion key
                 # (a hash of the public token). The row, its outcome and its settled state stay: the row alone is what

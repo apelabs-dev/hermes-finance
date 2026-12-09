@@ -27,7 +27,7 @@ from typing import Any, Iterable, Iterator, Sequence
 
 from . import alpaca, groupbudget, rollover
 from .money import SYMBOLS, code as currency_code, money
-from .db import ACCOUNT_POLICY_KEY, account_policy_sql, account_policy_value, display_currency, now
+from .db import ais_balance_state, ACCOUNT_POLICY_KEY, account_policy_sql, account_policy_value, display_currency, now
 
 log = logging.getLogger(__name__)
 
@@ -1263,6 +1263,7 @@ def networth_accounts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     networth_excluded stores; kind is the Plaid type or the manual kind; group the Accounts page group; balance is
     positive for debts too, signed negative."""
     out = []
+    observations = ais_balance_state(conn)
     policy = set(excluded_accounts(conn))
     display = _display(conn)
     for a in [*conn.execute(
@@ -1275,11 +1276,15 @@ def networth_accounts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         bal = a["current_balance"] or 0.0
         excluded = a["account_id"] in policy
         currency = (a["iso_currency"] or "").strip().upper() or display
-        out.append({"id": a["account_id"], "source": "plaid", "name": a["name"], "mask": a["mask"],
+        observation = observations.get(a["account_id"], {})
+        unknown = bool(observation) and a["current_balance"] is None
+        out.append({"id": a["account_id"], "source": "enablebanking" if observation else "plaid",
+                    "name": a["name"], "mask": a["mask"],
                     "institution": a["institution_name"] or a["institution_id"], "kind": a["type"],
-                    "group": GROUP_OF_TYPE[a["type"]], "balance": bal, "excluded": excluded, "counted": not excluded,
+                    "group": GROUP_OF_TYPE[a["type"]], "balance": None if unknown else bal, **observation,
+                    "excluded": excluded, "counted": not excluded,
                     "currency": currency, "foreign": currency != display,
-                    "signed": _r(bal if a["type"] in ASSET_TYPES else -bal)})
+                    "signed": None if unknown else _r(bal if a["type"] in ASSET_TYPES else -bal)})
     for m in conn.execute("SELECT id, name, institution, kind, balance, currency FROM manual_accounts "
                           "WHERE archived_at IS NULL ORDER BY id"):
         nw_id = manual_nw_id(m["id"])
@@ -1410,6 +1415,7 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
     counts: dict[str, int] = defaultdict(int)
     banks: dict[str, dict[str, Any]] = {}
     foreign: list[dict[str, Any]] = []
+    observations = ais_balance_state(conn)
     for a in [*conn.execute(
             f"""SELECT a.account_id, a.name, a.official_name, a.mask, a.type, a.subtype, a.current_balance,
                       a.available_balance, a.credit_limit, a.iso_currency, i.item_id, i.institution_name,
@@ -1421,12 +1427,16 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
         bal = a["current_balance"] or 0.0
         signed = bal if a["type"] in ASSET_TYPES else -bal if a["type"] in DEBT_TYPES else None
         code = (a["iso_currency"] or "").strip().upper() or display
+        observation = observations.get(a["account_id"], {})
+        if observation and a["current_balance"] is None:
+            signed = None
         if code != display:   # D2: never converted, never added to the one-number totals
-            foreign.append({"id": a["account_id"], "source": "plaid", "name": a["name"], "mask": a["mask"],
+            foreign.append({"id": a["account_id"], "source": "enablebanking" if observation else "plaid",
+                            "name": a["name"], "mask": a["mask"],
                             "institution": a["institution_name"] or a["institution_id"], "type": a["type"],
                             "subtype": a["subtype"], "group": GROUP_OF_TYPE.get(a["type"]),
-                            "balance": bal, "current": bal, "signed": None if signed is None else _r(signed),
-                            "currency": code, "as_of": None, "stale": False})
+                            "balance": a["current_balance"], "current": a["current_balance"], "signed": None if signed is None else _r(signed),
+                            "currency": code, "as_of": observation.get("booked_as_of"), "stale": observation.get("retained_booked", False), **observation})
             continue
         if a["type"] in groups:
             groups[a["type"]] += bal
@@ -1440,6 +1450,7 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
             "account_id": a["account_id"], "name": a["name"], "official_name": a["official_name"],
             "mask": a["mask"], "type": a["type"], "subtype": a["subtype"],
             "current": a["current_balance"], "available": a["available_balance"], "limit": a["credit_limit"],
+            **observation,
             "iso_currency": a["iso_currency"], "currency": code, "signed": None if signed is None else _r(signed)})
     manual_by_kind: dict[str, float] = defaultdict(float)
     manual_counts: dict[str, int] = defaultdict(int)
@@ -1475,9 +1486,9 @@ def net_worth(conn: sqlite3.Connection, history: bool = True, excluded: Iterable
             continue
         if a["id"] in skip:
             left_out.append({k: a[k] for k in ("id", "source", "name", "mask", "institution", "kind", "group", "signed")}
-                            | {"balance": _r(a["balance"])})
+                            | {"balance": _r(a["balance"]) if a["balance"] is not None else None})
         else:
-            c_total[a["group"]] += a["balance"]
+            c_total[a["group"]] += a["balance"] or 0.0
             c_count[a["group"]] += 1
     c_assets = _r(sum(v for g, v in c_total.items() if g in ASSET_GROUPS))
     c_debts = _r(sum(v for g, v in c_total.items() if g not in ASSET_GROUPS))
@@ -1556,6 +1567,7 @@ def net_worth_history(conn: sqlite3.Connection, excluded: Iterable[str] = (),
         f"""SELECT s.date, s.account_id, s.current, a.type FROM balance_snapshots s
            JOIN accounts a ON a.account_id = s.account_id JOIN items i ON i.item_id = a.item_id
            WHERE i.removed_at IS NULL AND a.type IN ('depository', 'investment', 'credit', 'loan')
+             AND (i.provider <> 'enablebanking' OR s.current IS NOT NULL)
              AND {currency_is_sql(display, "s.iso_currency", "a.iso_currency")}
            ORDER BY s.date""").fetchall()
     alp = [r for r in alpaca.history_rows(conn)

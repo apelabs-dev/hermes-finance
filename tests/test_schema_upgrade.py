@@ -847,7 +847,7 @@ def test_upgrade_from_v23_adds_categories_colour_and_keeps_every_row(data_dir):
     assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 23
 
     conn = db.connect(path)
-    assert db.SCHEMA_VERSION == 28 and conn.execute("PRAGMA user_version").fetchone()[0] == 28
+    assert db.SCHEMA_VERSION == 30 and conn.execute("PRAGMA user_version").fetchone()[0] == 30
     cols = [r[1] for r in conn.execute("PRAGMA table_info(categories)")]
     assert cols[-1] == "colour" and cols.count("colour") == 1
     assert next(r[2:] for r in conn.execute("PRAGMA table_info(categories)") if r[1] == "colour")[:1] == ("TEXT",)

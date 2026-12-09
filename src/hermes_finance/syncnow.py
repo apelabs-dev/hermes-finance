@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import config, db, insights, prefs, report, simplefin_sync
+from . import config, db, enablebanking, insights, prefs, report, simplefin_sync
 from .money import money
 from .db import display_currency, now
 from .plaid import PlaidClient, PlaidError
@@ -172,7 +172,7 @@ def _items(conn: sqlite3.Connection, item_id: str | None) -> list[sqlite3.Row]:
     else:
         q = q + f" AND status <> '{PENDING_VERIFICATION}'"
     rows = conn.execute(q + " ORDER BY created_at", args).fetchall()
-    if item_id is not None and not rows:
+    if item_id is not None and not rows and not enablebanking.items(conn, item_id):
         raise UnknownItem(f"no connected bank with item_id {str(item_id)[:80]!r}")
     return rows
 
@@ -420,10 +420,11 @@ def begin(conn: sqlite3.Connection, client: Callable[[], PlaidClient], item_id: 
         except OSError as e:
             log.warning("token journal sweep failed: %s", e)
         simplefin = simplefin_sync.connected(conn) and item_id is None
-        if p["items"] and not p["sync"] and not p["refresh"] and not simplefin:
+        ais = enablebanking.items(conn, item_id)
+        if not ais and p["items"] and not p["sync"] and not p["refresh"] and not simplefin:
             raise Cooldown(min([*p["sync_wait"].values(), *p["refresh_wait"].values()]))
         p.update(plaid=client() if p["sync"] or p["refresh"] else None, refresh_run=refresh, locked=True,
-                 scheduled=scheduled, simplefin=simplefin)
+                 scheduled=scheduled, simplefin=simplefin, ais=ais)
     except BaseException:
         LOCK.release()
         raise
@@ -447,6 +448,7 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
         previous = _last_sync(conn)   # TASK-22f: "Nothing new since 6:31 AM."
         mark, before = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM transactions").fetchone()[0], balances(conn)
         results = sync_items(conn, plaid, p["sync"]) if p["sync"] else []
+        ais = [enablebanking.sync(conn, item) for item in p.get("ais", [])]
         sf = None
         if p.get("simplefin"):
             try:
@@ -455,12 +457,16 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
                 log.exception("SimpleFIN sync failed")
                 sf = {"ok": False, "connected": True, "state": "error",
                       "message": f"SimpleFIN sync failed ({type(e).__name__}). Nothing changed."}
-        c = changes(before, balances(conn), results, insights.excluded_accounts(conn),
-                        display_currency(conn)) | new_transactions(
-            conn, mark, [r.item_id for r in results if r.transactions_ok])
+        c = changes(before, balances(conn), results, insights.excluded_accounts(conn), display_currency(conn))
+        c["new"] += sum(r.get("added", 0) for r in ais)
+        c["updated"] += sum(r.get("modified", 0) for r in ais)
+        c.update(new_transactions(conn, mark, [r.item_id for r in results if r.transactions_ok]))
     finally:
         _release(p)
     fail = failure(results, labels)   # (TASK-22c: Plaid out of reach is one line, not one error per bank)
+    mixed_outage = bool((ais or (sf and sf.get("connected"))) and fail and fail["unreachable"])
+    if mixed_outage:
+        fail = {"unreachable": False, "lines": ["Couldn't reach Plaid."]}
     inst = {it["item_id"]: it["institution_id"] for it in p["items"]}
     # (TASK-22f: banks = the Plaid banks a sync covers, the panel's "All 8 banks"; previous_sync = the last one before)
     sf_ok = sf is None or not sf.get("connected") or sf.get("ok")
@@ -479,6 +485,16 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
            "changes": c, "errors": fail["lines"] if fail else [],
            "last_sync": _last_sync(conn), "previous_sync": previous,
            "data_age": report.data_age(conn), "refresh": refresh_state(conn)}
+    if mixed_outage:
+        out["plaid_unreachable"] = True
+        out["items"] = []
+    if ais:
+        out["enablebanking"] = ais
+        out["ok"] = out["ok"] and all(r["ok"] for r in ais)
+        out["synced"] += sum(r["ok"] for r in ais)
+        out["banks"] += len(ais)
+        out["message"] = " ".join(filter(None, [message_text, *(r["message"] for r in ais)]))
+        out["errors"].extend(r["message"] for r in ais if not r["ok"])
     if refresh:
         requested = [a for a in asked if a["products"]]
         out.update(refresh_requested=requested, refresh_failed=[a for a in asked if not a["ok"]],
@@ -486,7 +502,21 @@ def finish(conn: sqlite3.Connection, p: dict[str, Any]) -> dict[str, Any]:
                    note=REFRESH_NOTE if requested else UNREACHABLE if passing else   # (TASK-22c)
                    "Banks were asked for fresh data in the last 30 minutes; tap Sync in a few minutes." if p["refresh_wait"]
                    else "No connected bank can be asked for fresh data right now.")
-        if not results and p["sync_wait"]:
+        # The panel normally summarizes a Plaid request. Show the import independently
+        # when another provider ran or the request and import had different outcomes.
+        out["show_import_result"] = bool(ais or (sf and sf.get("connected"))
+                                         or (out["synced"] and out["refresh_failed"])
+                                         or (requested and fail))
+        if out["show_import_result"]:
+            notices = []
+            if requested:
+                notices.append(f"Fresh data requested from {len(requested)} Plaid connection(s). "
+                               "New items may arrive in a few minutes.")
+            if out["refresh_failed"]:
+                notices.append(f"Fresh-data requests failed for {len(out['refresh_failed'])} Plaid connection(s).")
+            if notices:
+                out["note"] = " ".join(notices)
+        if not results and not ais and not (sf and sf.get("connected")) and p["sync_wait"]:
             # HOTFIX-1: every bank synced under a minute ago, so asking them didn't sync them again: say so, and when a
             # sync can run (never "synced"; the live evening's "Ask banks" came 40 s after a sync)
             ago, wait = COOLDOWN - max(p["sync_wait"].values()), min(p["sync_wait"].values())

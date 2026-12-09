@@ -97,6 +97,8 @@ V16_FOREIGN_KEYS = {("category_groups", "group_id", "id", "NO ACTION", "NO ACTIO
 V18_OBJECTS = {("table", "group_budgets"), ("table", "group_budget_kept")}
 # and on to 25 (PDF import): pdf_templates, empty; imports is rebuilt so its kind CHECK accepts 'pdf' (same columns)
 V25_OBJECTS = {("table", "pdf_templates")}
+V29_OBJECTS = {("table", "ais_accounts")}
+V30_OBJECTS = {("table", "ais_balance_state")}
 V25_CHANGED = {("table", "imports")}
 V16_NEW_ROWS = {"categories": ("name", {name for name, _, _ in db.DEFAULT_CATEGORIES[13:]}),
                 "plaid_category_map": ("pfc_code", set(db.DEFAULT_PFC_MAP))}
@@ -319,7 +321,7 @@ def _assert_kept(before: dict, after: dict, lane: str, where: str = "after the u
     new_tables = {name for kind, name in ADDED_OBJECTS[lane] if kind == "table"}
     v16_tables = {name for _, name in V16_OBJECTS}
     v18_tables = {name for _, name in V18_OBJECTS}
-    v25_tables = {name for _, name in V25_OBJECTS}
+    v25_tables = {name for _, name in V25_OBJECTS | V29_OBJECTS | V30_OBJECTS}
     assert set(after) == set(before) | new_tables | v16_tables | v18_tables | v25_tables, \
         f"{where}: tables lost or unexpected"
     assert all(after[t] == {} for t in new_tables), f"{where}: a table 15 adds has rows"
@@ -370,7 +372,7 @@ def _assert_converged(conn: sqlite3.Connection, lane: str, before: dict, fresh: 
     after = parents.definition(conn)
     assert parents.changes(fresh, after) == NONE, "not a new database's schema: (extra, missing, different) objects"
     assert after == fresh
-    assert parents.changes(before, after) == (ADDED_OBJECTS[lane] | V16_OBJECTS | V18_OBJECTS | V25_OBJECTS, set(),
+    assert parents.changes(before, after) == (ADDED_OBJECTS[lane] | V16_OBJECTS | V18_OBJECTS | V25_OBJECTS | V29_OBJECTS | V30_OBJECTS, set(),
                                               CHANGED_OBJECTS[lane] | V20_OBJECTS | V22_CHANGED | V25_CHANGED
                                               | V26_CHANGED | {("table", "categories"), ("table", "goals")})
     columns = {**{k: v[:3] for k, v in ADDED_COLUMNS[lane].items()}, **V16_COLUMNS, **V17_COLUMNS, **V22_COLUMNS,

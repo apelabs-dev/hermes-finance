@@ -83,8 +83,47 @@ def test_every_extension_runs_once(browser, features):
     # + (0.5) reports, the Reports pages
     # + forecasthover, the Forecast chart's card for the day under the pointer
     # + (0.5) pdfimport, the PDF statement screens
-    assert browser.js("window.HF_EXT.length") == 21
+    # + Enable Banking, the read-only AIS connection row
+    assert browser.js("window.HF_EXT.length") == 22
     assert browser.problems() == []
+
+
+def test_enable_banking_connection_rows(browser, tmp_path, monkeypatch):
+    from hermes_finance import enablebanking
+    calls = []
+
+    def partial(conn, item):
+        calls.append(item)
+        return {"ok": True, "partial": True, "message": "Partial sync: incomplete balances."}
+
+    monkeypatch.setattr(enablebanking, "sync", partial)
+    path = gate_dbs.build("features", tmp_path / "finance.db")
+    with db.connect(path) as conn:
+        for state, label, warning in [("active", "Fixture AIS", "Partial sync: incomplete balances for 1 account(s)."),
+                                      ("login_required", "Fixture expired", None)]:
+            conn.execute("INSERT INTO items(item_id,institution_name,access_token,status,error_message,created_at,provider) "
+                         "VALUES(?,?,'',?,?,?,'enablebanking')", (enablebanking.digest(label), label, state, warning, db.now()))
+    site = Server(path)
+    try:
+        goto(browser, site, "accounts", 360)
+        rows = browser.js("""[...document.querySelectorAll('.conn')].filter(r => r.textContent.includes('Fixture'))
+            .map(r => [r.textContent, r.querySelector('button')?.textContent || null])""")
+        assert any("Fixture AISEnable Banking" in text and "Partial sync" in text and action == "Update"
+                   for text, action in rows)
+        assert any("Fixture expiredEnable Banking" in text and "Renew consent" in text and action is None
+                   for text, action in rows)
+        browser.js("""[...document.querySelectorAll('.conn')].find(r => r.textContent.includes('Fixture AIS'))
+            .querySelector('button').click()""")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if browser.js("document.querySelector('#syncp-title')?.textContent") == "Partial bank sync":
+                break
+            time.sleep(0.05)
+        assert browser.js("document.querySelector('#syncp-title')?.textContent") == "Partial bank sync"
+        assert calls == [enablebanking.digest("Fixture AIS")]
+        assert browser.problems() == []
+    finally:
+        site.close()
 
 
 # Recorded as each chip's picture is set: the test browser blocks every https request, so a logo that fails to load is

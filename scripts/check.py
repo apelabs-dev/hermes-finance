@@ -81,7 +81,7 @@ from offline_env import OFFLINE_SWITCHES  # noqa: E402
 # Never passed on to anything check.py runs: the providers' variables and anything named like a credential. The tests use
 # synthetic data and fake keys; a real key in the shell must not reach a test's child process (conftest.py's patches
 # don't cover those). Only the names are looked at.
-SECRET_ENV = re.compile(r"^(PLAID|APCA|ALPACA|MARKETCHECK|RENTCAST|CARFAX|REDFIN|OPENROUTER|OPENAI|ANTHROPIC)_|"
+SECRET_ENV = re.compile(r"^(ENABLE_BANKING|PLAID|APCA|ALPACA|MARKETCHECK|RENTCAST|CARFAX|REDFIN|OPENROUTER|OPENAI|ANTHROPIC)_|"
                         r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL", re.I)
 # Nor what narrows a run from outside (TEST-SPEED review F1): a shell's GATE_KINDS (the gates' DBs: check.py says which
 # itself, every one unless `--kinds`) or PYTEST_ADDOPTS (a -k, a -m): a full run said "every DB" and ran the shell's choice

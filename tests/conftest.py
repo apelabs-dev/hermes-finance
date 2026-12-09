@@ -40,6 +40,7 @@ os.environ["HERMES_ALPACA"] = "off"
 # TASK-22: nor Plaid (Sync now and finance_sync reach it from the app, the plugin and `finance mcp`): the real transport
 # refuses while this is set, in this process and every one a test starts. Tests hand PlaidClient a FakePlaid.
 os.environ["HERMES_PLAID"] = "off"
+os.environ["HERMES_ENABLEBANKING"] = "off"
 # v21: nor SimpleFIN Bridge (its setup token, /accounts, or either vendor's logo): the real transport refuses while
 # this is set, in this process and every process a test starts. SimpleFIN tests inject a fake transport.
 os.environ["HERMES_SIMPLEFIN"] = "off"

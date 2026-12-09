@@ -758,7 +758,7 @@ def new_link_token(conn: sqlite3.Connection, client: PlaidClient) -> dict:
 
 
 def update_link_token(conn: sqlite3.Connection, client: PlaidClient, item_id: str) -> dict:
-    item = conn.execute("SELECT access_token, status FROM items WHERE item_id=? AND removed_at IS NULL",
+    item = conn.execute("SELECT access_token, status FROM items WHERE item_id=? AND provider='plaid' AND removed_at IS NULL",
                         (item_id,)).fetchone()
     if not item:
         raise LinkRefused(f"unknown item {item_id!r}", 404)
@@ -1169,7 +1169,7 @@ def _decline_locked(conn: sqlite3.Connection, attempt_id: int | None, attempt_to
 def reconnected(conn: sqlite3.Connection, client: PlaidClient, item_id: str) -> dict:
     """After update-mode Link succeeds: the access_token is unchanged, so just clear + re-sync. A pending Item is
     refused: it has not been proved against Plaid's accounts, and update mode would activate it without that proof."""
-    item = conn.execute("SELECT * FROM items WHERE item_id=? AND removed_at IS NULL", (item_id,)).fetchone()
+    item = conn.execute("SELECT * FROM items WHERE item_id=? AND provider='plaid' AND removed_at IS NULL", (item_id,)).fetchone()
     if not item:
         raise LinkRefused(f"unknown item {item_id!r}", 404)
     if item["status"] == PENDING_VERIFICATION:

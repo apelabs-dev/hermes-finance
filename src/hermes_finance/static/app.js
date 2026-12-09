@@ -1782,13 +1782,14 @@
   function renderSync(d) {  // the header's status (and on a phone its copy under the page title)
     const active = d.items.filter((it) => !it.removed_at);
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
-    const dot = `dot ${!active.length ? '' : broken.length ? 'bad' : 'ok'}`;
+    const partial = active.some((it) => it.provider === 'enablebanking' && it.error_message);
+    const dot = `dot ${!active.length ? '' : broken.length ? 'bad' : partial ? 'warn' : 'ok'}`;
     $('syncdot').className = dot;
     $('syncdot2').className = dot;
     $('syncbox').title = broken.length ? `${plural(broken.length, 'connection')} need${broken.length === 1 ? 's' : ''} attention`
-      : 'All connections healthy';
+      : partial ? 'Incomplete bank balances' : 'All connections healthy';
     const fresh = d.last_sync && Date.now() - new Date(d.last_sync).getTime() < 6e4;
-    $('sync').textContent = d.last_sync ? `Synced ${fresh ? 'just now' : syncLabel(d.last_sync)}` : 'Not synced yet';
+    $('sync').textContent = partial ? 'Partial bank sync' : d.last_sync ? `Synced ${fresh ? 'just now' : syncLabel(d.last_sync)}` : 'Not synced yet';
     $('sync2').textContent = $('sync').textContent;
   }
 
@@ -1910,6 +1911,13 @@
   }
   const unreachable = () => [[spHead('bad', 'alert', 'Couldn’t reach Plaid', 'Nothing changed; try again in a minute.')], {}];
   function resultView(r) {  // [the panel's content, its options] for a sync's answer
+    const ais = r.enablebanking || [];
+    const attention = ais.some((bank) => !bank.ok || bank.partial);
+    const [kids, options] = syncSummary(r, attention);
+    for (const bank of ais) kids.push(h('p', {class: bank.ok ? 'spsum' : 'spsum bad'}, bank.message));
+    return [kids, attention ? {...options, brief: false} : options];
+  }
+  function syncSummary(r, attention) {
     if (!r.banks) return [[spLine('mut', 'info', r.message)], {brief: true}];
     if (r.unreachable) return unreachable();
     const c = r.changes;
@@ -1922,11 +1930,12 @@
       : `SimpleFIN: ${sf.message || 'not synced'}`) : null);
     const counts = changeCounts(c);
     // (HOTFIX-1) the banks this sync covered: one synced in the last minute waits (r.waiting), and isn't claimed
-    const ran = (r.waiting || []).length ? r.items.length : r.banks;
-    if (bad.length) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
-      const ok = ran - bad.length;
-      const none = r.banks === 1 ? instShort(bad[0].label || bad[0].institution_name) || 'your bank' : `your ${r.banks} banks`;
+    const ran = r.banks - (r.waiting || []).length;
+    if (bad.length || r.plaid_unreachable || (r.enablebanking || []).some((bank) => !bank.ok)) {  // some banks failed: each with what to do (Reconnect), then what the others brought in
+      const ok = r.synced;
+      const none = r.banks === 1 ? instShort(bad[0]?.label || bad[0]?.institution_name) || 'your bank' : `your ${r.banks} banks`;
       const kids = [spHead(ok ? 'warn' : 'bad', 'alert', ok ? `Synced ${ok} of ${r.banks} banks` : `Couldn’t sync ${none}`, null)];
+      if (r.plaid_unreachable) kids.push(h('p', {class: 'spsum bad'}, 'Couldn’t reach Plaid.'));
       for (const it of bad) {
         const relogin = it.error_code === 'ITEM_LOGIN_REQUIRED';
         kids.push(h('div', {class: 'sprow relog', title: it.error || null}, ia(it.label || it.institution_name, '', 'bad', it.institution_id),
@@ -1942,8 +1951,11 @@
       if (sf) kids.push(sfLine());
       return [kids, {}];
     }
-    const kids = [spHead('ok', 'check', 'Synced just now', ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
-      : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`)];
+    const title = attention ? (r.ok ? 'Partial bank sync' : 'Bank sync needs attention') : 'Synced just now';
+    const partial = (r.enablebanking || []).filter((bank) => bank.partial && bank.ok).length;
+    const subtitle = partial ? `${r.synced - partial} complete · ${partial} partial` : ran === r.banks ? banksWord(r.banks, (r.items[0] || {}).label || (r.items[0] || {}).institution_name)
+      : `${ran} of ${plural(r.banks, 'bank')}; the rest synced a moment ago`;
+    const kids = [spHead(attention ? 'warn' : 'ok', attention ? 'alert' : 'check', title, subtitle)];
     if (sf && !sf.ok) {  // Plaid may have synced: say which provider failed, and what it changed
       const failed = [spHead('warn', 'alert', 'Couldn’t sync SimpleFIN', sf.message), sfLine()];
       if (counts) failed.push(h('p', {class: 'spsum'}, counts));
@@ -1952,7 +1964,7 @@
     if (sf) kids.push(sfLine());
     const spend = c.new_spend || [];
     const more = c.new_more || {};
-    if (!counts && !c.balances.length && !(sf && (sf.added || sf.modified || sf.removed))) {  // nothing new: closes itself
+    if (!attention && !counts && !c.balances.length && !(sf && (sf.added || sf.modified || sf.removed))) {  // nothing new: closes itself
       kids.push(h('p', {class: 'spsum'}, r.previous_sync ? `Nothing new since ${syncLabel(r.previous_sync)}.` : 'Nothing new.'));
       return [kids, {brief: true, foot: askFoot(r.refresh)}];
     }
@@ -1964,6 +1976,13 @@
   }
   function askedView(r) {  // after "Ask banks for fresh data"
     const asked = r.refresh_requested || [];
+    // A refresh request and an import have independent outcomes. Keep the import's normal
+    // breakdown and controls when another provider ran or a failed request accompanied a sync.
+    if (r.show_import_result) {
+      const [kids, options] = resultView(r);
+      kids.push(h('p', {class: 'spsum'}, r.note));
+      return [kids, {...options, brief: false}];
+    }
     if (!asked.length) return r.unreachable || r.errors.length ? resultView(r) : [[spLine('mut', 'clock', r.note)], {}];
     const all = (r.refresh.banks || []).length;
     const ids = new Set(asked.map((a) => a.item_id));
@@ -2006,11 +2025,11 @@
     e.lost = true;
     return e;
   }
-  async function syncRun(refresh) {
+  async function syncRun(refresh, itemId) {
     const rid = newRid();
     let r = null;
     try {
-      r = await post('/api/sync', refresh ? {refresh: true, rid} : {rid});
+      r = await post('/api/sync', {...(refresh ? {refresh: true} : {}), ...(itemId ? {item_id: itemId} : {}), rid});
     } catch (e) {
       if (e.status) throw e;   // the server answered: a refusal (409, 429, 403, 400) or an error
     }                          // (else no answer: look it up)
@@ -2033,7 +2052,7 @@
     }
     return r;
   }
-  async function syncNow(refresh = false) {
+  async function syncNow(refresh = false, itemId = null) {
     if (SY.busy) return;
     SY.busy = true;
     closeSyncPanel();
@@ -2041,7 +2060,7 @@
     syncButton(refresh ? 'Asking banks…' : 'Syncing…');
     let view;
     try {
-      const r = await syncRun(refresh);
+      const r = await syncRun(refresh, itemId);
       view = refresh ? askedView(r) : resultView(r);
       refreshPage();   // its /api/accounts redraws the status from the last sync that worked ("Synced just now" after one)
     } catch (e) {
@@ -2362,6 +2381,10 @@
   }
 
   async function reconnect(itemId) {
+    if (S.accounts?.items.some((item) => item.item_id === itemId && item.provider === 'enablebanking')) {
+      show('Renew consent with finance enablebanking connect, then sync again.', 'info');
+      return;
+    }
     try {
       if (typeof Plaid === 'undefined') throw new Error('Plaid Link has not loaded yet (or was blocked). Try again in a moment.');
       const {link_token} = await post('/api/link_token/update', {item_id: itemId});
@@ -4122,7 +4145,8 @@
     const used = credit && a.current && util != null ? Math.round(util * 100) : null;
     const facts = [...payments.map((e) => ({text: `${money2(e.amount)} payment on its way`, dataset: {transit: e.transaction_id}})),
       used != null && !payments.length ? `${used}% of ${money(a.limit)}` : null];
-    const rest = [used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
+    const rest = [a.booked_as_of ? `${a.retained_booked ? 'Carried forward · observed' : 'Booked balance observed'} ${fmtDate(a.booked_as_of.slice(0, 10), true)}` : a.retained_booked ? 'Carried forward · date unknown' : null,
+      used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
       credit ? a.current ? util != null ? null : 'Credit card' : 'No balance' : sub].filter(Boolean).join(' · ');
     const row = h('div', {class: 'li acct r2', dataset: {account: a.account_id}}, ia(inst, '', null, instId),
       h('span', {class: 'grow'},
@@ -4272,6 +4296,7 @@
     const nw = d.net_worth;
     const later = [];
     const stale = d.manual.filter((m) => m.stale);
+    const retained = nw.institutions.flatMap((bank) => bank.accounts).filter((a) => a.retained_booked && a.signed != null);
     // In Custom a group it leaves out entirely stays listed with its total, dimmed, "Not counted" in place of its share;
     // a group it counts in part shows the counted total and "N of M counted". The shares are of the mode's own assets /
     // debts.
@@ -4316,7 +4341,8 @@
     const transit = h('div');
     const groups = h('div', {style: {'margin-top': '14px'}});
     const worth = card({cls: `s2${nw.history.length >= 2 ? ' grow' : ''}`, title: 'Net worth', icon: 'landmark', rgb: RGB.ok, extra: [nwSeg(), what]},
-      h('div', {class: 'herohead'}, big, stale.length ? pill('warn sm', 'clock', `${plural(stale.length, 'balance')} to update`) : null),
+      h('div', {class: 'herohead'}, big, retained.length ? pill('warn sm', 'clock', `${plural(retained.length, 'booked balance')} carried forward`) : null,
+        stale.length ? pill('warn sm', 'clock', `${plural(stale.length, 'balance')} to update`) : null),
       note, split, ownowe, transit, groups, trend);
     let drawn = false;
     nwView('accounts', worth, () => {
@@ -4403,16 +4429,17 @@
     const foreign = nw.foreign || [];
     if (foreign.length) {
       const totals = {};
-      for (const a of foreign) totals[a.currency] = (totals[a.currency] || 0) + (a.signed || 0);
+      for (const a of foreign) if (a.signed != null) totals[a.currency] = (totals[a.currency] || 0) + (a.signed || 0);
       const rows = foreign.map((a) => h('div', {class: 'account-entry'}, h('div', {class: 'li acct r2'},
         ia(a.institution || a.name, 's'),
         h('span', {class: 'grow'}, h('b', {class: 'nmrow'},
           h('span', {class: 'nm', title: a.name || ''}, acctName(a.name) || 'Account'),
           h('span', {class: 'tag'}, a.currency)),
           h('span', {class: 'meta2'}, h('span', {class: 'mt'},
-            [a.mask ? `••${a.mask}` : null, a.subtype, a.institution].filter(Boolean).join(' · ')))),
+            [a.mask ? `••${a.mask}` : null, a.subtype, a.institution,
+              a.retained_booked ? `Carried forward · ${a.booked_as_of ? fmtDate(a.booked_as_of.slice(0, 10), true) : 'date unknown'}` : null].filter(Boolean).join(' · ')))),
         h('span', {class: 'rt'}, h('span', {class: 'amt v'},
-          moneyIn(a.currency, a.signed == null ? a.balance : a.signed, true))))));
+          a.balance == null ? '—' : moneyIn(a.currency, a.signed == null ? a.balance : a.signed, true))))));
       const sec = card({cls: 'acctgrp', title: 'Other currencies', icon: 'globe', rgb: '155,162,182',
         extra: h('small', {}, `${foreign.length} · `, h('b', {class: 'v', style: {color: 'var(--fg)'}},
           Object.keys(totals).sort().map((c) => moneyIn(c, totals[c], true)).join(' · ')))}, rows);
@@ -4586,6 +4613,7 @@
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
     const pendingItems = active.filter((it) => it.status === 'pending_verification');
+    const partialAis = active.filter((it) => it.provider === 'enablebanking' && it.status === 'active' && it.error_message);
     const broken = active.filter((it) => it.status !== 'active' || it.error_code);
     const removed = d.items.filter((it) => it.removed_at);
     const api = (d.api_items || []).filter((it) => !it.removed_at);   // TASK-22f: Alpaca counts as a connection, not a bank
@@ -4612,7 +4640,7 @@
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name), tag('SimpleFIN', 'sf', 'Connected through SimpleFIN Bridge')),
           h('span', {}, state)), action);
     };
-    const line = (it) => it.provider === 'simplefin' ? simplefinLine(it) : (() => {
+    const line = (it) => it.provider === 'enablebanking' ? HF.enableBankingRow(it) : it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
       const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
@@ -4635,6 +4663,7 @@
           ? `${plural(pendingItems.length, 'connection')} waiting for Plaid to confirm`
           : broken.length
           ? `${plural(broken.length, 'bank')} need${broken.length === 1 ? 's' : ''} you to log in again`
+          : partialAis.length ? `Incomplete balances for ${plural(partialAis.length, 'connection')}`
           : apiBad.length ? `${instShort(apiBad[0].institution_name)} needs attention` : `All ${plural(active.length + api.length, 'connection')} healthy`)
           : 'No banks linked yet', d.last_sync ? ` · synced ${syncLabel(d.last_sync)}` : ''))),
       h('button', {class: 'cbtn', type: 'button', style: {'margin-top': '18px'}, dataset: {add: 'home'}}, icon('plus'), 'Add account'),

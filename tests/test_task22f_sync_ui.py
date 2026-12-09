@@ -32,7 +32,7 @@ import pytest
 
 import sync_scene
 from cdp import NO_REDUCE, Chrome, Server, find_chrome
-from hermes_finance import api, db, insights, prefs, syncnow
+from hermes_finance import api, db, enablebanking, insights, prefs, syncnow
 from hermes_finance.web import App
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -415,6 +415,46 @@ def test_with_reduced_motion_the_border_is_lit_and_still(chrome, site):
     assert b.problems() == []
 
 
+@pytest.fixture
+def mixed_bank_site(site, monkeypatch):
+    from uuid import uuid4
+    s = site()
+    enablebanking.attach(s.conn, "Fixture AIS", "ES", {
+        "aspsp": {"country": "ES", "name": "Fixture AIS"}, "psu_type": "personal",
+        "access": {"valid_until": "2099-01-01T00:00:00Z"},
+        "accounts": [{"uid": str(uuid4()), "identification_hash": "fixture-mixed-account",
+                      "cash_account_type": "CACC", "currency": "EUR"}]})
+    monkeypatch.setattr(enablebanking, "request", lambda *args, **kwargs: {"balances": [], "transactions": []})
+    return s
+
+
+def test_mixed_provider_sync_response(mixed_bank_site):
+    s = mixed_bank_site
+    result = syncnow.run(s.conn, s.fake.client)
+    assert result["ok"] and result["enablebanking"][0]["partial"]
+    assert result["changes"]["new"] == 12 and result["changes"]["balances"]
+    assert result["refresh"]["allowed"] and result["refresh"]["banks"]
+
+
+@chrome_only
+def test_partial_ais_keeps_plaid_breakdown_and_controls(chrome, mixed_bank_site):
+    go(chrome, mixed_bank_site)
+    panel = sync(chrome)
+    assert panel["title"] == "Partial bank sync" and panel["sub"] == "8 complete · 1 partial"
+    assert any("Partial sync: incomplete balances" in line for line in panel["sums"])
+    assert "12 new transactions · 10 updated" in panel["sums"]
+    assert any(row["name"] == "Chase ••3591" for row in panel["moved"])
+    assert any(row["name"] == "Whole Foods" for row in panel["spend"])
+    assert panel["ask"] == {"text": "Ask banks for fresh data", "disabled": False}
+    assert chrome.js("""(() => {
+        const panel = document.getElementById('syncp');
+        const warning = [...panel.querySelectorAll('.spsum')].find(el => el.textContent.includes('Partial sync:'));
+        return [panel.querySelector('.spcols'), panel.querySelector('.spask'), warning].every(el =>
+            el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === 'visible');
+    })()""")
+    assert chrome.problems() == []
+
+
 @chrome_only
 def test_the_panel_says_what_changed_in_two_columns_under_the_button(chrome, site):
     b, s = chrome, site()
@@ -661,3 +701,138 @@ def test_a_negative_unpriced_residual_shows_its_signed_share(chrome, site):
     assert unp[0]["pct"] == f"−{abs(want):.1f}%" and audit_numbers.pct_in(unp[0]["pct"]) == pytest.approx(want, abs=0.051)
     assert all(r["pct"] and not r["pct"].startswith("−") for r in rows if r["label"] != "Unpriced / pending" and audit_numbers.money(r["amt"]))
     assert b.problems() == []
+
+
+def mixed_outage(s, monkeypatch, ais_fails):
+    s.fake.mode = "unreachable"
+
+    def response(path, **kwargs):
+        if ais_fails:
+            raise enablebanking.Error("Fixture connection unavailable")
+        if path.endswith("/balances"):
+            return {"balances": []}
+        return {"transactions": [{"entry_reference": "fixture-outage", "booking_date": "2026-03-05",
+                                 "status": "BOOK", "credit_debit_indicator": "DBIT",
+                                 "transaction_amount": {"currency": "EUR", "amount": "12"}}]}
+
+    monkeypatch.setattr(enablebanking, "request", response)
+
+
+@pytest.mark.parametrize("ais_fails", [False, True])
+def test_mixed_outage_counts(mixed_bank_site, monkeypatch, ais_fails):
+    s = mixed_bank_site
+    mixed_outage(s, monkeypatch, ais_fails)
+    result = syncnow.run(s.conn, s.fake.client)
+    assert result["synced"] == int(not ais_fails)
+    assert result["changes"]["new"] == int(not ais_fails)
+    assert not result["unreachable"] and "Couldn't reach Plaid" in result["message"]
+    assert "Nothing changed" not in result["message"]
+
+
+@chrome_only
+@pytest.mark.parametrize("ais_fails", [False, True])
+def test_mixed_outage_panel(chrome, mixed_bank_site, monkeypatch, ais_fails):
+    mixed_outage(mixed_bank_site, monkeypatch, ais_fails)
+    go(chrome, mixed_bank_site)
+    panel = sync(chrome)
+    assert panel["title"] == ("Couldn’t sync your 9 banks" if ais_fails else "Synced 1 of 9 banks")
+    assert any("reach Plaid" in line for line in panel["sums"])
+    assert chrome.problems() == []
+
+def only_relogin_bank(s):
+    s.fake.mode = "relogin"
+    with s.conn:
+        s.conn.execute("UPDATE items SET removed_at='2026-03-05' WHERE item_id != 'scene_wf' "
+                       "AND item_id NOT IN (SELECT a.item_id FROM accounts a JOIN ais_accounts USING(account_id))")
+
+
+def test_login_failure_with_failed_ais(mixed_bank_site, monkeypatch):
+    s = mixed_bank_site
+    mixed_outage(s, monkeypatch, True)
+    only_relogin_bank(s)
+    result = syncnow.run(s.conn, s.fake.client)
+    assert (result["synced"], result["banks"]) == (0, 2)
+    assert result["items"][0]["error_code"] == "ITEM_LOGIN_REQUIRED"
+    assert not result["enablebanking"][0]["ok"]
+
+
+@chrome_only
+def test_login_failure_with_failed_ais_panel(chrome, mixed_bank_site, monkeypatch):
+    s = mixed_bank_site
+    mixed_outage(s, monkeypatch, True)
+    only_relogin_bank(s)
+    go(chrome, s)
+    panel = sync(chrome)
+    assert panel["title"] == "Couldn’t sync your 2 banks"
+    assert any("Fixture connection unavailable" in line for line in panel["sums"])
+    assert chrome.js("!!document.querySelector('#syncp button.spre')")
+    assert chrome.problems() == []
+
+
+@pytest.mark.parametrize("ask_fails,ais_fails", [(True, False), (False, False), (True, True)])
+def test_ask_outcome_is_separate_from_imports(mixed_bank_site, monkeypatch, ask_fails, ais_fails):
+    s = mixed_bank_site
+    mixed_outage(s, monkeypatch, ais_fails)
+    if not ask_fails:
+        s.fake.mode = "sync"
+    result = syncnow.run(s.conn, s.fake.client, refresh=True)
+    assert bool(result["refresh_failed"]) == ask_fails
+    assert bool(result["refresh_requested"]) != ask_fails
+    assert result["show_import_result"]
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in result["note"]
+    assert "Nothing changed" not in result["note"]
+    assert result["enablebanking"][0]["ok"] != ais_fails
+    if not ais_fails:
+        assert result["enablebanking"][0]["added"] == 1
+        assert result["enablebanking"][0]["partial"]
+
+
+def prepare_ask_during_cooldown(s, monkeypatch, ask_fails):
+    assert any(path == "/transactions/sync" for path, _ in s.fake.calls)
+    assert s.conn.execute("SELECT COUNT(*) FROM transactions WHERE source='enablebanking'").fetchone()[0] == 0
+    s.fake.calls.clear()
+    mixed_outage(s, monkeypatch, False)
+    if not ask_fails:
+        s.fake.mode = "sync"
+    monkeypatch.setattr(syncnow, "clock", lambda: MORNING + timedelta(seconds=10))
+
+
+def assert_refresh_only_and_ais_row(s):
+    assert s.fake.calls
+    assert {path for path, _ in s.fake.calls} == {"/transactions/refresh"}
+    assert {item for _, item in s.fake.calls} == {item for item, _, _ in sync_scene.BANKS}
+    rows = s.conn.execute("SELECT date, amount, iso_currency FROM transactions WHERE source='enablebanking'").fetchall()
+    assert [tuple(row) for row in rows] == [("2026-03-05", 12, "EUR")]
+
+
+@pytest.mark.parametrize("ask_fails", [False, True])
+def test_ask_imports_ais_during_plaid_cooldown(mixed_bank_site, monkeypatch, ask_fails):
+    s = mixed_bank_site
+    at_morning(monkeypatch)
+    assert syncnow.run(s.conn, s.fake.client)["ok"]
+    prepare_ask_during_cooldown(s, monkeypatch, ask_fails)
+    result = syncnow.run(s.conn, s.fake.client, refresh=True)
+    assert_refresh_only_and_ais_row(s)
+    assert len(result["waiting"]) == 8 and result["items"] == []
+    assert len(result["refresh_requested"]) == (0 if ask_fails else 8)
+    assert len(result["refresh_failed"]) == (8 if ask_fails else 0)
+    assert result["enablebanking"][0]["partial"] and result["enablebanking"][0]["added"] == 1
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in result["note"]
+
+
+@chrome_only
+@pytest.mark.parametrize("ask_fails", [False, True])
+def test_ask_keeps_ais_import_and_warning(chrome, mixed_bank_site, monkeypatch, ask_fails):
+    s = mixed_bank_site
+    at_morning(monkeypatch)
+    go(chrome, s)
+    sync(chrome)
+    prepare_ask_during_cooldown(s, monkeypatch, ask_fails)
+    chrome.js("document.querySelector('#syncp .spask').click()")
+    chrome.js(OPEN)
+    assert_refresh_only_and_ais_row(s)
+    panel = chrome.js(PANEL)
+    assert "Enable Banking synced: 1 new" in panel["text"] and "Partial sync" in panel["text"]
+    assert "Nothing changed" not in panel["text"]
+    assert ("Fresh-data requests failed" if ask_fails else "Fresh data requested") in panel["text"]
+    assert chrome.problems() == []

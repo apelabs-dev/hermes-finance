@@ -37,7 +37,7 @@ from datetime import date, timedelta
 from typing import Any, Iterable, Mapping
 
 from . import billcal, insights, money
-from .db import account_policy_sql, display_currency, now
+from .db import ais_balance_state, account_policy_sql, display_currency, now
 
 # The everyday-spending band: a lower and a higher scenario around the typical daily rate. Not a confidence
 # interval, and never shown as a percentage (q6).
@@ -416,6 +416,7 @@ def forecast_accounts(conn: sqlite3.Connection) -> dict[str, Any]:
     Savings without an available balance are listed as unavailable; loans, cards and investments are out; another
     currency is its own line and is never part of the display-currency opening balance."""
     display = display_currency(conn)
+    observations = ais_balance_state(conn)
     rows = conn.execute(
         f"""SELECT a.account_id, a.name, a.mask, a.type, a.subtype, a.current_balance, a.available_balance,
                    a.updated_at, UPPER(COALESCE(NULLIF(TRIM(a.iso_currency), ''), ?)) AS currency,
@@ -431,13 +432,16 @@ def forecast_accounts(conn: sqlite3.Connection) -> dict[str, Any]:
                "available": None if r["available_balance"] is None else _r(r["available_balance"]),
                "current": None if r["current_balance"] is None else _r(r["current_balance"]),
                "updated_at": r["updated_at"]}
+        observation = observations.get(r["account_id"], {})
+        if observation:
+            row.update(observation, updated_at=observation["available_as_of"])
         if (r["type"] or "").lower() != "depository":
             excluded.append({"account_id": r["account_id"], "type": r["type"],
                              "reason": "loans and investments are out" if (r["type"] or "").lower() in ("loan", "investment")
                              else "cards and debts are out"})
             continue
         if r["currency"] != display:
-            other[r["currency"]].append({k: row[k] for k in ("account_id", "name", "mask", "institution", "available")})
+            other[r["currency"]].append({k: row[k] for k in ("account_id", "name", "mask", "institution", "available")} | observation)
             continue
         if row["available"] is None:
             unavailable.append({k: row[k] for k in ("account_id", "name", "mask", "institution")}
@@ -453,7 +457,8 @@ def forecast_accounts(conn: sqlite3.Connection) -> dict[str, Any]:
         "opening": _r(sum(a["available"] for a in accounts if a["ticked"])),
         "unavailable": unavailable,
         "excluded": excluded,
-        "other_currencies": [{"currency": code, "available": _r(sum(a["available"] or 0.0 for a in accts)),
+        "other_currencies": [{"currency": code, "available": (_r(sum(a["available"] for a in accts if a["available"] is not None))
+                                                       if any(a["available"] is not None for a in accts) else None),
                               "accounts": accts} for code, accts in sorted(other.items())],
     }
 
@@ -751,6 +756,9 @@ def _line(opening: float, events: list[dict[str, Any]], rate: float, start: date
 def _as_of(conn: sqlite3.Connection, account: dict[str, Any]) -> str | None:
     """When the bank's balance is from: the latest balance snapshot for the account, else the local date of the
     account row's last update."""
+    if "available_as_of" in account:
+        stamp = account["available_as_of"]
+        return stamp if stamp and len(stamp) == 10 else insights.local_day(stamp)
     row = conn.execute("SELECT MAX(date) FROM balance_snapshots WHERE account_id = ?",
                        (account["account_id"],)).fetchone()
     if row and row[0]:
@@ -856,13 +864,15 @@ def forecast(conn: sqlite3.Connection, today: date, days: int = FORECAST_DAYS,
         as_of = _as_of(conn, a)
         stale_days = (today - date.fromisoformat(as_of)).days if as_of else None
         dated.append({**{k: a[k] for k in ("account_id", "name", "mask", "available")},
-                      "as_of": as_of, "stale_days": stale_days})
+                      "as_of": as_of, "stale_days": stale_days, **({"retained": a["retained_available"]} if "retained_available" in a else {})})
+        if a.get("retained_available"):
+            warnings.append(f"{a['name']}: using last known available balance ({as_of or 'date unknown'})")
         if as_of and stale_days is not None and stale_days >= STALE_DAYS:
             warnings.append(f"{a['name'] or a['account_id']}: bank balance from {as_of} ({stale_days} days ago)")
     as_ofs = [d["as_of"] for d in dated if d["as_of"]]
     stale_days = max([d["stale_days"] or 0 for d in dated], default=0)
-    opening_block = {"balance": opening, "as_of": min(as_ofs) if as_ofs else None, "stale_days": stale_days,
-                     "stale": stale_days >= STALE_DAYS, "accounts": dated}
+    opening_block = {"balance": opening, "as_of": min(as_ofs) if as_ofs and len(as_ofs) == len(dated) else None, "stale_days": stale_days,
+                     "stale": stale_days >= STALE_DAYS or any(a.get("retained") for a in dated), "accounts": dated}
     if not chosen:
         warnings.append("no cash account is in the line yet")
     for a in table["unavailable"]:

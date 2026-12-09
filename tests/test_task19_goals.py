@@ -229,3 +229,30 @@ def test_the_routes(home, conn, client):
     page = call("GET", "/api/goals")[1]
     assert [x["name"] for x in page["goals"]] == ["New laptop"] and [s_["id"] for s_ in page["suggestions"]] == ["acc_sav"]
     assert call("GET", "/api/overview")[1]["goals"]["top"]["name"] == "New laptop"
+
+
+def test_unobserved_booked_balances_leave_goal_progress_unknown(home, conn, client, monkeypatch, capsys):
+    goals.create(conn, {"kind": "payoff", "account_id": "acc_cc"}, TODAY)
+    conn.executemany("INSERT INTO ais_balance_state(account_id) VALUES (?)", [("acc_sav",), ("acc_cc",)])
+    conn.execute("UPDATE accounts SET current_balance=NULL WHERE account_id IN ('acc_sav','acc_cc')")
+    p = goals.payload(conn, TODAY)
+    assert next(a for a in p["accounts"] if a["id"] == "acc_sav")["unassigned"] is None
+    assert p["goals"][0]["progress"] is None and not p["goals"][0]["done"]
+    goals.create(conn, {"kind": "save", "name": "Savings", "track": "account",
+                        "account_id": "acc_sav", "target": 100}, TODAY)
+    goals.create(conn, {"kind": "save", "name": "Cash", "track": "manual", "target": 50}, TODAY)
+    p = goals.payload(conn, TODAY)
+    assert p["totals"]["saved"] is None and p["totals_by_currency"][0]["pct"] is None
+    assert by_name(conn, "Cash")["progress"] == 0 and goals.tile(conn, TODAY)["top"]["name"] == "Cash"
+    assert "booked balance" in goals.text(p)
+    monkeypatch.setattr(cli, "_today", lambda: TODAY)
+    assert cli.main(["goals", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == p
+    assert tooldefs.run_read("finance_goals", {}, config.db_path(), TODAY) == p
+    app = App(config.db_path(), lambda: client)
+    app.today = lambda: TODAY
+    status, _, raw = app.handle("GET", "/api/goals", LOCAL, b"")
+    assert status == 200 and json.loads(raw) == p
+    conn.execute("UPDATE accounts SET current_balance=0 WHERE account_id IN ('acc_sav','acc_cc')")
+    p = goals.payload(conn, TODAY)
+    assert p["totals"]["saved"] == 0 and p["goals"][0]["done"]

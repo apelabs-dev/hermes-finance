@@ -762,7 +762,7 @@
         endRow(lines.lower.label, {date: d.horizon.end, balance: lines.lower.end}, RGB.acc),
         endRow(lines.higher.label, {date: d.horizon.end, balance: lines.higher.end}, RGB.acc)));
     const stale = d.opening.stale;
-    if (stale) box.insertBefore(h('p', {class: 'rp-note warn'}, `The opening balance is from ${fmtDate(d.opening.as_of)} (${plural(d.opening.stale_days, 'day')} ago) and may be off.`), box.querySelector('.rp-leg'));
+    if (stale) box.insertBefore(h('p', {class: 'rp-note warn'}, d.opening.as_of ? `The opening balance includes an amount from ${fmtDate(d.opening.as_of)} (${plural(d.opening.stale_days, 'day')} ago).` : 'The opening balance includes an amount with an unknown observation date.'), box.querySelector('.rp-leg'));
     return box;
   }
 

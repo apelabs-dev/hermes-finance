@@ -37,7 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "hermes_plugin"
 APP_ROOT = Path(config.__file__).resolve().parents[2]      # the checkout whose hermes_finance is under test
 SENTINEL = "SENTINEL-rule11"
-SIX = ("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "APCA_ENV")
+CREDENTIAL_NAMES = ("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "APCA_ENV",
+                    "ENABLE_BANKING_APP_ID", "ENABLE_BANKING_PRIVATE_KEY")
 # what Hermes holds (get_secret, or the environment Hermes runs a job with)
 HERMES = {"PLAID_CLIENT_ID": f"{SENTINEL}-hermes-client", "PLAID_SECRET": f"{SENTINEL}-hermes-secret",
           "PLAID_ENV": "production", "APCA_API_KEY_ID": "AKSENTINELrule11hermes",
@@ -74,7 +75,7 @@ def decoys(data_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("FINANCE_SECRETS_FILE", str(files["secrets"][0]))
     monkeypatch.setenv("HERMES_ENV_FILE", str(files["env"][0]))
     monkeypatch.setenv("HERMES_ALPACA_KEY_FILE", str(files["alpaca"][0]))
-    for name in (*SIX, "AI_API_KEY", "CARFAX_ENABLED", "REDFIN_ENABLED", "PHOTOS_ENABLED", FLAG):
+    for name in (*CREDENTIAL_NAMES, "AI_API_KEY", "CARFAX_ENABLED", "REDFIN_ENABLED", "PHOTOS_ENABLED", FLAG):
         monkeypatch.delenv(name, raising=False)
     return {k: v[0] for k, v in files.items()}
 
@@ -381,9 +382,9 @@ def test_get_secret_raising_is_a_missing_key_not_a_crash(decoys, hermes):
 
 # --- the plugin's own reader --------------------------------------------------------------------------------------------
 
-def test_the_plugin_reads_only_its_six_keys_and_only_through_get_secret(hermes, monkeypatch):
+def test_the_plugin_reads_only_its_declared_keys_and_only_through_get_secret(hermes, monkeypatch):
     plugin = load_plugin()
-    assert tuple(plugin.CREDENTIALS) == SIX
+    assert tuple(plugin.CREDENTIALS) == CREDENTIAL_NAMES
     assert plugin._hermes_secret("PLAID_SECRET") == HERMES["PLAID_SECRET"]
     assert plugin._hermes_secret("AI_API_KEY") is None and plugin._hermes_secret("HOME") is None
     assert hermes.calls == ["PLAID_SECRET"]
@@ -396,7 +397,7 @@ def test_the_plugin_reads_only_its_six_keys_and_only_through_get_secret(hermes, 
 
 def test_the_plugin_source_reads_no_credential_from_the_environment_or_a_file():
     sources = {p: p.read_text() for p in PLUGIN_DIR.rglob("*.py")}
-    names = "|".join(SIX + ("AI_API_KEY",))
+    names = "|".join(CREDENTIAL_NAMES + ("AI_API_KEY",))
     for path, text in sources.items():
         assert not re.search(rf"(environ(\.get)?\s*[\[(]|getenv\s*\()\s*['\"]({names})['\"]", text), path
         for word in ("secrets.env", "alpaca-live.env", "parse_env_file", "load_env_file", "dotenv", '".env"',
@@ -408,7 +409,7 @@ def test_the_plugin_source_reads_no_credential_from_the_environment_or_a_file():
     assert "use(_hermes_secret)" in init
 
 
-def test_the_manifest_declares_the_six_keys_as_optional_hermes_secrets():
+def test_the_manifest_declares_the_provider_keys_as_optional_hermes_secrets():
     lines = (PLUGIN_DIR / "plugin.yaml").read_text().splitlines()
     assert not any(line.startswith("requires_env") for line in lines)
     start = lines.index("config_schema:")
@@ -421,7 +422,7 @@ def test_the_manifest_declares_the_six_keys_as_optional_hermes_secrets():
         else:
             key, _, value = line.strip().partition(":")
             current[key] = value.strip().strip('"')
-    for name in SIX:
+    for name in CREDENTIAL_NAMES:
         entry = schema[name]
         assert entry["type"] == "secret" and entry["env"] == name and entry["label"], entry
         assert entry["description"].startswith("Optional") and "hermes config set" in entry["description"]

@@ -69,3 +69,27 @@ def test_goal_appearance_persists_and_capture(tmp_path, width):
             assert b.problems() == []
     finally:
         server.close()
+
+
+def test_unknown_booked_balance_goal_card(tmp_path):
+    today = date.today()
+    path = tmp_path / 'synthetic.sqlite'
+    conn = db.connect(path)
+    demo_data.build(conn, today=today)
+    goal = goals.create(conn, dict(kind='save', name='Fixture goal', track='account',
+                                   account_id='acc_nova_sav', target=100), today)
+    with conn:
+        conn.execute("INSERT INTO ais_balance_state(account_id) VALUES ('acc_nova_sav')")
+        conn.execute("UPDATE accounts SET current_balance=NULL WHERE account_id='acc_nova_sav'")
+    conn.close()
+    server = Server(path, today=today)
+    try:
+        with Chrome() as browser:
+            browser.goto(f'{server.url}/#/goals')
+            browser.settle()
+            selector = json.dumps(f'[data-goal="{goal["id"]}"]')
+            assert 'Booked balance unknown' in browser.js(f'document.querySelector({selector}).innerText')
+            assert 'Savings total unavailable' in browser.js("document.querySelector('.gsum').innerText")
+            assert browser.problems() == []
+    finally:
+        server.close()

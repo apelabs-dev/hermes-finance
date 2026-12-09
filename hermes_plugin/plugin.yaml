@@ -73,4 +73,14 @@ config_schema:
     env: APCA_ENV
     label: "Alpaca environment"
     description: "Optional: must be live; paper keys are refused. Only the report jobs use it. Set it with `hermes config set APCA_ENV live` or here."
+  ENABLE_BANKING_APP_ID:
+    type: secret
+    env: ENABLE_BANKING_APP_ID
+    label: "Enable Banking application ID"
+    description: "Optional. Configure through Hermes secret settings or hermes config set for AIS sync."
+  ENABLE_BANKING_PRIVATE_KEY:
+    type: secret
+    env: ENABLE_BANKING_PRIVATE_KEY
+    label: "Enable Banking private RSA key"
+    description: "Optional. Supply the PEM through Hermes secret settings or hermes config set for AIS sync."
 tags: [finance, budgeting, personal]

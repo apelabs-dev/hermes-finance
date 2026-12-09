@@ -72,6 +72,7 @@ nav:
   - Getting started: getting-started.md
   - Plaid setup: plaid.md
   - SimpleFIN setup: simplefin.md
+  - European bank setup: enablebanking.md
   - AI modes: ai-modes.md
   - Security model: security.md
   - Settings: settings.md
