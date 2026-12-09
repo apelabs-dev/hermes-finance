@@ -20,11 +20,16 @@ protection.
   0700 directory. They are never sent back to the browser. Alpaca's read-only key has its own 0600 file. When
   Hermes keeps your keys, the app uses only the SimpleFIN access link from this file, which has no Hermes credential
   name. Every other key comes from Hermes. See [Configuration](configuration.md).
+- **Enable Banking's application ID and private RSA key** are never stored in the database or sent to the browser. Outside
+  Hermes they come from the process environment (the ID and the path to an owner-only PEM; a key file readable by
+  anyone else is refused). Under the plugin they come from Hermes. The app only reads accounts and transactions:
+  it has no permission to move money. See [European bank setup](enablebanking.md).
 - **Nothing secret is printed or logged.** Output and logs pass through a redactor that removes the Plaid secret,
   every loaded access token, and anything shaped like a Plaid access or public token. Plaid request and response
   bodies are never logged.
 - **Download backup** (Settings → Data) is a consistent copy of the database with every credential taken out: bank
-  tokens, the login, sessions, lockouts and MCP tokens. It also clears what a pending duplicate-login check keeps: the
+  tokens, the login, sessions, lockouts and MCP tokens. Enable Banking's session-scoped account IDs are cleared too,
+  and its connections come back as needing consent renewed, so a restore never reuses a consent. It also clears what a pending duplicate-login check keeps: the
   account labels Link reported, the question's binding hashes and its completion key. The rows stay, so the slot count
   survives. The file is vacuumed so nothing is left in its free pages. It never includes the secrets file or either
   token file. A restored database holds no bank tokens, so it can't sync until each bank is connected again; set the

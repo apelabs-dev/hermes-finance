@@ -119,7 +119,7 @@ A broken connection never replaces a balance with zero. The last synced balances
 
 ## Command line
 
-`finance sync` syncs Plaid and SimpleFIN together; a failure in one provider does not stop the other. The daily
+`finance sync` syncs Plaid, SimpleFIN and Enable Banking together; a failure in one provider does not stop the other. The daily
 Hermes pre-run runs `finance sync --scheduled`, which is the daily SimpleFIN request and not one of the six manual
 syncs.
 

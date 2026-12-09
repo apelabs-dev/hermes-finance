@@ -5,7 +5,7 @@ short version and carries the same essentials. User-facing docs are in `README.m
 
 ## What this is
 
-A self-hosted personal-finance dashboard. It pulls accounts and transactions from Plaid into a local SQLite database,
+A self-hosted personal-finance dashboard. It pulls accounts and transactions from Plaid, SimpleFIN Bridge or Enable Banking AIS into a local SQLite database,
 classifies spending, and tracks budgets, goals, bills, loans and investments. It exposes the numbers three ways: a
 Hermes plugin (native tools), an MCP server (`/mcp` and `finance mcp`, read-only by default), and an API-key mode
 where the app runs its own tool loop for the Ask panel. Python 3.12 (`.python-version`, `requires-python = ">=3.12"`),
