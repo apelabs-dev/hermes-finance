@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sqlite3
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,13 +38,14 @@ INTEGRATIONS = (
     ("ai", "integration-ai-provider-ask-and-classification"),
     ("login", "integration-access-and-login"),
     ("alpaca", "integration-alpaca-investments"),
+    ("enablebanking", "integration-european-bank-accounts"),
     ("mcp", "integration-mcp-server"),
     ("carfax", "integration-carfax-car-values"),
     ("redfin", "integration-redfin-home-values"),
     ("photos", "integration-photos-car-and-home-pictures"),
 )
 ANCHORS = dict(INTEGRATIONS)
-OPTIONAL = {"alpaca", "mcp", "carfax", "redfin", "photos"}   # the app runs without them (still listed, still counted)
+OPTIONAL = {"alpaca", "enablebanking", "mcp", "carfax", "redfin", "photos"}   # the app runs without them (still listed, still counted)
 BAD = ("missing", "error")
 
 
@@ -210,6 +212,37 @@ def alpaca_check() -> Check:
     return Check("alpaca", "ok", f"key file {path}", keys)
 
 
+def enablebanking_check() -> Check:
+    """Enable Banking AIS: the switch, the optional signing package, then the application ID and private key where
+    the app reads them (the environment and an owner-only key file; under Hermes, Hermes's two names). Nothing is
+    sent and the key file is only stat'ed, never opened; no value is printed."""
+    hermes = config.hermes_credentials()
+    keys = (["ENABLE_BANKING_APP_ID", "ENABLE_BANKING_PRIVATE_KEY"] if hermes
+            else ["ENABLE_BANKING_APP_ID", "ENABLE_BANKING_KEY_FILE"])
+    if (os.environ.get("HERMES_ENABLEBANKING") or "").strip().lower() == "off":   # first: nothing else is looked at
+        return Check("enablebanking", "off", "disabled (HERMES_ENABLEBANKING=off)", keys)
+    if importlib.util.find_spec("jwt") is None:
+        return Check("enablebanking", "missing", "the optional signing package isn't installed "
+                     "(`uv sync --extra enablebanking`)", keys)
+    if hermes:
+        missing = [k for k in keys if not config.hermes_value(k)]
+        if missing:
+            return Check("enablebanking", "missing", "not set in Hermes (hermes config set NAME VALUE)", keys, missing)
+        return Check("enablebanking", "ok", "application ID and key in Hermes", keys)
+    missing = [k for k in keys if not (os.environ.get(k) or "").strip()]
+    if missing:
+        return Check("enablebanking", "missing", " and ".join(missing) + " not set", keys, missing)
+    path = Path(os.environ["ENABLE_BANKING_KEY_FILE"].strip())
+    try:
+        mode = path.stat().st_mode
+    except OSError as e:
+        return Check("enablebanking", "error", f"the key file {path} can't be read ({type(e).__name__})", keys)
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        return Check("enablebanking", "error", f"the key file {path} must be a regular file only its owner can "
+                     "read (owner-only: chmod 600)", keys)
+    return Check("enablebanking", "ok", f"key file {path}", keys)
+
+
 def mcp(conn: sqlite3.Connection) -> Check:
     from . import prefs
     keys = ["mcp.enabled"]
@@ -247,7 +280,8 @@ def run() -> dict[str, Any]:
     values = config.key_values()
     dbcheck, conn, facts = database()
     try:
-        checks = [dbcheck, plaid(values), ai(conn, values), login(conn), alpaca_check(), mcp(conn), *free_sources(conn)]
+        checks = [dbcheck, plaid(values), ai(conn, values), login(conn), alpaca_check(), enablebanking_check(), mcp(conn),
+                  *free_sources(conn)]
     finally:
         conn.close()
     assert [c.name for c in checks] == [n for n, _ in INTEGRATIONS]

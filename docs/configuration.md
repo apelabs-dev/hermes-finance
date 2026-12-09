@@ -89,8 +89,8 @@ Offline and read-only: it makes no network call (not even to the local Chrome), 
 directory. It works with no data directory and no database. It resolves every key through the app's own code (the
 table above), and it never prints a key's value, not even in part: only key names, file paths and fixed sentences.
 
-The integrations, always all of them, in this order: `database`, `plaid`, `ai`, `login`, `alpaca`, `mcp`, `carfax`,
-`redfin`, `photos`. Each has a status:
+The integrations, always all of them, in this order: `database`, `plaid`, `ai`, `login`, `alpaca`, `enablebanking`, `mcp`,
+`carfax`, `redfin`, `photos`. Each has a status:
 
 | status | meaning | counts as a problem |
 |---|---|---|
@@ -100,7 +100,7 @@ The integrations, always all of them, in this order: `database`, `plaid`, `ai`, 
 | `error` | set up but unusable (a refused key file, an unreadable database, a schema newer than the code) | **yes** |
 
 **Exit code:** 0 when no integration is `missing` or `error`, 1 otherwise (2: bad usage). Optional integrations
-(`alpaca`, `mcp`, `carfax`, `redfin`, `photos`) count too: "nothing is missing" means nothing. A caller that only cares
+(`alpaca`, `enablebanking`, `mcp`, `carfax`, `redfin`, `photos`) count too: "nothing is missing" means nothing. A caller that only cares
 about what the app needs can look at the JSON's `optional` field.
 
 **Text output**, one line per integration:
@@ -148,6 +148,7 @@ New fields may be added within schema 1; a field is never removed or renamed wit
 | `ai` | mode `hermes`: the Hermes executable is found; mode `api`: `ai.base_url`, `ai.model` and `AI_API_KEY` (not needed for the `local` preset) set; mode `off`: `off` | README, *Integration: AI provider (Ask and classification)* |
 | `login` | `local`; `proxy` with an allowed identity; `builtin` with its set-up finished | README, *Integration: Access and login* |
 | `alpaca` | the key file is there and holds a live key (`off` with `HERMES_ALPACA=off`) | README, *Integration: Alpaca (investments)* |
+| `enablebanking` | the optional signing package is installed (`uv sync --extra enablebanking`), `ENABLE_BANKING_APP_ID` is set, and `ENABLE_BANKING_KEY_FILE` is a regular file only its owner can read (under Hermes: `ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_PRIVATE_KEY` in Hermes). The file is only stat'ed, never opened, and nothing is sent (`off` with `HERMES_ENABLEBANKING=off`) | README, *Integration: European bank accounts* |
 | `mcp` | the optional `mcp` package is installed (`off` when MCP is switched off) | README, *Integration: MCP server* |
 | `carfax` | switched on and `HERMES_CHROME_DEVTOOLS` isn't `off` (the Chrome itself isn't contacted) | README, *Integration: Carfax (car values)* |
 | `redfin` | switched on | README, *Integration: Redfin (home values)* |
