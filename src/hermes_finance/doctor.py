@@ -35,6 +35,7 @@ README = "README.md"
 INTEGRATIONS = (
     ("database", "integration-data-directory-and-database"),
     ("plaid", "integration-plaid-banks"),
+    ("simplefin", "integration-simplefin-bridge-banks-no-plaid-slot"),
     ("ai", "integration-ai-provider-ask-and-classification"),
     ("login", "integration-access-and-login"),
     ("alpaca", "integration-alpaca-investments"),
@@ -45,7 +46,7 @@ INTEGRATIONS = (
     ("photos", "integration-photos-car-and-home-pictures"),
 )
 ANCHORS = dict(INTEGRATIONS)
-OPTIONAL = {"alpaca", "enablebanking", "mcp", "carfax", "redfin", "photos"}   # the app runs without them (still listed, still counted)
+OPTIONAL = {"simplefin", "alpaca", "enablebanking", "mcp", "carfax", "redfin", "photos"}   # the app runs without them (still listed, still counted)
 BAD = ("missing", "error")
 
 
@@ -132,6 +133,19 @@ def plaid(values: dict[str, str]) -> Check:
     if os.environ.get("HERMES_PLAID") == "off":
         return Check("plaid", "off", "keys set; Plaid calls are switched off (HERMES_PLAID=off)", keys)
     return Check("plaid", "ok", f"keys set ({env or 'production'})", keys)
+
+
+def simplefin_check() -> Check:
+    """SimpleFIN Bridge: the access link is in the secrets file (the only home it has, in Hermes mode too). Only its
+    presence is checked; nothing is sent and the link, which is a credential, is never printed."""
+    from . import secretstore, simplefin
+    keys = [secretstore.SIMPLEFIN, simplefin.OFF_ENV]
+    if not secretstore.simplefin_url():
+        return Check("simplefin", "missing", f"{secretstore.SIMPLEFIN} not set (secrets file {config.secrets_file_path()}; "
+                     "Settings > Add a SimpleFIN connection)", keys, keys[:1])
+    if os.environ.get(simplefin.OFF_ENV) == "off":   # the exact string the transport tests
+        return Check("simplefin", "off", f"access link set; SimpleFIN calls are switched off ({simplefin.OFF_ENV}=off)", keys)
+    return Check("simplefin", "ok", "access link set", keys)
 
 
 def ai(conn: sqlite3.Connection, values: dict[str, str]) -> Check:
@@ -280,7 +294,7 @@ def run() -> dict[str, Any]:
     values = config.key_values()
     dbcheck, conn, facts = database()
     try:
-        checks = [dbcheck, plaid(values), ai(conn, values), login(conn), alpaca_check(), enablebanking_check(), mcp(conn),
+        checks = [dbcheck, plaid(values), simplefin_check(), ai(conn, values), login(conn), alpaca_check(), enablebanking_check(), mcp(conn),
                   *free_sources(conn)]
     finally:
         conn.close()
