@@ -196,7 +196,8 @@ hermes config set APCA_ENV live
 Under the plugin (its tools and its report jobs) the app takes its Plaid, AI and Alpaca keys only from Hermes. Values
 for them in `secrets.env`, the Hermes `.env` file or the Alpaca key file aren't used. The one value the app still takes
 from `secrets.env` is the SimpleFIN access link, which has no Hermes credential name
-([SimpleFIN](docs/simplefin.md)). A missing
+([SimpleFIN](docs/simplefin.md)). Enable Banking's application ID and private key also come from Hermes
+(`ENABLE_BANKING_APP_ID`, `ENABLE_BANKING_PRIVATE_KEY`; [setup](docs/enablebanking.md)). A missing
 key gives "Plaid not configured in Hermes (...)". Report jobs set up before this
 change pick it up after `hermes finance crons apply`. The standalone app is unchanged.
 
@@ -347,6 +348,10 @@ Everything that leaves the computer, and when: [Security model](docs/security.md
 - **US banks only** in Plaid Link. Totals count only accounts in the display currency (Settings → Region); nothing is converted.
 - **SimpleFIN is read-only and balance-only for investments.** It imports balances and transactions, not holdings or
   liability detail, and the account type is a guess you confirm once. It allows 24 requests a day and 6 manual syncs.
+- **Enable Banking is read-only, personal accounts only, and set up from the command line.** Bank consent and renewal
+  run with `finance enablebanking connect`; the dashboard shows the connection but can't connect, renew or remove
+  one yet. It imports balances and booked transactions in their original currencies, not holdings or liabilities,
+  and each consent expires and must be renewed ([setup and limits](docs/enablebanking.md)).
 - **Nothing runs on a schedule by itself.** Run `finance sync` from the Hermes jobs, cron or launchd, or tap
   **Sync now**.
 - **Car and home values scrape free public pages** (Carfax through your own Chrome with remote debugging, and Redfin).
