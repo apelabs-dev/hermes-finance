@@ -273,6 +273,23 @@ def test_enablebanking_unusable_key_file_is_an_error_with_a_fixed_sentence(tmp_p
     assert_no_leak(text.stdout, text.stderr, js.stdout, js.stderr)
 
 
+@pytest.mark.skipif(not _have_jwt(), reason="needs the optional signing package")
+@pytest.mark.parametrize("value", ["OFF", " off ", "Off"])
+def test_enablebanking_only_the_literal_off_disables_it_as_sync_does(tmp_path, value):
+    """enablebanking.request() disables itself only for the exact string `off`; doctor must not say `off` for more."""
+    env = eb_env(tmp_path, HERMES_ENABLEBANKING=value)
+    eb = by_name(report(env)[0])["enablebanking"]
+    assert eb["status"] == "ok", eb
+
+
+@pytest.mark.skipif(not _have_jwt(), reason="needs the optional signing package")
+def test_enablebanking_checks_the_key_path_literally_as_the_signer_opens_it(tmp_path):
+    env = eb_env(tmp_path)
+    env["ENABLE_BANKING_KEY_FILE"] = " " + env["ENABLE_BANKING_KEY_FILE"]   # the signer would open this exact path
+    eb = by_name(report(env)[0])["enablebanking"]
+    assert eb["status"] == "error" and "can't be read" in eb["detail"], eb
+
+
 def test_enablebanking_kill_switch_is_off_and_exits_0(tmp_path):
     env = eb_env(tmp_path, HERMES_ENABLEBANKING="off")
     Path(env["ENABLE_BANKING_KEY_FILE"]).unlink()   # never looked at while off

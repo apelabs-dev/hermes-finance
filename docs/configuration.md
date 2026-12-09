@@ -30,8 +30,9 @@ there, and is the only place the three valuation flags are read from (see below)
 (`hermes config set NAME VALUE`, read with Hermes's `get_secret`, or the environment Hermes runs a report job with),
 and the valuation flags from the process environment. The env file and Alpaca's key file are never opened, and the
 secrets file is opened for one value only: `SIMPLEFIN_ACCESS_URL`, the SimpleFIN access link, which has no Hermes
-credential name and is what the daily job's SimpleFIN sync reads. The Settings page can't change keys there, and a
-Enable Banking's application ID and private key come from Hermes too (`ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_PRIVATE_KEY`, with the PEM text as the value); `ENABLE_BANKING_KEY_FILE` isn't read there. A
+credential name and is what the daily job's SimpleFIN sync reads. Enable Banking's application ID and private key
+come from Hermes too (`ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_PRIVATE_KEY`, with the PEM text as the value);
+`ENABLE_BANKING_KEY_FILE` isn't read there. The Settings page can't change keys there, and a
 missing Plaid key reads "Plaid not configured in Hermes
 (...)". Without the plugin or the variable, everything is as in the table.
 
