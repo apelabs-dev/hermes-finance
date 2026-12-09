@@ -141,8 +141,9 @@ def simplefin_check() -> Check:
     from . import secretstore, simplefin
     keys = [secretstore.SIMPLEFIN, simplefin.OFF_ENV]
     if not secretstore.simplefin_url():
-        return Check("simplefin", "missing", f"{secretstore.SIMPLEFIN} not set (secrets file {config.secrets_file_path()}; "
-                     "Settings > Add a SimpleFIN connection)", keys, keys[:1])
+        where = "the Hermes-mode secrets file" if config.hermes_credentials() else f"secrets file {config.secrets_file_path()}"
+        return Check("simplefin", "missing", f"{secretstore.SIMPLEFIN} not set ({where}; Settings > Add a SimpleFIN "
+                     "connection)", keys, keys[:1])
     if os.environ.get(simplefin.OFF_ENV) == "off":   # the exact string the transport tests
         return Check("simplefin", "off", f"access link set; SimpleFIN calls are switched off ({simplefin.OFF_ENV}=off)", keys)
     return Check("simplefin", "ok", "access link set", keys)
