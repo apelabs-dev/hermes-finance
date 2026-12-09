@@ -90,7 +90,7 @@ Offline and read-only: it makes no network call (not even to the local Chrome), 
 directory. It works with no data directory and no database. It resolves every key through the app's own code (the
 table above), and it never prints a key's value, not even in part: only key names, file paths and fixed sentences.
 
-The integrations, always all of them, in this order: `database`, `plaid`, `ai`, `login`, `alpaca`, `enablebanking`, `mcp`,
+The integrations, always all of them, in this order: `database`, `plaid`, `simplefin`, `ai`, `login`, `alpaca`, `enablebanking`, `mcp`,
 `carfax`, `redfin`, `photos`. Each has a status:
 
 | status | meaning | counts as a problem |
@@ -101,7 +101,7 @@ The integrations, always all of them, in this order: `database`, `plaid`, `ai`, 
 | `error` | set up but unusable (a refused key file, an unreadable database, a schema newer than the code) | **yes** |
 
 **Exit code:** 0 when no integration is `missing` or `error`, 1 otherwise (2: bad usage). Optional integrations
-(`alpaca`, `enablebanking`, `mcp`, `carfax`, `redfin`, `photos`) count too: "nothing is missing" means nothing. A caller that only cares
+(`simplefin`, `alpaca`, `enablebanking`, `mcp`, `carfax`, `redfin`, `photos`) count too: "nothing is missing" means nothing. A caller that only cares
 about what the app needs can look at the JSON's `optional` field.
 
 **Text output**, one line per integration:
@@ -146,6 +146,7 @@ New fields may be added within schema 1; a field is never removed or renamed wit
 |---|---|---|
 | `database` | `finance.db` exists in the data directory, can be read, is writable, and its schema is not newer than the code (an older one is `ok`: it's upgraded when the app next opens it; the upgrade is tried in memory to make sure it would work) | README, *Integration: Data directory and database* |
 | `plaid` | `PLAID_CLIENT_ID` and `PLAID_SECRET` set, `PLAID_ENV` (if set) `production` or `sandbox` (`off` with `HERMES_PLAID=off`) | README, *Integration: Plaid (banks)* |
+| `simplefin` | `SIMPLEFIN_ACCESS_URL` is in the secrets file (also under Hermes). Only its presence is checked: nothing is sent and the link is never printed (`off` with `HERMES_SIMPLEFIN=off`) | README, *Integration: SimpleFIN Bridge* |
 | `ai` | mode `hermes`: the Hermes executable is found; mode `api`: `ai.base_url`, `ai.model` and `AI_API_KEY` (not needed for the `local` preset) set; mode `off`: `off` | README, *Integration: AI provider (Ask and classification)* |
 | `login` | `local`; `proxy` with an allowed identity; `builtin` with its set-up finished | README, *Integration: Access and login* |
 | `alpaca` | the key file is there and holds a live key (`off` with `HERMES_ALPACA=off`) | README, *Integration: Alpaca (investments)* |
