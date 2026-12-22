@@ -76,11 +76,11 @@ def _transaction(conn: sqlite3.Connection, transaction_id: Any) -> sqlite3.Row:
     if not isinstance(transaction_id, str) or not transaction_id.strip():
         raise TxMetaError("transaction_id is required", field="transaction_id")
     # the dashboard only (an agent's writes check v_transactions themselves): a hidden account's payment, opened from the
-    # account filter, takes a note, tags and a split like any other
+    # account filter, takes a category, a note, tags and a split like any other
     own = conn.execute("SELECT account_id FROM transactions WHERE transaction_id = ?", (transaction_id,)).fetchone()
     with visibility.picked(conn, [own[0]] if own and own[0] else []):
         row = conn.execute("SELECT transaction_id, amount, iso_currency, pending, category, category_id, is_income, "
-                           "is_transfer, merchant_name, name FROM v_transactions WHERE transaction_id = ?",
+                           "is_transfer, merchant_name, name, category_source FROM v_transactions WHERE transaction_id = ?",
                            (transaction_id,)).fetchone()
     if row is None:
         raise TxMetaError(f"unknown transaction {transaction_id[:80]!r}", 404, "transaction_id")

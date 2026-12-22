@@ -654,6 +654,10 @@ or a duplicate copy. In the dashboard this is **Settings → Accounts in totals*
 report and agent answer. It keeps syncing and nothing is deleted. Its transactions show only when you pick it by name
 in the Account filter on Transactions.
 
+Ask also stops using what it said earlier in the same chat, because those answers can name the account; a line in the
+chat shows where it started fresh. An agent outside the app (Hermes, or an MCP client) keeps its own chat history, so
+start a new chat there after you hide an account.
+
 Your hidden accounts (`hidden_accounts`) and SimpleFIN's duplicate copies (`duplicate_accounts`) are two lists, and an
 account counts only when it's in neither. Answering a duplicate question changes only the duplicates; hiding and
 unhiding change only yours. Both copies of a pair are one real account, so hiding the copy that counts leaves the

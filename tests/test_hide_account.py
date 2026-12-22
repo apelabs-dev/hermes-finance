@@ -517,6 +517,40 @@ def test_a_hidden_payment_opened_from_the_filter_takes_a_note_and_a_split(pair):
     conn.close()
 
 
+def test_a_hidden_payment_opened_from_the_filter_takes_a_category_and_says_so(pair):
+    _, business = pair
+    conn = db.connect(business)
+    visibility.change(conn, hide=HIDDEN)
+    spent = reads.spend(conn, reads.parse_filters(conn, TODAY, default_period="all"), TODAY)["total"]
+    tid = "zqx_01_08"
+    for make_rule in (False, True):
+        got = api.set_transaction_category(conn, {"transaction_id": tid, "category": "Travel", "make_rule": make_rule})
+        assert (got["category"], got["category_source"], bool(got["rule"])) == ("Travel", "user", make_rule)
+    assert tid in ids(api.transactions(conn, {"account": [CARD], "category": ["Travel"], "limit": "500"}, TODAY))
+    assert reads.spend(conn, reads.parse_filters(conn, TODAY, default_period="all"), TODAY)["total"] == spent
+    # the copy that doesn't count is on no page: refused before anything is saved
+    visibility.change(conn, unhide=HIDDEN)
+    visibility.save_duplicates(conn, [CARD], [{"simplefin": CARD, "plaid": "acc_usb_cc", "picked": "plaid"}])
+    with pytest.raises(api.ApiError, match="unknown transaction") as e:
+        api.set_transaction_category(conn, {"transaction_id": tid, "category": "Groceries"})
+    assert e.value.status == 404
+    saved = conn.execute("SELECT c.name FROM classifications z JOIN categories c ON c.id = z.category_id WHERE z.transaction_id = ?", (tid,))
+    assert saved.fetchone()[0] == "Travel"
+    conn.close()
+
+
+def test_the_filter_offers_a_hidden_accounts_tags_only_when_its_picked(pair):
+    _, business = pair
+    conn = db.connect(business)
+    tags = lambda **p: {t["name"]: t["count"] for t in api.transactions(conn, {"facets": "1", **p}, TODAY)["facets"]["tags"]}  # noqa: E731
+    counted = tags(account=[CARD])
+    assert counted["zqxtag"] > 0
+    visibility.change(conn, hide=HIDDEN)
+    assert tags(account=[CARD])["zqxtag"] == counted["zqxtag"]
+    assert "zqxtag" not in tags() and "zqxtag" not in tags(account=["acc_usb_cc"])
+    conn.close()
+
+
 def test_a_saved_filter_keeps_an_account(pair):
     _, business = pair
     conn = db.connect(business)

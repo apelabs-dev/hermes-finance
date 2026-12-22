@@ -18,6 +18,7 @@ rule covers a database an older version wrote to in between: excluded_accounts i
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -178,6 +179,13 @@ def state(conn: sqlite3.Connection) -> dict[str, str]:
 def hidden(conn: sqlite3.Connection) -> set[str]:
     """The ids the owner hid. A duplicate copy isn't one, unless the account it copies is hidden."""
     return {x for x, s in state(conn).items() if s == "hidden"}
+
+
+def stamp(conn: sqlite3.Connection) -> str:
+    """Which accounts are hidden right now, as one opaque value ("" when none is). Ask marks each answer with it, so a chat
+    from before an account was hidden is recognised (chat._history)."""
+    ids = sorted(hidden(conn))
+    return hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16] if ids else ""
 
 
 def payload(conn: sqlite3.Connection) -> dict[str, Any]:

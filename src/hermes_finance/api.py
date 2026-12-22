@@ -321,7 +321,7 @@ def _transactions(conn: sqlite3.Connection, params: dict[str, Any], today: date 
     page.update(period=period.json(), coverage_month=transaction_coverage(conn))
     if params.get("facets") in ("1", "true"):
         page["facets"] = facets(conn, kind, (where + ([tagged[0]] if tagged else []), args + (tagged[1] if tagged else [])),
-                                (where + ([picked[0]] if picked else []), args + (picked[1] if picked else [])))
+                                (where + ([picked[0]] if picked else []), args + (picked[1] if picked else [])), accounts)
         page["facets"]["accounts"] = account_facet(conn, kind, *others)
     return page
 
@@ -395,12 +395,12 @@ def _totals(conn: sqlite3.Connection, where: list[str], args: list[Any], kind: s
 
 
 def facets(conn: sqlite3.Connection, kind: str, for_categories: tuple[list[str], list[Any]],
-           for_tags: tuple[list[str], list[Any]]) -> dict[str, Any]:
+           for_tags: tuple[list[str], list[Any]], accounts: Sequence[str] = ()) -> dict[str, Any]:
     """polish P1: the filter drawer's counts, each for the kind shown and every other filter (`for_categories`: all but
     the category picks; `for_tags`: all but the tag picks). categories {name: n} and groups {name: n}: the transactions
     each would match (a split one counts once in each category its lines are in, and once in a group), so with no other
     filter a spending category's count is Where it went's; uncategorized: n; tags [{name, count}]: every tag in use,
-    most used first."""
+    most used first, the picked `accounts`' own included when one of them is hidden."""
     def base(w: list[str]) -> str:
         return f"{' AND '.join(w) or '1 = 1'} AND {KINDS[kind]}"
     lines = ("FROM v_transactions v LEFT JOIN transaction_splits s ON s.transaction_id = v.transaction_id "
@@ -413,10 +413,13 @@ def facets(conn: sqlite3.Connection, kind: str, for_categories: tuple[list[str],
     w, a = for_tags
     tagged = dict(conn.execute(f"SELECT tt.tag_id, COUNT(DISTINCT v.transaction_id) FROM v_transactions v JOIN transaction_tags tt "
                                f"ON tt.transaction_id = v.transaction_id WHERE {base(w)} GROUP BY tt.tag_id", a).fetchall())
+    policy = account_policy_sql("t", section="transactions")
+    if accounts:
+        policy = f"({policy} OR t.account_id IN ({', '.join('?' * len(accounts))}))"
     tags = [{"name": r["name"], "count": tagged.get(r["id"], 0)} for r in conn.execute(
         f"SELECT tg.id, tg.name, COUNT(t.transaction_id) AS n FROM tags tg JOIN transaction_tags tt ON tt.tag_id = tg.id "
-        f"JOIN transactions t ON t.transaction_id = tt.transaction_id AND t.removed = 0 AND {account_policy_sql('t', section='transactions')} "
-        f"GROUP BY tg.id ORDER BY n DESC, tg.name COLLATE NOCASE")]
+        f"JOIN transactions t ON t.transaction_id = tt.transaction_id AND t.removed = 0 AND {policy} "
+        f"GROUP BY tg.id ORDER BY n DESC, tg.name COLLATE NOCASE", list(accounts))]
     return {"categories": cats, "groups": groups, "uncategorized": uncategorized, "tags": tags}
 
 
@@ -984,16 +987,16 @@ def set_transaction_category(conn: sqlite3.Connection, data: dict[str, Any]) -> 
     if not isinstance(make_rule, bool):
         raise ApiError("make_rule must be true or false")
     try:
+        txmeta._transaction(conn, tid)   # one the dashboard can show, a hidden account's included: checked before saving
         classify.set_category(conn, tid, category.strip(), source="user")
         changed, rule_id = 1, None
         if make_rule:
             saved = classify.rule_from_transaction(conn, tid, category.strip(), "user")
             rule_id = saved.id
             changed += saved.refiled + classify.apply(conn)["rule"]
-    except classify.ClassifyError as e:
+        row = txmeta._transaction(conn, tid)
+    except (classify.ClassifyError, txmeta.TxMetaError) as e:
         raise ApiError(str(e), 404 if str(e).startswith("unknown transaction") else 400) from None
-    row = conn.execute("SELECT category, category_source FROM v_transactions WHERE transaction_id = ?",
-                       (tid,)).fetchone()
     rule = conn.execute("SELECT match_field, pattern FROM rules WHERE id = ?", (rule_id,)).fetchone() if rule_id else None
     return {"transaction_id": tid, "category": row["category"], "category_source": row["category_source"],
             "changed": changed, "rule_id": rule_id,
