@@ -518,25 +518,27 @@ def _issue_challenge(conn, attempt_id: int, public_token: str | None, digest: st
 def _require_match(conn, row: sqlite3.Row, attempt_token, public_token, digest, owner, code: str) -> sqlite3.Row:
     """That confirmation is for this attempt, this public token and the evidence shown, from the same session, in time
     and not answered before. Anything else is refused before the public token is used."""
+    # a stored Item is asked about again from its own row: connecting the bank again would add a second Item
+    step = "Use Check again on Accounts" if row["outcome"] == "exchanged_pending" else "Connect the bank again"
     # expiry first: a question that lapsed says so even though settling it also closed it ("already answered")
     if row["challenge_expires_at"] and row["challenge_expires_at"] < now():
-        raise LinkRefused("The question expired before it was answered. Connect the bank again.", 409,
+        raise LinkRefused(f"The question expired before it was answered. {step}.", 409,
                           code="overlap_confirmation_expired")
     if row["settled_how"] is not None:
-        raise LinkRefused("That question was already answered. Connect the bank again to be asked once more.",
+        raise LinkRefused(f"That question was already answered. {step} to be asked once more.",
                           409, code=code)
     if (not attempt_token or not row["challenge_hash"]
             or not hmac.compare_digest(str(row["challenge_hash"]), _hash(attempt_token))):
-        raise LinkRefused("This confirmation does not belong to the question that was asked. Connect the bank again.",
+        raise LinkRefused(f"This confirmation does not belong to the question that was asked. {step}.",
                           409, code=code)
     if (public_token is not None and row["public_token_hash"]
             and not hmac.compare_digest(str(row["public_token_hash"]), _hash(public_token))):
         raise LinkRefused("This confirmation was for a different Link result. Connect the bank again.", 409, code=code)
     if row["evidence_hash"] and not hmac.compare_digest(str(row["evidence_hash"]), digest):
-        raise LinkRefused("The accounts shown changed since the question was asked. Connect the bank again.",
+        raise LinkRefused(f"The accounts shown changed since the question was asked. {step}.",
                           409, code=code)
     if row["owner"] and row["owner"] != (owner or ""):
-        raise LinkRefused("This question was asked in another signed-in session. Connect the bank again.",
+        raise LinkRefused(f"This question was asked in another signed-in session. {step}.",
                           409, code=code)
     return row
 

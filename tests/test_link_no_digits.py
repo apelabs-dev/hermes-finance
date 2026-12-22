@@ -198,6 +198,7 @@ def test_a_login_added_after_the_question_makes_the_old_answer_invalid(conn, cli
             conn.execute("UPDATE items SET removed_at=? WHERE item_id='item_a'", (db.now(),))
     status, out = post(app, "/api/exchange", dict(payload(accounts=(BALANCE,)), **answer(asked)))
     assert status == 409 and out["code"] == "overlap_confirmation_invalid", out
+    assert out["error"].endswith("Connect the bank again."), out         # nothing is stored: Link is the way back
     assert fake.calls == [] and item_row(conn, "item_new") is None
 
 
@@ -211,7 +212,12 @@ def test_a_login_added_after_check_again_asked_makes_the_old_answer_invalid(conn
     add_item(conn, "item_b", "ins_1", name="Nova", token="access-production-second")
     status, out = post(app, "/api/exchange/verify", dict(answer(asked), item_id="item_new"))
     assert status == 409 and out["code"] == "overlap_confirmation_invalid", out
+    assert out["error"].endswith("Use Check again on Accounts."), out    # it is stored: Link would add a second Item
     assert_not_counted(conn, fake)
+    status, asked = post(app, "/api/exchange/verify", {"item_id": "item_new"})
+    assert status == 409 and asked["code"] == "possible_same_login", asked          # and Check again does ask again
+    status, out = post(app, "/api/exchange/verify", dict(answer(asked), item_id="item_new"))
+    assert status == 200 and item_row(conn, "item_new")["status"] == "active", out
 
 
 # --- no evidence is still no evidence -----------------------------------------------------------------------------
