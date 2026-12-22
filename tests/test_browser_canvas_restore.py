@@ -47,7 +47,7 @@ def test_a_chart_whose_canvas_the_browser_reset_is_drawn_again_as_it_was(site):
         b.size(390, 844)
         b.goto(f"{site.url}/?t={time.time():.3f}#/investments")
         b.settled()
-        assert b.until(f"{CHARTS}.length > 0 && {CHARTS}.every((c) => !Chart.getChart(c).animating) && 1") == 1
+        assert b.until(f"{CHARTS}.length > 0 && {CHARTS}.every((c) => !Chart.animator.has(Chart.getChart(c))) && 1") == 1
         before = b.js(READ)
         assert "doughnut" in [c["type"] for c in before] and {c["scale"] for c in before} == {2}, before
         blank = b.js(LOSE)
