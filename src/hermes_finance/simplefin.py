@@ -482,8 +482,11 @@ def _org(item: dict) -> tuple[str, str]:
     org = item.get("org")
     if not isinstance(org, dict):
         return "", ""
-    key = next((k for k in (str(org.get(x) or "").strip() for x in ("id", "domain", "name")) if k), "")
-    return key, next((n for n in (_scrub_id(org.get(x)) for x in ("name", "domain", "id")) if n), "")
+    # half a surrogate pair is valid JSON, but it can be neither hashed nor stored
+    text = {x: str(org[x]).encode("utf-8", "ignore").decode().strip() for x in ("id", "domain", "name")
+            if org.get(x) and isinstance(org[x], (str, int))}
+    return (next((text[x] for x in ("id", "domain", "name") if text.get(x)), ""),
+            next((n for n in (_scrub_id(text.get(x)) for x in ("name", "domain", "id")) if n), ""))
 
 
 def normalize(payload: Any) -> Payload:

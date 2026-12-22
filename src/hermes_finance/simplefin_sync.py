@@ -331,9 +331,20 @@ def _window(start: date, end: date) -> dict[str, str]:
     return {"start": start.isoformat(), "end": end.isoformat()}
 
 
-def _bank_name(payload: simplefin.Payload, account: simplefin.Account) -> str:
+def _connection_label(payload: simplefin.Payload, account: simplefin.Account) -> str:
+    """The provider's own connection name, the only label that counts as evidence of a Plaid duplicate. A bank an account
+    names itself (`org`) doesn't: every account at that bank carries it, so a second one there with the same balance
+    would start as Skip."""
     connection = payload.connections.get(account.conn_id)
-    return (connection.name if connection else "") or account.connection_name or ""
+    return connection.name if connection else ""
+
+
+def _bank_of(payload: simplefin.Payload, account: simplefin.Account, stored: sqlite3.Row | None) -> tuple[str, str]:
+    """(item id, name) of the bank to list an account under. When an answer names no bank, a stored account stays where
+    it is, as in a sync (_own_bank)."""
+    if stored is not None and not account.conn_id and not account.org_key:
+        return stored["item_id"], stored["institution_name"] or ""
+    return bank_item(account), _connection_label(payload, account) or account.connection_name or ""
 
 
 def _confirm_list(conn: sqlite3.Connection, payload: simplefin.Payload, window: dict[str, str] | None = None) -> dict:
@@ -342,13 +353,13 @@ def _confirm_list(conn: sqlite3.Connection, payload: simplefin.Payload, window: 
     items: list[dict] = []
     by_bank: dict[str, dict] = {}
     for a in payload.accounts:
-        name = _bank_name(payload, a)
         stored = existing.get(account_of(a.conn_id, a.id))
+        item_id, name = _bank_of(payload, a, stored)
         if stored is not None:
             kind, subtype, confidence = stored["type"], stored["subtype"], "stored"
         else:
             kind, subtype, confidence = simplefin.guess_type(a.name, a.has_holdings, a.balance_cents, a.available_cents)
-        dup = None if stored is not None else _duplicate_of(conn, a, name)
+        dup = None if stored is not None else _duplicate_of(conn, a, _connection_label(payload, a))
         entry = {
             "key": f"{a.conn_id}:{a.id}",
             "id": a.id, "conn_id": a.conn_id, "connection": name,
@@ -362,7 +373,7 @@ def _confirm_list(conn: sqlite3.Connection, payload: simplefin.Payload, window: 
             "plaid": dup,
         }
         items.append(entry)
-        bank = by_bank.setdefault(bank_item(a), {"conn_id": a.conn_id, "name": name, "accounts": []})
+        bank = by_bank.setdefault(item_id, {"conn_id": a.conn_id, "name": name, "accounts": []})
         bank["accounts"].append(entry)
     return {"banks": list(by_bank.values()), "counts": {"banks": len(by_bank), "accounts": len(items)},
             "accounts": items, "window": window, "fetched_at": _now()}
@@ -576,7 +587,7 @@ def confirm(conn: sqlite3.Connection, choices: dict[str, dict], transport: simpl
             key = f"{account.conn_id}:{account.id}"
             choice = choices[key] if key in choices else choices.get(account.id)
         is_dup = (account_of(account.conn_id, account.id) not in previous
-                  and _duplicate_of(conn, account, _bank_name(payload, account)) is not None)
+                  and _duplicate_of(conn, account, _connection_label(payload, account)) is not None)
         if choice is None:
             if is_dup:
                 continue                                  # a likely Plaid duplicate defaults to Skip
@@ -587,14 +598,14 @@ def confirm(conn: sqlite3.Connection, choices: dict[str, dict], transport: simpl
             if aid in previous:                           # a reconnect that skips a stored account: keep, don't count
                 policy.add(aid)
             continue
-        name = _bank_name(payload, account) or "SimpleFIN"
-        item_id = bank_item(account)
+        item_id, name = _bank_of(payload, account, previous.get(aid))
+        name = name or "SimpleFIN"
         _upsert_item(conn, item_id, name)
         _upsert_account(conn, item_id, account, typ, subtype)
         _move(conn, aid, item_id)                         # a reconnect: its older transactions follow it
         touched_items[item_id] = name
         added += 1
-        plaid = _duplicate_of(conn, account, name)
+        plaid = _duplicate_of(conn, account, _connection_label(payload, account))
         pair = next((p for p in pairs if p["simplefin"] == aid), None)
         if pair is not None and pair.get("picked"):
             # a reconnect keeps the owner's earlier pick instead of excluding the copy again

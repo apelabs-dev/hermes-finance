@@ -137,6 +137,49 @@ def test_a_reconnect_keeps_the_banks_and_every_row(conn, data_dir):
     assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
 
 
+def test_a_reconnect_that_names_no_bank_keeps_the_banks(conn, data_dir):
+    confirmed(conn, Bridge(feed()))
+    simplefin_sync.disconnect(conn)
+    nameless = Bridge(feed(nova=None, harbour=None))
+    got = claimed(conn, nameless)
+    assert [(b["name"], len(b["accounts"])) for b in got["banks"]] == [("Nova Bank", 2), ("Harbour Building Society", 1)]
+    confirmed(conn, nameless)
+    assert banks(conn) == GROUPED and spent(conn) == {"Nova Bank": 2, "Harbour Building Society": 1}
+
+
+def on_plaid(conn, name="Current Account", mask="1111", balance=250.0):
+    with conn:
+        conn.execute("INSERT INTO items (item_id, institution_id, institution_name, access_token, status, created_at) "
+                     "VALUES ('item_plaid', 'ins_nova', 'Nova Bank', 'access-production-x', 'active', '2026-01-01')")
+        conn.execute("INSERT INTO accounts (account_id, item_id, name, mask, type, subtype, current_balance, iso_currency) "
+                     "VALUES ('acc_plaid', 'item_plaid', ?, ?, 'depository', 'checking', ?, 'GBP')", (name, mask, balance))
+
+
+def test_another_account_at_a_bank_on_plaid_is_no_duplicate(conn):
+    """Same bank, same balance, another account: the bank's name alone must not make it start as Skip, or count for
+    nothing once it's added."""
+    on_plaid(conn)
+    other = {"errors": [], "accounts": [account("A-1", "Holiday 2222", NOVA,
+                                                [tx("T-1", date(2026, 11, 12), "-8.00", "Cafe")], balance="250.00")]}
+    assert claimed(conn, Bridge(other))["accounts"][0]["plaid"] is None
+    confirmed(conn, Bridge(other))
+    assert not simplefin_sync._duplicate_pairs(conn) and "simplefin::A-1" not in simplefin_sync._allocated(conn)
+    assert conn.execute("SELECT COUNT(*) FROM transactions WHERE account_id = 'simplefin::A-1'").fetchone()[0] == 1
+
+
+def test_the_same_account_on_plaid_is_still_a_duplicate(conn):
+    on_plaid(conn, name="Holiday", mask="2222")
+    same = {"errors": [], "accounts": [account("A-1", "Holiday 2222", NOVA, balance="251.00")]}
+    assert claimed(conn, Bridge(same))["accounts"][0]["plaid"]["account_id"] == "acc_plaid"
+
+
+def test_a_malformed_bank_does_not_stop_the_import(conn):
+    bad = {"id": "NOVA\ud800", "name": "Nova\udfff Bank"}      # what json.loads makes of half a surrogate pair
+    confirmed(conn, Bridge(feed(nova=bad)))
+    assert banks(conn) == GROUPED
+    assert sync(conn, feed(nova=bad))["ok"]
+
+
 def test_a_connection_still_decides_when_there_is_one(conn):
     """SimpleFIN Bridge: two logins at one bank stay two rows, whatever an `org` says."""
     confirmed(conn, Bridge(account_set(
@@ -148,6 +191,7 @@ def test_a_connection_still_decides_when_there_is_one(conn):
 @pytest.mark.parametrize("org, name", [
     ({"domain": "nova.example"}, "nova.example"), ({"id": "NOVA_GB"}, "NOVA_GB"),
     ({"name": "Nova\x00\n Bank"}, "Nova Bank"), ({"name": "N" * 300}, "N" * 80),
+    ({"id": 7}, "7"), ({"id": "\ud800", "name": "Nova"}, "Nova"), ({"id": {"a": 1}, "name": ["Nova"]}, ""),
     ("Nova", ""), ([], ""), ({}, ""), ({"sfin-url": "https://api.provider.example/simplefin"}, "")])
 def test_what_an_org_may_look_like(org, name):
     got = simplefin.normalize({"accounts": [account("A-1", "Everyday", org)]}).accounts[0]
