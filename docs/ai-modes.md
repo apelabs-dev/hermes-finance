@@ -1,8 +1,9 @@
 # AI modes
 
-hermes-finance has 20 agent tools, defined once in `src/hermes_finance/tooldefs.py`: twelve reads, `finance_sync`, and
-seven writes (`finance_set_category`, `finance_add_rule`, `finance_set_cap`, `finance_track_bill`, and the category
-set `finance_create_category`, `finance_update_category`, `finance_delete_category`). Three adapters
+hermes-finance has 25 agent tools, defined once in `src/hermes_finance/tooldefs.py`: sixteen reads, `finance_sync`, and
+eight writes (`finance_set_category`, `finance_add_rule`, `finance_set_cap`, `finance_track_bill`,
+`finance_set_account_visibility`, and the category set `finance_create_category`, `finance_update_category`,
+`finance_delete_category`). Three adapters
 expose them. The [agent tools reference](reference/tools.md) lists every argument.
 
 | | Hermes plugin | MCP server | API key (Ask panel) |
@@ -16,7 +17,7 @@ The dashboard and the `finance` CLI work without any of them.
 
 ## Hermes plugin
 
-Install it with [Getting started](getting-started.md#install-the-hermes-plugin). The plugin registers all 23 tools
+Install it with [Getting started](getting-started.md#install-the-hermes-plugin). The plugin registers all 25 tools
 (toolset `hermes-finance`), a `pre_tool_call` hook, the `hermes-finance:usage` skill, and the `hermes finance`
 command group.
 

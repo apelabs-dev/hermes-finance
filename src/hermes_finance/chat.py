@@ -136,7 +136,8 @@ PRESET_NAMES = {"openrouter": "OpenRouter", "openai": "OpenAI", "local": "Local"
 TOOL_TITLES = {"finance_set_cap": "Set a budget cap", "finance_set_category": "File a transaction",
                "finance_add_rule": "Add a rule", "finance_track_bill": "Track a bill", "finance_sync": "Ask banks for fresh data",
                "finance_create_category": "Add a category", "finance_update_category": "Change a category",
-               "finance_delete_category": "Delete a category"}
+               "finance_delete_category": "Delete a category",
+               "finance_set_account_visibility": "Change which accounts count"}
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 LATE = "Ask took too long to answer (over a minute). Try again."
 # what _lookup's child process runs: getaddrinfo's answer for argv[1]:argv[2] as JSON, [family, type, proto, address] each
@@ -502,6 +503,8 @@ def _title(action: dict[str, Any]) -> str:
         return f"Change {a['name']}?"
     if tool == "finance_delete_category":
         return f"Move {a['name']} into {a['move_to']} and delete it?"
+    if tool == "finance_set_account_visibility":
+        return f"Hide {a['account']} from every total?" if a["action"] == "hide" else f"Count {a['account']} again?"
     if tool == "finance_sync":   # (a plain sync is a card only in a Hermes turn: bridge.sync_summary)
         return "Ask your banks for fresh data?" if a.get("refresh") else "Sync your banks now?"
     return TOOL_TITLES.get(tool, tool)
@@ -540,6 +543,8 @@ def _result_line(action: dict[str, Any]) -> str | None:
         return f"Saved: {r.get('name', a['name'])} updated"
     if tool == "finance_delete_category":
         return f"Saved: moved its rows to {r.get('name', a['move_to'])} and deleted {r.get('deleted', a['name'])}"
+    if tool == "finance_set_account_visibility":
+        return f"Saved: {a['account']} " + ("left every total" if a["action"] == "hide" else "counts again")
     return "Saved"
 
 
@@ -593,7 +598,7 @@ def _system(today: date, mode: str) -> str:
                        "helps.\n\n" + bridge.contract())
     return base + (" Use the finance_* tools to look things up before answering. A write tool (finance_set_cap, "
                    "finance_set_category, finance_add_rule, finance_track_bill, finance_create_category, "
-                   "finance_update_category, finance_delete_category) changes nothing when you call it: the owner "
+                   "finance_update_category, finance_delete_category, finance_set_account_visibility) changes nothing when you call it: the owner "
                    "sees an approval card and decides. Suggest at most one change per answer, only when it clearly helps, "
                    "and never say a change was made.")
 
