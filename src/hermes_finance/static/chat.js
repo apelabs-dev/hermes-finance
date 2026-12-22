@@ -371,7 +371,7 @@
     draw();
     try {
       const sent = LOG.filter((m) => m.role !== 'note' && !m.old);
-      const r = await post('/api/chat', {messages: sent.map((m) => ({role: m.role, content: m.content, seen: m.seen}))});
+      const r = await post('/api/chat', {messages: sent.map(({role, content, seen}) => (seen ? {role, content, seen} : {role, content}))});
       if (r.fresh) {
         for (const m of sent) if (m !== asked && m.seen !== r.seen) m.old = true;
         asked.fresh = true;
