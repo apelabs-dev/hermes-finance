@@ -42,7 +42,7 @@ from datetime import date, timedelta
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
-from . import cdp_client, config, manual, redact, usage
+from . import cdp_client, config, insights, manual, redact, usage
 from .money import money
 from .db import display_currency, now
 
@@ -1104,14 +1104,14 @@ def _cant_ask(conn: sqlite3.Connection, kind: str, today: date) -> str | None:
     return None
 
 
-def create(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[str, Any]:
+def create(conn: sqlite3.Connection, data: dict[str, Any], today: date, move: bool = False) -> dict[str, Any]:
     """manual.create, plus for a vehicle / property: the VIN decode (fills the year / make / model / trim left blank)
     and the first estimate when its source is on. Everything else is validated before any lookup; nothing is written
     when validation fails; a failed lookup never fails the save (unless the decode was needed for the make / model /
-    year)."""
+    year). `move`: manual.create's. No lookup runs inside its transaction."""
     kind = data.get("kind") if isinstance(data, dict) else None
     if kind not in VALUE_KINDS:
-        return manual.create(conn, data, today)
+        return manual.create(conn, data, today, move=move)
     data = dict(data)
     if data.get("balance") is None:  # the form sends null for a value left to the estimate
         data.pop("balance", None)
@@ -1144,7 +1144,7 @@ def create(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[
         for f in ("vehicle_year", "vehicle_make", "vehicle_model"):
             if _blank(data.get(f)):
                 raise _need_yourself(problem, f, kind)
-    acct = manual.create(conn, data, today, estimate=estimating)
+    acct = manual.create(conn, data, today, estimate=estimating, move=move)
     if vin:
         with conn:
             if decoded:
@@ -1155,14 +1155,15 @@ def create(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[
             "decoded": decoded, "decode_problem": problem, "estimate_result": result.json() if result else None}
 
 
-def edit(conn: sqlite3.Connection, account_id: Any, data: dict[str, Any], today: date) -> dict[str, Any]:
+def edit(conn: sqlite3.Connection, account_id: Any, data: dict[str, Any], today: date, move: bool = False) -> dict[str, Any]:
     """manual.edit, plus for a vehicle / property: a new VIN is decoded (its year / make / model / trim replace the old
     car's unless sent in the same edit; a field sent blank is filled from the VIN), and the value source is asked again
-    when what it looks at changed (WATCHES: VIN, mileage, ZIP code, condition, trim; address), within the guard."""
+    when what it looks at changed (WATCHES: VIN, mileage, ZIP code, condition, trim; address), within the guard.
+    `move`: manual.edit's. No lookup runs inside its transaction."""
     row = manual.get(conn, account_id)
     kind = row["kind"]
     if kind not in VALUE_KINDS or not isinstance(data, dict):
-        return manual.edit(conn, account_id, data, today)
+        return manual.edit(conn, account_id, data, today, move)
     data = dict(data)
     vin = _vin_of(data, kind, today) if "vin" in data else row["vin"]
     # a required field sent blank is filled from the VIN (a blank trim just clears it)
@@ -1180,7 +1181,7 @@ def edit(conn: sqlite3.Connection, account_id: Any, data: dict[str, Any], today:
     for f in blanks:
         if f not in data:
             raise _need_yourself(problem, f, kind)
-    acct = manual.edit(conn, row["id"], data, today)
+    acct = manual.edit(conn, row["id"], data, today, move)
     if decoded:
         with conn:
             conn.execute("UPDATE manual_accounts SET vin_decoded = ? WHERE id = ?", (vin, row["id"]))
@@ -1397,18 +1398,21 @@ def _safety(nhtsa: dict[str, Any]) -> list[dict[str, str]]:
 def _synced_loan(conn: sqlite3.Connection, account_id: str, today: date) -> dict[str, Any] | None:
     """A synced loan in linked_loan()'s shape. Payment, rate and next payment are the bank's own or None. The payoff is
     worked out from them as the Loans & debt page does, but only when the bank reports both the payment and the rate:
-    without a rate it would be a guess that leaves out the interest."""
+    without a rate it would be a guess that leaves out the interest. A carried-forward balance gives none either.
+    `excluded`: the account policy leaves it out, so the Accounts page has no row for it."""
     found = manual.synced_loans(conn, account_id)
     if not found:
         return None
     x = found[0]
-    known = x["balance"] is not None and x["interest_rate"] is not None and x["monthly_payment"]
-    first = date.fromisoformat(x["next_payment"]) if x["next_payment"] else manual.add_one_month(today)
+    known = (x["balance"] is not None and not x["retained_booked"]
+             and x["interest_rate"] is not None and x["monthly_payment"])
+    first = manual.read_date(x["next_payment"]) or manual.add_one_month(today)
     off = manual.payoff(x["balance"], x["interest_rate"], x["monthly_payment"], first) if known else {}
     return {"id": x["id"], "synced": True, "name": x["name"], "institution": x["institution"], "balance": x["balance"],
             "currency": x["currency"], "monthly_payment": x["monthly_payment"], "interest_rate": x["interest_rate"],
             "payoff_month": off.get("payoff_month"), "payments_left": off.get("payments_left"),
-            "next_payment": x["next_payment"]}
+            "next_payment": x["next_payment"], "retained_booked": x["retained_booked"], "booked_as_of": x["booked_as_of"],
+            "excluded": x["id"] in insights.excluded_accounts(conn)}
 
 
 def linked_loan(conn: sqlite3.Connection, row: sqlite3.Row, today: date) -> dict[str, Any] | None:
@@ -1484,8 +1488,10 @@ def detail(conn: sqlite3.Connection, account_id: Any, today: date) -> dict[str, 
     loan = linked_loan(conn, row, today)
     currency = (row["currency"] or "").strip().upper() or display_currency(conn)
     if loan:
-        # No equity without a balance (the bank reports none) or across currencies: nothing here is converted.
-        worth, owed = row["balance"], loan["balance"] if loan["currency"] == currency else None
+        # No equity without a current balance (the bank reports none, or it's carried forward) or across currencies:
+        # nothing here is converted.
+        usable = loan["currency"] == currency and not loan.get("retained_booked")
+        worth, owed = row["balance"], loan["balance"] if usable else None
         loan["equity"] = None if owed is None else round(worth - owed, 2)
         loan["loan_share"] = round(min(max(owed / worth, 0.0), 1.0), 4) if worth > 0 and owed is not None else None
     points = [{"date": x["date"], "value": x["value"], "source": x["source"]} for x in history(conn, row["id"])]

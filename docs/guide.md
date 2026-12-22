@@ -491,13 +491,18 @@ Loans keep their panel. The data is `GET /api/manual/<id>/detail`:
   - a **synced** loan or mortgage from a connected bank (`linked_account_id`: the same picker, or `finance manual edit N
     --synced-loan ACCOUNT_ID`; `--clear linked_account_id` removes it). Its balance is the bank's, so equity follows each sync. The
     payment, rate and next payment show only when the bank reports them, and the payoff only when it reports both the
-    payment and the rate. No balance reported: no equity. The card leaves out what the bank doesn't report and says so.
+    payment and the rate. The payoff date is an estimate: it counts the whole payment toward the loan, and a bank's
+    figure can include taxes and insurance. No balance reported, or one carried forward because the bank consent
+    has expired or was just renewed: no equity until the next sync brings a balance (renew an expired consent first).
+    The card leaves out what the bank doesn't report and says so.
 
   The picker lists the loans your banks sync, then the ones added by hand. Picking a loan that is linked to another car
-  or home moves it (the CLI flags leave the other link alone).
+  or home moves it (the CLI flags leave the other link alone). A loan whose balance is carried forward stays in the list,
+  and the form says there is no equity until it syncs.
 
-  A link changes no total: the debt counts once, as the loan it already is. If the bank is disconnected or the account
-  goes away, no equity shows, and the link works again when the same account comes back (a new connection to the bank
+  A link changes no total: the debt counts once, as the loan it already is. If the bank is disconnected, stops sharing
+  the loan (it was left out when the consent was renewed) or the account goes away, no equity shows, the picker doesn't
+  offer the loan, and the link works again when the same account comes back (a new connection to the bank
   can give it a new id: then pick it again). Nothing is converted: a loan in another currency than the car or
   home shows its balance but no equity. A loan the account policy leaves out still gives equity. Both kinds of loan do
   the same.

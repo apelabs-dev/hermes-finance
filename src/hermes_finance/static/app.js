@@ -2619,14 +2619,17 @@
       if (loanKey(m) && !(existing && m.id === existing.id)) heldBy[loanKey(m)] = acctName(m.name);
     }
     const nameOf = (l) => acctName(l.name) || 'Loan';
+    const bankOf = (l) => instShort(l.institution);   // two banks can use the same name for a loan
+    const titled = (name, bank) => (bank ? `${name} · ${bank}` : name);
     const figures = (l) => `${l.mask ? ` ••${l.mask}` : ''} · ${l.balance == null ? 'no balance yet' : moneyIn(l.currency, l.balance, true)}`;
     const held = (l) => (heldBy[l.key] ? ` · linked to ${heldBy[l.key]}` : '');
-    const option = (l) => h('option', {value: l.key, selected: value === l.key}, nameOf(l) + figures(l) + held(l));
+    const option = (l) => h('option', {value: l.key, selected: value === l.key}, titled(nameOf(l), bankOf(l)) + figures(l) + held(l));
     const group = (label, list) => (list.length ? h('optgroup', {label}, list.map(option)) : null);
-    // Its bank is disconnected: the link stays (it works again if the bank comes back) until another choice is saved
+    // Its bank is disconnected or stopped sharing it: the link stays (it works again when the loan is back) until another
+    // choice is saved
     const away = value.startsWith('synced:') && !loans.some((l) => l.key === value);
     const sel = h('select', {id, name: f.key, 'aria-describedby': `${eid} h-${f.key}`}, h('option', {value: ''}, 'None'),
-      away ? h('option', {value, selected: true}, 'A synced loan from a disconnected bank') : null,
+      away ? h('option', {value, selected: true}, "A synced loan that isn't available now") : null,
       group('Synced from your banks', loans.filter((l) => l.synced)), group('Added by you', loans.filter((l) => !l.synced)));
     const hint = h('div', {class: 'hint', id: `h-${f.key}`});
     const wrap = h('div', {class: `fld${f.half ? ' h' : ''}`, dataset: {key: f.key}}, h('label', {for: id}, lab),
@@ -2637,14 +2640,18 @@
         fill(hint, 'No loans yet. Link the bank that holds it, or ',
           h('button', {class: 'lnk', type: 'button', onclick: () => wrap.leave('form:loan')}, 'add the loan by hand'), '.');
       } else if (away && sel.value === value) {
-        fill(hint, "Its bank isn't connected, so there is no equity to show. The link works again if the bank comes back.");
+        fill(hint, "The app can't get this loan from its bank now, so there is no equity to show. The link works again if the loan comes back.");
       } else {
-        fill(hint, 'Its balance comes off the value as your equity.',
-          l && l.synced ? ` It updates each time ${instShort(l.institution) || 'your bank'} syncs, so there is nothing to edit here.` : null,
+        const old = l && l.retained_booked && l.balance != null;   // carried forward: the card shows no equity from it either
+        fill(hint, old ? `Its balance is carried forward${l.booked_as_of ? ` from ${fmtDate(l.booked_as_of.slice(0, 10), true)}` : ''}. Equity shows once the balance syncs.`
+          : 'Its balance comes off the value as your equity.',
+          l && l.synced && !old ? ` It updates each time ${instShort(l.institution) || 'your bank'} syncs, so there is nothing to edit here.` : null,
           l && heldBy[l.key] ? ` Saving moves it here from ${heldBy[l.key]}.` : null);
       }
     };
-    // The closed field is one line: a long name ends in "…" there, so the balance after it is never cut. The list keeps it whole.
+    // The closed field is one line: the longer of a long name and a long bank ends in "…" there, so the balance after them
+    // is never cut. The list keeps both whole.
+    const cut = (text) => `${text.replace(/…$/, '').slice(0, -1).trimEnd()}…`;
     const fit = () => {
       const css = getComputedStyle(sel);
       const room = sel.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - 4;
@@ -2655,10 +2662,14 @@
         const l = loans.find((x) => x.key === o.value);
         if (!l) continue;
         let name = nameOf(l);
+        let bank = bankOf(l);
         if (o.selected) {
-          while (name.length > 4 && pen.measureText(name + figures(l)).width > room) name = `${name.replace(/…$/, '').slice(0, -1).trimEnd()}…`;
+          while (Math.max(name.length, bank.length) > 4 && pen.measureText(titled(name, bank) + figures(l)).width > room) {
+            if (name.length >= bank.length) name = cut(name);
+            else bank = cut(bank);
+          }
         }
-        o.textContent = name + figures(l) + held(l);
+        o.textContent = titled(name, bank) + figures(l) + held(l);
       }
     };
     const refit = () => (sel.isConnected ? fit() : window.removeEventListener('resize', refit));
@@ -4874,23 +4885,29 @@
     const thing = d.kind === 'vehicle' ? 'car' : 'home';
     const share = l.loan_share == null ? 1 : l.loan_share;
     const bank = instShort(l.institution) || 'The bank';
+    // A bank's monthly payment can include taxes and insurance, and it doesn't say: its payoff date is an estimate.
+    // The note stays on one line: this card sets the height of the one next to it
     const paysOff = kv('Paid off', l.payoff_month ? monthYear(l.payoff_month) : '—', l.payments_left == null ? null
-      : l.synced ? `at ${l.interest_rate}% APR` : `${plural(l.payments_left, 'payment')} left${l.interest_rate ? ` at ${l.interest_rate}% APR` : ''}`);
+      : l.synced ? 'Estimate from the full payment' : `${plural(l.payments_left, 'payment')} left${l.interest_rate ? ` at ${l.interest_rate}% APR` : ''}`);
     // A synced loan shows only what its bank reports, and one line says what it doesn't. A manual loan keeps its two rows.
     const rows = [!l.synced || l.monthly_payment ? kv('Payment', l.monthly_payment ? `${moneyIn(l.currency, l.monthly_payment, true)}/mo` : '—') : null,
+      l.synced && l.interest_rate != null ? kv('Interest rate', `${l.interest_rate}%`) : null,
       !l.synced || l.payoff_month ? paysOff : null].filter(Boolean);
-    const waits = l.balance == null && l.monthly_payment && l.interest_rate != null;   // the payoff comes with the balance
+    const waits = (l.balance == null || l.retained_booked) && l.monthly_payment && l.interest_rate != null;   // the payoff comes with the balance
     const missing = !l.synced || l.payoff_month || waits || l.balance <= 0 && l.balance != null ? null
       : l.monthly_payment ? 'payoff date' : 'payment or payoff date';
-    // No equity without the bank's balance, or across currencies (nothing is converted): say which
-    const why = l.equity != null ? null : l.balance == null ? 'Equity shows once the balance syncs.'
-      : `The loan is in ${l.currency} and the ${thing} is in ${d.currency}, so equity can't be worked out.`;
+    // No equity without a current balance, or across currencies (nothing is converted): say which
+    const foreign = l.balance != null && l.currency !== d.currency;
+    const why = l.equity != null ? null : foreign ? `The loan is in ${l.currency} and the ${thing} is in ${d.currency}, so equity can't be worked out.`
+      : 'Equity shows once the balance syncs.';
     const owed = l.balance == null ? null
       : h('span', {}, h('i', {class: 'ln'}), 'Loan ', h('b', {class: 'v'}, moneyIn(l.currency, l.balance, true)));
+    const carried = l.balance == null || !l.retained_booked ? null
+      : h('span', {class: 'vd-carried'}, l.booked_as_of ? `Carried forward · observed ${fmtDate(l.booked_as_of.slice(0, 10), true)}` : 'Carried forward · date unknown');
     return card({cls: 'vd-eq', title, icon: 'wallet', rgb: RGB.ok,
       help: l.synced ? tag('Synced', 'sf', 'Its balance comes from your bank') : null},
       h('p', {class: 'sub'}, `${acctName(l.name)}${l.institution ? ` · ${instShort(l.institution)}` : ''}`),
-      why ? [h('p', {class: 'vd-why'}, why), owed ? h('div', {class: 'vd-legend'}, owed) : null] : [
+      why ? [h('p', {class: 'vd-why'}, why), owed ? h('div', {class: 'vd-legend'}, owed, carried) : null] : [
         h('div', {class: 'vd-lbl'}, 'Equity (value − loan)'),
         d.currency === CUR.code ? bigMoney(l.equity, `s${l.equity < 0 ? ' bad' : ''}`, l.equity < 0)
           : h('div', {class: `big v s${l.equity < 0 ? ' bad' : ''}`}, moneyIn(d.currency, l.equity, true)),
@@ -4900,7 +4917,7 @@
           h('span', {}, h('i', {class: 'eq'}), 'Equity ', h('b', {class: 'v'}, moneyIn(d.currency, l.equity, true))))],
       rows.length ? h('dl', {class: 'vd-kv one'}, rows) : null,
       missing ? h('p', {class: 'vd-unsaid'}, `${bank} doesn't share the ${missing} for this loan.`) : null,
-      h('div', {class: 'vd-foot'}, l.synced
+      l.synced && l.excluded ? null : h('div', {class: 'vd-foot'}, l.synced   // left out of the totals: Accounts has no row for it
         ? h('a', {class: 'lnk', href: '#/accounts', onclick: () => { S.showAccount = l.id; }}, 'See it on Accounts')
         : h('button', {class: 'lnk', type: 'button', dataset: {loan: String(l.id)}}, 'Loan details')));
   }

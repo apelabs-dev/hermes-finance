@@ -1069,6 +1069,19 @@ def ais_balance_state(conn: sqlite3.Connection) -> dict:
             for aid, booked, available, rb, ra in rows}
 
 
+def ais_unshared(conn: sqlite3.Connection) -> set[str]:
+    """The Enable Banking accounts the current consent leaves out: their uid is empty, so no sync can refresh them. The
+    row and its last balance stay for history. Plaid and SimpleFIN accounts have no ais_accounts row: never in here.
+
+    A read-only connection reads uid and access_token as NULL (HIDDEN_COLUMNS), so it can't tell and gets an empty set.
+    ais_balance_state still says there that the balance of such an account is carried forward."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 29:   # not upgraded yet: no such table
+        return set()
+    return {r[0] for r in conn.execute("""SELECT s.account_id FROM ais_accounts s JOIN accounts a USING(account_id)
+                                          JOIN items i USING(item_id)
+                                          WHERE s.uid IS NULL AND i.access_token IS NOT NULL""")}
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     before = conn.execute("PRAGMA user_version").fetchone()[0]
     with conn:
