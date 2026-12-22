@@ -762,6 +762,25 @@ def test_the_agent_tool_hides_after_approval_and_never_confirms_a_hidden_account
     conn.close()
 
 
+def test_an_approval_never_covers_the_next_visibility_change(demo, monkeypatch):
+    """Hermes files a "session" or "always" answer under the directive's rule_key, else under the tool's name: then a yes to
+    hiding one account would let an agent count any other again without asking."""
+    hook = plugin_ctx().hooks["pre_tool_call"][0]
+
+    def ask(action, account):
+        return hook(tool_name="finance_set_account_visibility", args={"action": action, "account": account}, task_id="t")
+
+    def boom(*a, **k):
+        raise RuntimeError("disk on fire")
+
+    asked = [ask("hide", "7731"), ask("count", "7731"), ask("count", "7731"), ask("count", "0000")]
+    monkeypatch.setattr(tooldefs, "describe", boom)
+    asked.append(ask("count", "7731"))                                   # it can't be described: still its own approval
+    assert [x["action"] for x in asked] == ["approve"] * 5, asked
+    keys = [x.get("rule_key") or "" for x in asked]
+    assert len(set(keys)) == 5 and all(k.startswith("finance_set_account_visibility:") for k in keys), keys
+
+
 # --- the dashboard's endpoint ---------------------------------------------------------------------------------------------------
 
 def test_the_settings_endpoint_changes_one_account(conn, twin):

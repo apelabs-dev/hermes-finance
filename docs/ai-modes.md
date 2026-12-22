@@ -24,7 +24,9 @@ command group.
 - **Reads** open the database read-only and answer exactly what `finance <command> --json` prints.
 - **Writes** go through Hermes's approval gate. The hook describes the change in plain words (which transaction,
   under which category, and what it's filed under now), and the tool runs only after you approve. A call that can't
-  be done (an unknown transaction, a rule that matches nothing) is blocked with the reason, without asking.
+  be done (an unknown transaction, a rule that matches nothing) is blocked with the reason, without asking. If you
+  answer "session" or "always", Hermes stops asking for that tool. Hiding an account or counting it again is the
+  exception: it asks every time, unless you turned Hermes's approvals off.
 - **`finance_sync`** runs without asking, except `refresh=true` on a paid Plaid plan, which Plaid bills.
 - **Where nobody can answer**, the hook blocks instead of asking. Hermes's `approvals.cron_mode`, `unattended_mode` or
   `single_query_mode` set to `approve` would otherwise turn the request into a yes nobody gave:

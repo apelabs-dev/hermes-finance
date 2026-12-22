@@ -219,7 +219,8 @@ def test_the_approval_hook_asks_for_exactly_the_eight_writes(demo, plugin):
     messages = {}
     for name, args in writes.items():
         directive = hook(tool_name=name, args=args, task_id="t", session_id="s", tool_call_id="c")   # extra kwargs
-        assert set(directive) == {"action", "message"} and directive["action"] == "approve", name
+        own_key = {"rule_key"} if name == "finance_set_account_visibility" else set()   # asked every time
+        assert set(directive) == {"action", "message"} | own_key and directive["action"] == "approve", name
         messages[name] = directive["message"]
     assert re.fullmatch(r"File the transaction \d{4}-\d\d-\d\d · Costco · \$[\d,.]+ under Other Shopping \(now Groceries, set by "
                         r"plaid\)\. It becomes your decision: rules and the AI won't change it\.",

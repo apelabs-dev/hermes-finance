@@ -37,6 +37,7 @@ import importlib
 import json
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -104,6 +105,9 @@ UNATTENDED_BLOCK = ("{tool} isn't available here: there is nobody here to approv
                     "changed; the owner can make it in the finance app (a proposed change there waits for their OK).")
 # Hermes's own list (tools/approval.py _UNATTENDED_APPROVAL_PLATFORMS), used when that module can't be read
 UNATTENDED_PLATFORMS = frozenset({"webhook", "msgraph_webhook", "api_server"})
+# Hermes files a "session" or "always" answer under the request's rule_key (else the tool's name). A new key each time
+# keeps it to the one change on the card: a yes to hiding an account never lets an agent count one again unasked.
+ASK_EACH_TIME = frozenset({"finance_set_account_visibility"})
 
 
 def _session_env(name: str) -> str:
@@ -219,7 +223,10 @@ class _Finance:
             if nobody:
                 return blocked
             summary = f"{tool_name} with {json.dumps(args, default=str)[:500]}"
-        return {"action": "approve", "message": summary}
+        asked = {"action": "approve", "message": summary}
+        if tool_name in ASK_EACH_TIME:
+            asked["rule_key"] = f"{tool_name}:{secrets.token_hex(8)}"
+        return asked
 
 
 def register(ctx: Any) -> None:
