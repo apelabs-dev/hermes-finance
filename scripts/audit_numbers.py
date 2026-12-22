@@ -552,6 +552,7 @@ ASSET_DOM = r"""(() => {
   return {title: T(document.getElementById('title')), big: head && T(head.querySelector('.big')), line: head && T(head.querySelector('.sub')),
     table: [...document.querySelectorAll('#page .vd-vt tr')].map((r) => ({label: T(r.cells[0]), value: T(r.cells[1])})),
     equity: eq && T(eq.querySelector('.big')), legend: eq ? [...eq.querySelectorAll('.vd-legend b')].map(T) : [],
+    why: eq && T(eq.querySelector('.vd-why')),
     no_loan: [...document.querySelectorAll('#page .card')].some((c) => /& equity$/.test(T(c.querySelector('h3 .ttl')) || '')
       && c.querySelector('.msgbox')),
     checks: T((cardBy('Value history') || document.createElement('i')).querySelector('h3 small')),
@@ -1810,6 +1811,28 @@ def check_values(A: Audit, acc: dict, dom: dict, db: Path | None, cli: dict) -> 
 CARFAX_ROWS = (("Trade-in", "trade_in"), ("Private sale", "private_sale"), ("Dealer retail", "dealer_retail"))
 
 
+def check_equity(A: Audit, name: str, m: dict, d: dict, page: dict, loan: dict) -> None:
+    """A car / home with a loan: equity = value - loan, to the cent. No figure, and a line that says why, when the bank
+    reports no balance or the two are in different currencies (nothing is converted; issue #67)."""
+    ours, theirs = ((x.get("currency") or d["currency"]).strip().upper() for x in (m, loan))
+    no_balance = loan["balance"] is None
+    if no_balance or ours != theirs:
+        thing = "car" if m["kind"] == "vehicle" else "home"
+        A.eq(f"{name} page: no equity without a balance in its own currency (API)",
+             [d["loan"]["equity"], d["loan"]["loan_share"]], [None, None])
+        A.eq(f"{name} page: no equity figure on the page", page.get("equity"), None)
+        A.eq(f"{name} page: it says why there is no equity", page.get("why"), "Equity shows once the balance syncs." if no_balance
+             else f"The loan is in {theirs} and the {thing} is in {ours}, so equity can't be worked out.")
+        A.eq(f"{name} page: the legend = the loan's balance alone, if there is one",
+             [float(re.sub(r"[^0-9.]", "", x) or "nan") for x in page.get("legend", [])], [] if no_balance else [loan["balance"]])
+        return
+    equity = m["balance"] - loan["balance"]
+    A.eq(f"{name} page: equity = value - linked loan (API)", d["loan"]["equity"], equity)
+    A.eq(f"{name} page: equity on the page (whole dollars) = value - linked loan", money(page.get("equity")), equity, tol=0.5)
+    A.eq(f"{name} page: the legend = the loan's balance and the equity", [money(x) for x in page.get("legend", [])],
+         [loan["balance"], equity])
+
+
 def check_details(A: Audit, acc: dict, details: dict, dom: dict, db: Path | None) -> None:
     """TASK-13b: each car / property page: its value, its value table (= detail() = the stored Carfax / Redfin figures),
     equity = value - the loan LINKED to it (no link: no equity), and its history."""
@@ -1853,14 +1876,15 @@ def check_details(A: Audit, acc: dict, details: dict, dom: dict, db: Path | None
         link = m.get("linked_loan_id")
         loan = manual_by_id.get(link) if link else None
         live_loan = loan if loan and loan["kind"] == "loan" and not loan["archived_at"] else None
+        if m.get("linked_account_id"):   # a synced loan or mortgage (issue #67): its balance is the bank's
+            live_loan = next((o for o in acc["loan_options"] if o["synced"] and o["id"] == m["linked_account_id"]), None)
+            A.eq(f"{name} page: its synced loan's balance = the account's own", live_loan["balance"] if live_loan else None,
+                 next((a["current_balance"] for it in acc["items"] if not it["removed_at"] for a in it["accounts"]
+                       if a["account_id"] == m["linked_account_id"]), None))
         A.eq(f"{name} page: its loan is the one linked to it", d["loan"]["id"] if d["loan"] else None,
              live_loan["id"] if live_loan else None)
         if live_loan:
-            equity = m["balance"] - live_loan["balance"]
-            A.eq(f"{name} page: equity = value - linked loan (API)", d["loan"]["equity"], equity)
-            A.eq(f"{name} page: equity on the page (whole dollars) = value - linked loan", money(page.get("equity")), equity, tol=0.5)
-            A.eq(f"{name} page: the legend = the loan's balance and the equity", [money(x) for x in page.get("legend", [])],
-                 [live_loan["balance"], equity])
+            check_equity(A, name, m, d, page, live_loan)
         else:
             A.ok(f"{name} page: no linked loan, no equity shown", page.get("equity") is None and page.get("no_loan") is True,
                  got=page.get("equity"), want="no equity, 'No loan linked'")

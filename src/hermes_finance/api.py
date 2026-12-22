@@ -665,6 +665,7 @@ def accounts(conn: sqlite3.Connection, params: dict[str, str] | None = None,
             # lists `finance networth-custom --reset` / `--preset cash-and-debts` save, so the two cannot drift.
             "networth_presets": {"everything": [], "cash_and_debts": insights.cash_preset(conn)},
             "manual": manual.summary(conn, today)["accounts"], "sparks": sparks(conn, today),
+            "loan_options": manual.loan_options(conn),   # the car / home form's loan picker: manual and synced
             "liabilities": liab, "institutions": logos.institutions_payload(conn),
             "valuation": valuation.providers(conn, today),
             "api_items": alpaca.items_payload(conn),  # TASK-19: Alpaca (read-only API; no Plaid slot)
@@ -1048,11 +1049,18 @@ def _manual_call(fn, *args):
 
 def manual_create(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[str, Any]:
     """A vehicle / property also gets its VIN decoded and its first estimate here (valuation.create)."""
-    return _manual_call(valuation.create, conn, data, today)
+    return _with_its_loan(conn, data, _manual_call(valuation.create, conn, data, today))
 
 
 def manual_edit(conn: sqlite3.Connection, account_id: int, data: dict[str, Any], today: date) -> dict[str, Any]:
-    return _manual_call(valuation.edit, conn, account_id, data, today)
+    return _with_its_loan(conn, data, _manual_call(valuation.edit, conn, account_id, data, today))
+
+
+def _with_its_loan(conn: sqlite3.Connection, data: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    """A loan picked in the form moves here from the car / home it was linked to (issue #67)."""
+    if data.get("linked_loan_id") is not None or data.get("linked_account_id") is not None:
+        manual.move_loan(conn, saved["id"])
+    return saved
 
 
 def manual_refresh(conn: sqlite3.Connection, account_id: int, today: date) -> dict[str, Any]:

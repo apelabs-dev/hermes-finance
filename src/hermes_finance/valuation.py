@@ -44,7 +44,7 @@ from urllib.parse import quote, urlsplit
 
 from . import cdp_client, config, manual, redact, usage
 from .money import money
-from .db import now
+from .db import display_currency, now
 
 log = logging.getLogger(__name__)
 
@@ -1394,8 +1394,28 @@ def _safety(nhtsa: dict[str, Any]) -> list[dict[str, str]]:
     return [{"key": k, "label": SAFETY_LABELS[k], "value": s[k]} for k in order]
 
 
+def _synced_loan(conn: sqlite3.Connection, account_id: str, today: date) -> dict[str, Any] | None:
+    """A synced loan in linked_loan()'s shape. Payment, rate and next payment are the bank's own or None. The payoff is
+    worked out from them as the Loans & debt page does, but only when the bank reports both the payment and the rate:
+    without a rate it would be a guess that leaves out the interest."""
+    found = manual.synced_loans(conn, account_id)
+    if not found:
+        return None
+    x = found[0]
+    known = x["balance"] is not None and x["interest_rate"] is not None and x["monthly_payment"]
+    first = date.fromisoformat(x["next_payment"]) if x["next_payment"] else manual.add_one_month(today)
+    off = manual.payoff(x["balance"], x["interest_rate"], x["monthly_payment"], first) if known else {}
+    return {"id": x["id"], "synced": True, "name": x["name"], "institution": x["institution"], "balance": x["balance"],
+            "currency": x["currency"], "monthly_payment": x["monthly_payment"], "interest_rate": x["interest_rate"],
+            "payoff_month": off.get("payoff_month"), "payments_left": off.get("payments_left"),
+            "next_payment": x["next_payment"]}
+
+
 def linked_loan(conn: sqlite3.Connection, row: sqlite3.Row, today: date) -> dict[str, Any] | None:
-    """The loan linked to this car / property (manual_accounts.linked_loan_id), if it's still an active loan."""
+    """The loan linked to this car / property: a manual one (manual_accounts.linked_loan_id) if it's still active, or a
+    synced one (linked_account_id) if its bank is still connected."""
+    if row["linked_account_id"]:
+        return _synced_loan(conn, row["linked_account_id"], today)
     if not row["linked_loan_id"]:
         return None
     loan = conn.execute("SELECT * FROM manual_accounts WHERE id = ? AND kind = 'loan' AND archived_at IS NULL",
@@ -1403,7 +1423,8 @@ def linked_loan(conn: sqlite3.Connection, row: sqlite3.Row, today: date) -> dict
     if loan is None:
         return None
     d = manual.describe(conn, loan, today)
-    return {"id": d["id"], "name": d["name"], "institution": d["institution"], "balance": d["balance"],
+    return {"id": d["id"], "synced": False, "name": d["name"], "institution": d["institution"], "balance": d["balance"],
+            "currency": (d["currency"] or "").strip().upper() or display_currency(conn),
             "monthly_payment": d["monthly_payment"], "interest_rate": d["interest_rate"],
             "payoff_month": d["payoff"]["payoff_month"], "payments_left": d["payoff"]["payments_left"],
             "next_payment": d["next_payment"]}
@@ -1461,17 +1482,20 @@ def detail(conn: sqlite3.Connection, account_id: Any, today: date) -> dict[str, 
         if r["value"] is None:
             r["empty"] = empty
     loan = linked_loan(conn, row, today)
+    currency = (row["currency"] or "").strip().upper() or display_currency(conn)
     if loan:
-        worth = row["balance"]
-        loan["equity"] = round(worth - loan["balance"], 2)
-        loan["loan_share"] = round(min(max(loan["balance"] / worth, 0.0), 1.0), 4) if worth > 0 else None
+        # No equity without a balance (the bank reports none) or across currencies: nothing here is converted.
+        worth, owed = row["balance"], loan["balance"] if loan["currency"] == currency else None
+        loan["equity"] = None if owed is None else round(worth - owed, 2)
+        loan["loan_share"] = round(min(max(owed / worth, 0.0), 1.0), 4) if worth > 0 and owed is not None else None
     points = [{"date": x["date"], "value": x["value"], "source": x["source"]} for x in history(conn, row["id"])]
     out: dict[str, Any] = {
         "id": row["id"], "kind": kind, "name": row["name"], "archived": bool(row["archived_at"]),
-        "title": vehicle_title(row, d) if kind == "vehicle" else row["name"],
+        "title": vehicle_title(row, d) if kind == "vehicle" else row["name"], "currency": currency,
         "value": value, "table": table, "source_line": source_line,
         "sell": ({"label": SELL_URL[kind][0], "url": SELL_URL[kind][1]} if kind in SELL_URL else None),
-        "loan": loan, "linked_loan_id": row["linked_loan_id"], "history": points,
+        "loan": loan, "linked_loan_id": row["linked_loan_id"], "linked_account_id": row["linked_account_id"],
+        "history": points,
         "photo": photos.view(conn, row),
         "notes": {"odometer": v["odometer_hint"],
                   "blocked": src["note"] if src["blocked_until"] else None,
