@@ -158,10 +158,10 @@ def cmd_sync(args) -> int:
     if no_keys and provider in (None, "plaid"):
         skipped = conn.execute("SELECT COUNT(*) FROM items WHERE removed_at IS NULL AND provider = 'plaid' AND status <> ?"
                                " AND item_id = COALESCE(?, item_id)", (PENDING_VERIFICATION, args.item)).fetchone()[0]
-    if skipped:
-        emit(f"{skipped} Plaid connection{'' if skipped == 1 else 's'} not synced: {no_keys}")
+    unsynced = f"{skipped} Plaid connection{'' if skipped == 1 else 's'} not synced: {no_keys}"
     if not results and not ais and not (sf and sf.get("connected")):
         if skipped:
+            emit(unsynced)
             return 1
         emit("No active Items to sync. Connect a bank with `finance serve`.")
         return 0
@@ -192,6 +192,8 @@ def cmd_sync(args) -> int:
                             db.display_currency(conn))
     if c["text"]:   # (none when no bank synced)
         emit(syncnow.summary_line(c))   # TASK-22: as the page's toast
+    if skipped:
+        emit(unsynced)   # last, so the weekly report's three-line tail keeps the reason
     if fail:
         emit(" ".join(fail["lines"]))
     if sf and sf.get("connected") and not sf.get("ok"):
