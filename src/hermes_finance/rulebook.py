@@ -20,7 +20,7 @@ import json
 import sqlite3
 from typing import Any
 
-from . import classify
+from . import classify, visibility
 from .db import account_policy_sql, now
 
 DISMISSED = "rules_dismissed_suggestions"   # settings key: suggestion keys answered "Dismiss"
@@ -150,6 +150,21 @@ def payload(conn: sqlite3.Connection) -> dict[str, Any]:
     user = sum(1 for r in listed if r["source"] == "user")
     return {"rules": listed, "counts": {"total": len(listed), "user": user, "ai": len(listed) - user},
             "suggestions": suggestions(conn, txns)}
+
+
+def agent_payload(conn: sqlite3.Connection) -> dict[str, Any]:
+    """finance_rules: payload() without the rules that only a hidden account's payments match, because a rule's pattern is
+    the merchant's name. One that a counted payment matches too, or that matches nothing at all, stays."""
+    out = payload(conn)
+    ids = sorted(visibility.hidden(conn))
+    if not ids:
+        return out
+    theirs = conn.execute(f"SELECT name, merchant_name FROM transactions WHERE account_id IN ({', '.join('?' * len(ids))})",
+                          ids).fetchall()
+    compiled = {r["id"]: _compiled(r) for r in conn.execute(RULES_SQL)}
+    shown = [r for r in out["rules"] if r["matches"] or not any(compiled[r["id"]].matches(t) for t in theirs)]
+    user = sum(1 for r in shown if r["source"] == "user")
+    return {**out, "rules": shown, "counts": {"total": len(shown), "user": user, "ai": len(shown) - user}}
 
 
 # --- writes ------------------------------------------------------------------------------------------------------------

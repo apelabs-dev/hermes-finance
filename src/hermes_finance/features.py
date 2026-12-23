@@ -143,18 +143,27 @@ def simplefin_pending(conn: sqlite3.Connection, params: dict[str, str], today: d
 
 
 def set_visibility(conn: sqlite3.Connection, data: dict[str, Any], today: date) -> dict[str, Any]:
-    """Settings, Accounts in totals: {id, state: "hidden" | "counted"}. One account; its new list comes back."""
-    account_id, wanted = data.get("id"), data.get("state")
+    """Settings, Accounts in totals: {id, state: "hidden" | "counted", left_out?: [section]}. One account; its new list
+    comes back. left_out is every section (visibility.SECTIONS) a counted account is left out of; without it they stay as
+    they are."""
+    account_id, wanted, sections = data.get("id"), data.get("state"), data.get("left_out")
     if not isinstance(account_id, str) or not account_id:
         raise api.ApiError("id is required", field="id")
     if wanted not in ("hidden", "counted"):
         raise api.ApiError("state must be hidden or counted", field="state")
+    if "left_out" in data and (wanted != "counted" or not isinstance(sections, list)
+                               or any(not isinstance(s, str) or s not in visibility.SECTIONS for s in sections)):
+        raise api.ApiError(f"left_out must be a list of sections, for a counted account: {', '.join(visibility.SECTIONS)}",
+                           field="left_out")
     now = {a["id"]: a["state"] for a in visibility.payload(conn)["accounts"]}.get(account_id)
     if now is None:
         raise api.ApiError("that account isn't connected any more", 404, "id")
     if now == "duplicate":
         raise api.ApiError("this is a duplicate copy: choose which copy counts instead", 409, "id")
-    changed = _call(visibility.change, conn, **{"hide" if wanted == "hidden" else "unhide": [account_id]})
+    moves = {} if sections is None else {
+        "leave_out": {s: [account_id] for s in visibility.SECTIONS if s in sections},
+        "count_in": {s: [account_id] for s in visibility.SECTIONS if s not in sections}}
+    changed = _call(visibility.change, conn, **{"hide" if wanted == "hidden" else "unhide": [account_id]}, **moves)
     return {"changed": changed, **visibility.payload(conn)}
 
 

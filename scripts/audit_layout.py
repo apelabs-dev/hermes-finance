@@ -358,6 +358,8 @@ STATES: list[tuple[str, str, list[str], str, str]] = [
     ("settings-carfax-how", "settings", [click("#page details.cfg summary", "How")], "page", "all"),
     ("settings-hidden", "settings", [HIDDEN_JS, wait_for("#page .actgroup[data-state=duplicate] .btn", SLOW)], "page", "all"),   # #47
     ("settings-account", "settings", [click("#page button.actrow")], "modal", "all"),
+    ("settings-sections", "settings", [click("#page button.actrow"), click("#sheet [data-want=some]"), wait_for("#sheet .actsecs .tgl"),
+                                       click("#sheet .actsecs .tgl")], "modal", "all"),
     ("left-out", "budgets", [HIDDEN_JS, wait_for("#page .actout button", SLOW), click("#page .actout button")], "modal", "all"),
     ("tx-filter-accounts", "transactions", [HIDDEN_JS, wait_for("#page .txleft button", SLOW), click("#page .tfbtn"),
                                             wait_for(".tfd [aria-label=\"Any account\"]"), click(".tfd [aria-label=\"Any account\"]"),
@@ -477,7 +479,7 @@ STATES += [
 # TASK-21: these run at every width (the five pages' and the three phones') in both themes, with the tap check on phones
 EVERY_WIDTH = {"recurring-bill-est", "bill-sheet", "recurring-every-2-months", "track-sheet", "track-sheet-varies",
                "sync-busy", "sync-result", "sync-relogin", "sync-refresh-one",   # (TASK-22f: the sync header and panel)
-               "settings-hidden", "settings-account", "left-out", "tx-filter-accounts",   # (#47: hidden accounts)
+               "settings-hidden", "settings-account", "settings-sections", "left-out", "tx-filter-accounts",   # (#47: hidden accounts)
                "settings-paid",                                                  # (TASK-22g: the Paid plan's line)
                "chat-closed", "chat-open", "chat-answer", "chat-approved",       # (TASK-23: the Ask panel,
                "chat-error", "chat-retry",                                       #  and its two failure states)

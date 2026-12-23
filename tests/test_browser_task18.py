@@ -43,7 +43,7 @@ def goto(b, srv, page, width=1440):
 def test_settings_shows_every_card_and_saves_as_it_changes(browser, full):
     goto(browser, full, "settings")
     titles = browser.js("[...document.querySelectorAll('#page .card h3 .ttl')].map((t) => t.textContent)")
-    assert titles == ["Connections", "Access & security", "AI provider", "Connect other agents (MCP)", "Sync & alerts",
+    assert titles == ["Connections", "Accounts in totals", "Access & security", "AI provider", "Connect other agents (MCP)", "Sync & alerts",
                       "Valuations", "Region", "Appearance", "Data", "Categories", "Categorization rules"]   # (v23: Categories above the rules card, which stays last)
     text = browser.js("document.getElementById('page').textContent")
     assert "Behind your proxy login" in text and "ow•••@example.com" in text and "owner@example.com" not in text

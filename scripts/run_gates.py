@@ -1,4 +1,4 @@
-"""Run both final-review gates on the synthetic DBs (tests/gate_dbs.py: full, nocaps, empty, history-empty, onepoint, features,
+"""Run both final-review gates on the synthetic DBs (tests/gate_dbs.py: full, nocaps, empty, history-empty, onepoint, features, leftout,
 plus the sign-in DBs signin and signin-setup), each served by
 the dashboard's App on a throwaway loopback port (tests/cdp.Server; it never reaches Plaid), all at once (one
 server and one headless Chrome each). Nothing real is read: the DBs are built in a temp dir, and HERMES_ENV_FILE points
@@ -7,7 +7,7 @@ refuses every call, valuation.browser has no Chrome (HERMES_CHROME_DEVTOOLS=off 
 nothing: no gate can reach NHTSA, Carfax, Redfin, Wikimedia Commons or OpenStreetMap, the real Chrome, or read
 ~/.hermes/.env.
 
-    uv run python scripts/run_gates.py [numbers|layout|both|controls] [full,nocaps,empty,history-empty,onepoint,features,signin,signin-setup]
+    uv run python scripts/run_gates.py [numbers|layout|both|controls] [full,nocaps,empty,history-empty,onepoint,features,leftout,signin,signin-setup]
                                        [--out shots/011]
 
 `controls` is the controls gate (scripts/audit_controls.py, deadctl: every control does something when clicked), on

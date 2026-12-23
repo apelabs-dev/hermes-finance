@@ -105,7 +105,9 @@ def test_a_failed_or_svg_fetch_leaves_the_initials_fallback(conn, stub, monkeypa
     assert logos.institution_logo(conn, "ins_hf_simplefin") is None
 
 
-def test_a_miss_is_remembered_and_retried_only_after_a_day(conn, stub):
+def test_a_miss_is_remembered_and_retried_only_after_a_day(conn, stub, monkeypatch):
+    # the miss is stamped TODAY, also when UTC midnight passes between loading this file and running it
+    monkeypatch.setattr(logos, "now", lambda: f"{TODAY.isoformat()}T12:00:00Z")
     calls = []
     b = Stub
     old = b.icon_status

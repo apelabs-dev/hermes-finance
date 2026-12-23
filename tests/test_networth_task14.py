@@ -50,10 +50,13 @@ def gate_db(kind: str):
 
 # --- the same numbers, written again from the tables ---------------------------------------------------------
 
+HIDDEN = "(SELECT j.value FROM settings p, json_each(p.value) j WHERE p.key = 'excluded_accounts')"   # #47: in no total
+
+
 def plaid_sum(conn, types: tuple[str, ...]) -> float:
     q = ",".join("?" * len(types))
     return conn.execute(f"SELECT COALESCE(SUM(a.current_balance), 0) FROM accounts a JOIN items i ON i.item_id = a.item_id "
-                        f"WHERE i.removed_at IS NULL AND a.type IN ({q})", types).fetchone()[0] + (
+                        f"WHERE i.removed_at IS NULL AND a.type IN ({q}) AND a.account_id NOT IN {HIDDEN}", types).fetchone()[0] + (
         alpaca_equity(conn) if "investment" in types else 0.0)
 
 
@@ -65,7 +68,8 @@ def alpaca_equity(conn) -> float:
 
 def manual_sum(conn, kinds: tuple[str, ...]) -> float:
     q = ",".join("?" * len(kinds))
-    return conn.execute(f"SELECT COALESCE(SUM(balance), 0) FROM manual_accounts WHERE archived_at IS NULL AND kind IN ({q})",
+    return conn.execute(f"SELECT COALESCE(SUM(balance), 0) FROM manual_accounts WHERE archived_at IS NULL AND kind IN ({q}) "
+                        f"AND 'manual:' || id NOT IN {HIDDEN}",
                         kinds).fetchone()[0]
 
 

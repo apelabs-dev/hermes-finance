@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 import factory as f
-from hermes_finance import alpaca, api, cli, config, db, features, insights, logos, portfolio, reads, redact
+from hermes_finance import alpaca, api, cli, config, cronpipe, db, features, insights, logos, portfolio, reads, redact
 from hermes_finance.web import App
 
 TODAY = date(2026, 9, 28)
@@ -315,7 +315,8 @@ def test_the_cli_command(live, keyfile, data_dir, capsys, monkeypatch):
 
 def test_the_daily_prerun_runs_it_next_to_revalue():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "finance_daily_prerun.sh").read_text()
-    assert "$F alpaca-sync" in script and script.index("$F revalue") < script.index("$F alpaca-sync")
+    steps = [args[0] for _, args, _ in cronpipe.DAILY_STEPS]
+    assert "-m hermes_finance.cronpipe daily" in script and {"alpaca-sync", "revalue"} <= set(steps)
 
 
 def test_read_commands_show_it_like_any_investment_account(live, keyfile, conn):

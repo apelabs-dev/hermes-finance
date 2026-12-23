@@ -217,6 +217,20 @@ def test_a_paid_off_synced_loan_is_all_equity(site, browser):
     assert c["title"] == ["Mortgage & equity", "Synced"]
 
 
+def test_a_loan_that_was_always_paid_off_labels_each_axis_line_with_its_own_value(site, browser):
+    """Every balance is $0, so the axis runs from 0 to 1 in steps under a dollar: 0.5 read "$1", like the line above it."""
+    sql(site, "UPDATE manual_balance_history SET balance = 0 WHERE manual_account_id IN (SELECT id FROM manual_accounts WHERE name = 'Car Loan')",
+        "UPDATE manual_accounts SET balance = 0 WHERE name = 'Car Loan'")
+    b = browser
+    b.goto(site.url + "#/debt")
+    b.settled()
+    b.js(f"document.querySelector('#page [data-loan=\"{asset(site, 'Car Loan')['id']}\"]').click()")
+    assert b.until("Boolean(document.querySelector('#panel canvas') && Chart.getChart(document.querySelector('#panel canvas')))")
+    ticks = b.js("Chart.getChart(document.querySelector('#panel canvas')).scales.y.ticks.map((t) => [t.value, t.label])")
+    assert len(ticks) > 2 and len({label for _, label in ticks}) == len(ticks), ticks
+    assert all(float(label.lstrip("$")) == pytest.approx(value) for value, label in ticks), ticks
+
+
 def test_a_loan_in_another_currency_shows_no_equity_and_says_why(site, browser):
     sql(site, "UPDATE accounts SET iso_currency = 'EUR' WHERE account_id = 'acc_nova_mtg'",
         "UPDATE manual_accounts SET currency = 'EUR' WHERE kind = 'loan' AND name = 'Car Loan'")

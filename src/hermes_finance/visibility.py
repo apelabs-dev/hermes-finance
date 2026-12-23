@@ -12,6 +12,11 @@ An account counts only when it is in neither list. The two copies of a SimpleFIN
 copy that counts leaves the other out too, whichever one a later answer picks ("Not a duplicate" makes them two accounts
 again). That second copy is worked out from the pair, not added to the owner's list.
 
+An account that counts can also be left out of chosen SECTIONS (#47): one list per section, `left_out.<section>`
+(db.SECTION_KEYS), or `networth_excluded` for Custom net worth, whose list and commands are older. A section's list holds
+both copies of a pair, so it still holds when SimpleFIN's answer changes which one counts. Hidden everywhere wins: the
+section lists are kept, and apply again when the account is counted again.
+
 A 0.8.1 database has only excluded_accounts. lists() sorts its ids the first time they are read, without writing, so a
 read-only connection agrees with the dashboard and the totals can't move; the next save stores the two lists. The same
 rule covers a database an older version wrote to in between: excluded_accounts is what counted, so it wins."""
@@ -22,14 +27,18 @@ import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, Mapping
 
-from .db import ACCOUNT_POLICY_KEY, account_policy_sql, account_policy_value, now
+from .db import ACCOUNT_POLICY_KEY, SECTION_KEYS, account_policy_sql, account_policy_value, now
 
 HIDDEN_KEY = "hidden_accounts"
 DUPLICATE_KEY = "duplicate_accounts"
 PAIRS_KEY = "simplefin.duplicate_pairs"
 MAX_ACCOUNTS = 1000
+CUSTOM = "networth_custom"
+# what an account can be left out of while it counts in the rest, in Settings' order
+SECTIONS = {CUSTOM: "Net worth (Custom)", "spending": "Spending", "budgets": "Budgets", "bills": "Bills", "goals": "Goals",
+            "investments": "Investments & debt", "transactions": "Transactions list"}
 
 
 class VisibilityError(ValueError):
@@ -96,16 +105,86 @@ def lists(conn: sqlite3.Connection) -> tuple[list[str], list[str]]:
     return hidden, duplicate
 
 
+# --- the sections -------------------------------------------------------------------------------------------------------
+
+def _section_key(section: str) -> str:
+    from . import insights
+    return insights.NETWORTH_EXCLUDED if section == CUSTOM else SECTION_KEYS[section]
+
+
+def _section_ids(conn: sqlite3.Connection, section: str) -> list[str]:
+    from . import insights
+    return insights.networth_excluded(conn) if section == CUSTOM else _ids(conn, SECTION_KEYS[section])
+
+
+def left_out(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """{account id: the sections it is left out of}, in SECTIONS' order. Hidden everywhere is not in here."""
+    out: dict[str, list[str]] = {}
+    for section in SECTIONS:
+        for x in _section_ids(conn, section):
+            out.setdefault(x, []).append(section)
+    return out
+
+
+def section_words(sections: Iterable[str]) -> str:
+    """"Spending", "Spending or Budgets", "Spending, Budgets or Bills"."""
+    wanted = set(sections)
+    names = [name for s, name in SECTIONS.items() if s in wanted]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _sections_after(conn: sqlite3.Connection, leave_out: Mapping[str, Iterable[str]],
+                    count_in: Mapping[str, Iterable[str]]) -> dict[str, list[str]]:
+    """{setting: its new ids} for each section that changes. VisibilityError when one can't."""
+    from . import insights
+    twins = _twins(pairs(conn))
+    out = {}
+    for section in SECTIONS:
+        add, drop = _with_twins(leave_out.get(section, ()), twins), set(_with_twins(count_in.get(section, ()), twins))
+        if not add and not drop:
+            continue
+        if section == CUSTOM and add:
+            eligible = {a["id"] for a in insights.networth_accounts(conn)}
+            if any(x not in eligible for x in leave_out[section]):
+                raise VisibilityError("net worth doesn't count this kind of account, so it can't be left out of it")
+            add = [x for x in add if x in eligible]
+        before = _section_ids(conn, section)
+        new = [x for x in before if x not in drop]
+        new += [x for x in add if x not in new]
+        if len(new) > MAX_ACCOUNTS:
+            raise VisibilityError(f"at most {MAX_ACCOUNTS} accounts can be left out of {SECTIONS[section]}")
+        if new != before:
+            out[_section_key(section)] = new
+    return out
+
+
+def _sections_for_pairs(conn: sqlite3.Connection, saved_pairs: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """What new pairs change in the section lists: both copies of a pair are in a list, or neither. "Not a duplicate"
+    makes two accounts of them, so the copy that was only there for the other one counts again. Custom keeps it: its
+    first selection (Cash & debts) picks accounts by kind, both copies alike."""
+    twins = _twins(saved_pairs)
+    split = {frozenset((p["simplefin"], p["plaid"])) for p in saved_pairs if p.get("picked") == "not_duplicate"}
+    apart = {left: kept for left, kept in _twins(pairs(conn)) if frozenset((left, kept)) in split}
+    out = {}
+    for section in SECTIONS:
+        key = _section_key(section)
+        before = _ids(conn, key)
+        ids = _with_twins([x for x in before if section == CUSTOM or apart.get(x) not in before], twins)
+        if ids != before:
+            out[key] = ids
+    return out
+
+
 def _write(conn: sqlite3.Connection, hidden: Iterable[str], duplicate: Iterable[str],
-           saved_pairs: list[dict[str, Any]] | None = None) -> None:
-    """Save the lists (and the pairs, when given) with the excluded_accounts they add up to, all or nothing. A loan's
-    derived balance follows an account that starts or stops counting."""
+           saved_pairs: list[dict[str, Any]] | None = None, sections: Mapping[str, list[str]] | None = None) -> None:
+    """Save the lists (with the pairs and the sections' lists, when given) and the excluded_accounts they add up to, all
+    or nothing. A loan's derived balance follows an account that starts or stops counting."""
     before = set(_ids(conn, ACCOUNT_POLICY_KEY))
     hidden, duplicate = list(dict.fromkeys(hidden)), list(dict.fromkeys(duplicate))
     twins = _twins(pairs(conn) if saved_pairs is None else saved_pairs)
     out = _with_twins(hidden, twins)
     out += [x for x in duplicate if x not in out]
-    values = {HIDDEN_KEY: hidden, DUPLICATE_KEY: duplicate, ACCOUNT_POLICY_KEY: out}
+    values = {HIDDEN_KEY: hidden, DUPLICATE_KEY: duplicate, ACCOUNT_POLICY_KEY: out, **(sections or {})}
     if saved_pairs:
         values[PAIRS_KEY] = saved_pairs
     with conn:
@@ -126,9 +205,10 @@ def duplicates(conn: sqlite3.Connection) -> set[str]:
 
 
 def save_duplicates(conn: sqlite3.Connection, ids: Iterable[str], saved_pairs: list[dict[str, Any]]) -> None:
-    """simplefin_sync's one write: its list and the pairs it follows from. The owner's list is kept as it is."""
+    """simplefin_sync's one write: its list and the pairs it follows from. The owner's list is kept as it is; the
+    sections' lists follow the pairs."""
     hidden = lists(conn)[0]
-    _write(conn, hidden, sorted(ids), saved_pairs)
+    _write(conn, hidden, sorted(ids), saved_pairs, _sections_for_pairs(conn, saved_pairs))
 
 
 def _held(conn: sqlite3.Connection) -> set[str]:
@@ -148,9 +228,12 @@ def set_hidden(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     return _ids(conn, ACCOUNT_POLICY_KEY)
 
 
-def change(conn: sqlite3.Connection, hide: Iterable[str] = (), unhide: Iterable[str] = ()) -> bool:
-    """Hide and / or count accounts, by id. Returns whether the owner's list changed. A duplicate copy that doesn't count
-    is left alone both ways: hiding it would hide the copy that does, and only a SimpleFIN answer can count it."""
+def change(conn: sqlite3.Connection, hide: Iterable[str] = (), unhide: Iterable[str] = (),
+           leave_out: Mapping[str, Iterable[str]] | None = None, count_in: Mapping[str, Iterable[str]] | None = None) -> bool:
+    """Hide and / or count accounts, by id, and leave them out of ({section: ids}) or count them in a section, all or
+    nothing. Returns whether anything changed. A duplicate copy that doesn't count is left alone both ways: hiding it
+    would hide the copy that does, and only a SimpleFIN answer can count it."""
+    sections = _sections_after(conn, leave_out or {}, count_in or {})
     hidden, duplicate = lists(conn)
     twins = _twins(pairs(conn))
     drop = set(_with_twins(unhide, twins))
@@ -160,9 +243,9 @@ def change(conn: sqlite3.Connection, hide: Iterable[str] = (), unhide: Iterable[
     rest = [x for x in duplicate if x in held or x not in drop]
     if len(new) > MAX_ACCOUNTS:
         raise VisibilityError(f"at most {MAX_ACCOUNTS} accounts can be hidden")
-    if new == hidden and rest == duplicate:
+    if new == hidden and rest == duplicate and not sections:
         return False
-    _write(conn, new, rest)
+    _write(conn, new, rest, sections=sections)
     return True
 
 
@@ -190,6 +273,7 @@ def stamp(conn: sqlite3.Connection) -> str:
 
 def payload(conn: sqlite3.Connection) -> dict[str, Any]:
     """`finance accounts visibility --json` and GET /api/accounts/visibility: every current account and whether it counts.
+    `left_out`: the SECTIONS that leave it out (a hidden account's apply once it counts again; a duplicate has none).
     `duplicate_of`: its other copy, `pair` the question SimpleFIN asked about the two. The second copy of a hidden account
     is a duplicate here: the two are one account, hidden once."""
     from . import insights
@@ -201,12 +285,14 @@ def payload(conn: sqlite3.Connection) -> dict[str, Any]:
     other = {left: (kept, p) for p in saved for left, kept in _twins([p])}
     other |= {kept: (left, p) for p in saved for left, kept in _twins([p]) if out.get(kept) == "duplicate"}
     copies = {left for left, kept in _twins(saved) if kept in details}
+    sections = left_out(conn)
     accounts = []
     for x, a in details.items():
         row = {"id": x, "name": a["name"], "mask": a["mask"], "institution": a["institution"], "kind": a["kind"],
                "group": a["group"], "subtype": more[x]["subtype"] if x in more else None,
                "institution_id": more[x]["institution_id"] if x in more else None,
                "state": "duplicate" if x in copies and x in out else out.get(x, "counted")}
+        row["left_out"] = [] if row["state"] == "duplicate" else sections.get(x, [])
         if row["state"] == "duplicate" and x in other and other[x][0] in details:
             kept, pair = other[x]
             row["duplicate_of"] = {"id": kept, "name": details[kept]["name"], "institution": details[kept]["institution"],
@@ -271,7 +357,7 @@ def filter_accounts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     A duplicate copy isn't one of them."""
     used = {r[0] for r in conn.execute("SELECT DISTINCT account_id FROM transactions WHERE removed = 0")}
     rows = [a for a in payload(conn)["accounts"] if a["id"] in used and a["state"] != "duplicate"]
-    return [{k: a[k] for k in ("id", "name", "mask", "institution", "kind", "state")}
+    return [{k: a[k] for k in ("id", "name", "mask", "institution", "kind", "state", "left_out")}
             for a in sorted(rows, key=lambda a: a["state"] == "hidden")]
 
 
@@ -330,15 +416,31 @@ def for_agents(conn: sqlite3.Connection, answer: Any) -> Any:
     return walk(answer)
 
 
+def job_rows(conn: sqlite3.Connection, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    """What a scheduled job may print about manual accounts, since its agent reads it: `rows` (`key`: the account's number)
+    without a hidden account's, or one about a hidden account's payment. for_agents() knows accounts by id, not number."""
+    ids = hidden(conn)
+    if not ids:
+        return rows
+    theirs = {r[0] for r in conn.execute(f"SELECT transaction_id FROM transactions WHERE account_id IN "
+                                         f"({', '.join('?' * len(ids))})", sorted(ids))}
+    return [x for x in rows if f"manual:{x[key]}" not in ids and x.get("transaction_id") not in theirs]
+
+
 def agent_payload(conn: sqlite3.Connection) -> dict[str, Any]:
-    """finance_account_visibility: the accounts that count, by name, and how many don't. Never which."""
+    """finance_account_visibility: the accounts that count, by name, each with the sections that leave it out, and how
+    many are hidden or duplicates. Never which."""
     p = payload(conn)
-    return {"counted": [{k: a[k] for k in ("name", "mask", "institution", "kind")} for a in p["accounts"]
+    return {"counted": [{k: a[k] for k in ("name", "mask", "institution", "kind", "left_out")} for a in p["accounts"]
                         if a["state"] == "counted"],
             "hidden_count": p["counts"]["hidden"], "duplicate_count": p["counts"]["duplicate"]}
 
 
 STATE_WORDS = {"counted": "counted", "hidden": "hidden everywhere", "duplicate": "duplicate, not counted"}
+
+
+def _not_in(a: dict[str, Any]) -> str:
+    return f", not in {section_words(a['left_out'])}" if a["left_out"] else ""
 
 
 def text(p: dict[str, Any]) -> str:
@@ -349,11 +451,11 @@ def text(p: dict[str, Any]) -> str:
         extra = "" if not other else " (its other copy is hidden)" if other["hidden"] else \
             f" (the {'SimpleFIN' if a['pair']['plaid'] == a['id'] else 'Plaid'} copy counts)"
         lines.append(f"  {a['name'] or '?'} ••{a['mask'] or '----'}  {a['institution'] or '?'}  "
-                     f"{STATE_WORDS[a['state']]}{extra}  {a['id']}")
+                     f"{STATE_WORDS[a['state']]}{_not_in(a) if a['state'] == 'counted' else extra}  {a['id']}")
     return "\n".join(lines)
 
 
 def summary_text(p: dict[str, Any]) -> str:
     n, hidden, dup = len(p["counted"]), p["hidden_count"], p["duplicate_count"]
     return "\n".join([f"{n} account{'s' if n != 1 else ''} counted, {hidden} hidden everywhere, {dup} duplicate",
-                      *(f"  {a['name'] or '?'} ••{a['mask'] or '----'}  {a['institution'] or '?'}" for a in p["counted"])])
+                      *(f"  {a['name'] or '?'} ••{a['mask'] or '----'}  {a['institution'] or '?'}{_not_in(a)}" for a in p["counted"])])

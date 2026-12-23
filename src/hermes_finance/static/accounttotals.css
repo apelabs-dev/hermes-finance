@@ -15,6 +15,12 @@
 .actoff .ia { filter: grayscale(1); }
 .actoff .nm { color: var(--mut); }
 
+/* the sheet's section switches, under "Leave out of some sections" */
+.actsecs { margin-left: 32px; }
+.actsecs[hidden] { display: none; }
+.actsecs > .gh { margin: 4px 0 2px; }
+@media (max-width: 600px) { .actsecs { margin: 0 4px; } }
+
 .actout { margin-top: 12px; }
 .actout .lnk { min-height: 32px; gap: 7px; font-size: 15px; font-weight: 550; }
 .actout[hidden], .txleft.actgone { display: none; }

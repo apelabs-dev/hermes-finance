@@ -284,9 +284,10 @@ def _matched(conn: sqlite3.Connection, row: sqlite3.Row, limit: int = 24) -> lis
     return out[:limit]
 
 
-def debt(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
+def debt(conn: sqlite3.Connection, today: date, section: str = "investments") -> dict[str, Any]:
+    """The Loans & debt page. `section`: whose accounts count (a goal's payoff asks for "goals")."""
     observations = ais_balance_state(conn)
-    policy = set(insights.excluded_accounts(conn, "investments"))
+    policy = set(insights.excluded_accounts(conn, section))
     display = insights._display(conn)
     liab = {(r["account_id"]): r for r in conn.execute(
         "SELECT * FROM liabilities ORDER BY CASE kind WHEN 'credit' THEN 0 ELSE 1 END")}
@@ -294,7 +295,7 @@ def debt(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
         f"""SELECT a.account_id, a.name, a.official_name, a.mask, a.type, a.subtype, a.current_balance, a.credit_limit,
                   a.iso_currency, a.updated_at, i.institution_name, i.institution_id
            FROM accounts a JOIN items i ON i.item_id = a.item_id
-           WHERE i.removed_at IS NULL AND a.type IN ('credit', 'loan') AND {account_policy_sql("a", section="investments")}
+           WHERE i.removed_at IS NULL AND a.type IN ('credit', 'loan') AND {account_policy_sql("a", section=section)}
            ORDER BY i.created_at, a.name""").fetchall()
     cards, loans, others = [], [], []
     for a in plaid:

@@ -22,7 +22,7 @@ import pytest
 
 from conftest import TOKEN_B, add_item, err, page
 from factory import acct, bank, cap, tx
-from hermes_finance import classify, cli, config, db, prefs, tooldefs
+from hermes_finance import classify, cli, config, db, prefs, tooldefs, visibility
 
 TODAY = date.today()
 DAILY_SECTIONS = ["date", "settings", "sync", "alpaca", "loan payments", "card autopay suggestions",
@@ -106,7 +106,8 @@ def test_the_daily_run_takes_each_step_once_in_the_deployed_order(ledger, artifa
     rec = Recorder()
     text, report = run("daily", artifacts, rec)
     assert sections(text) == DAILY_SECTIONS, text
-    assert rec.calls == [["sync", "--scheduled"], ["alpaca-sync"], ["match-payments"], ["match-payments", "--suggest"], ["revalue"],
+    assert rec.calls == [["sync", "--scheduled"], ["alpaca-sync", "--scheduled"], ["match-payments", "--scheduled"],
+                         ["match-payments", "--suggest", "--scheduled"], ["revalue", "--scheduled"],
                          ["ai-queue", "--max-groups", "120"]]
     assert once_per_bank(fake)                                            # one sync per bank: no second pass
     assert not any("refresh" in path for path in fake.paths())             # never Plaid's billed refresh
@@ -298,3 +299,17 @@ def test_the_installed_entry_scripts_run_the_pipeline_with_the_apps_python(tmp_p
     assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in cache.iterdir())
     text = "\n".join(f.read_text() for f in cache.iterdir())
     assert not any(s in text for s in hr.SENTINELS)
+
+
+def test_a_steps_lines_stay_out_when_the_hidden_accounts_cant_be_read(ledger, cli_client, tmp_path, monkeypatch):
+    """The report's agent reads them, and without the list nobody can say whether one names a hidden bank."""
+    said, _ = run("daily", tmp_path / "before")
+    assert "Credit Union" in said
+
+    def boom(*a):
+        raise RuntimeError("locked")
+
+    monkeypatch.setattr(visibility, "for_agents", boom)
+    said, report = run("daily", tmp_path / "after")
+    assert "Credit Union" not in said and "the hidden accounts couldn't be read, RuntimeError" in said
+    assert "== sync" in said and "== status: partial" in said

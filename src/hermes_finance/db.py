@@ -626,17 +626,18 @@ def _migrate_task18(conn: sqlite3.Connection, before: int) -> None:
 ACCOUNT_POLICY_KEY = "excluded_accounts"
 
 # What a reader leaves out, by the section it feeds: the settings whose ids don't count there. Every reader of the policy
-# goes through this table, in SQL (account_policy_sql) and in Python (insights.excluded_accounts), so a section that gets
-# a list of its own (#47 part 2) adds its key here. "everywhere" is what v_transactions leaves out.
+# goes through this table, in SQL (account_policy_sql) and in Python (insights.excluded_accounts). "everywhere" is what
+# v_transactions leaves out, so a reader of that view adds its own section on top (insights.counts_sql). The six sections
+# with a list of their own (#47) can each leave out an account that still counts in the others. Custom net worth has its
+# own list too, but it was there first: networth_excluded, which insights.net_worth reads. "networth" here is the full
+# net worth, which only leaves out what is hidden everywhere.
+SECTION_KEYS = {s: f"left_out.{s}" for s in ("spending", "budgets", "bills", "goals", "investments", "transactions")}
 POLICY_SECTIONS: dict[str, tuple[str, ...]] = {
     "everywhere": (ACCOUNT_POLICY_KEY,),
     "networth": (ACCOUNT_POLICY_KEY,),
-    "spending": (ACCOUNT_POLICY_KEY,),       # reports and the forecast follow spending
-    "budgets": (ACCOUNT_POLICY_KEY,),
-    "bills": (ACCOUNT_POLICY_KEY,),
-    "goals": (ACCOUNT_POLICY_KEY,),
-    "investments": (ACCOUNT_POLICY_KEY,),    # Investments & debt
-    "transactions": (ACCOUNT_POLICY_KEY,),   # the Transactions list, its tags and coverage
+    # spending: reports and the forecast follow it; investments: Investments & debt; transactions: the list, its tags and
+    # its coverage
+    **{s: (ACCOUNT_POLICY_KEY, key) for s, key in SECTION_KEYS.items()},
 }
 
 

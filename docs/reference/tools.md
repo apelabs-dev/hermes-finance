@@ -458,7 +458,7 @@ No arguments.
 
 ## `finance_account_visibility` {#finance-account-visibility}
 
-Which accounts the totals count, by name, and how many the user hid or are duplicate copies. Hidden accounts are never named: they're in no answer, even when asked for by name.
+Which accounts the totals count, by name, with the sections that leave each one out (left_out), and how many the user hid or are duplicate copies. Hidden accounts are never named: they're in no answer, even when asked for by name.
 
 Kind: read. Same answer as `finance accounts --json`.
 
@@ -755,14 +755,15 @@ Kind: write (needs approval).
 
 ## `finance_set_account_visibility` {#finance-set-account-visibility}
 
-Hide one account from every total, report and agent answer (hide), or count a hidden one again (count). It keeps syncing and nothing is deleted. Needs the user's approval.
+Hide one account from every total, report and agent answer (hide), count a hidden one again (count), or leave it out of chosen sections only (exclude) and undo that (include). It keeps syncing. Needs the user's approval.
 
 Kind: write (needs approval).
 
 | Argument | Type | Required | Limits | Description |
 |---|---|---|---|---|
-| `action` | string | yes | one of `hide`, `count` | hide or count |
+| `action` | string | yes | one of `hide`, `count`, `exclude`, `include` | hide, count, exclude or include |
 | `account` | string | yes |  | account: last digits, name, or part of the name; one account only |
+| `sections` | array (items: string) | no | min items 1 | for exclude and include; reports and the forecast follow spending |
 
 <details><summary>JSON schema</summary>
 
@@ -772,15 +773,34 @@ Kind: write (needs approval).
   "properties": {
     "action": {
       "type": "string",
-      "description": "hide or count",
+      "description": "hide, count, exclude or include",
       "enum": [
         "hide",
-        "count"
+        "count",
+        "exclude",
+        "include"
       ]
     },
     "account": {
       "type": "string",
       "description": "account: last digits, name, or part of the name; one account only"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "networth_custom",
+          "spending",
+          "budgets",
+          "bills",
+          "goals",
+          "investments",
+          "transactions"
+        ]
+      },
+      "minItems": 1,
+      "description": "for exclude and include; reports and the forecast follow spending"
     }
   },
   "required": [

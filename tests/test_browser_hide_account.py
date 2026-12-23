@@ -94,16 +94,17 @@ def test_an_account_is_hidden_and_counted_again_from_settings(browser, site):
     go(b, site, "settings")
     groups = b.js(CARD)
     counted = [k for k in groups if k.startswith("Counted")][0]
-    assert list(groups) == ["Duplicate · 1", counted]   # nothing hidden: no empty heading
+    some = [k for k in groups if k.startswith("Left out")]          # Custom net worth starts without the investments
+    assert list(groups) == [*some, "Duplicate · 1", counted]   # nothing hidden: no empty heading
     assert groups["Duplicate · 1"] == [COPY] and hb.CARD in groups[counted]
-    assert counted == f"Counted · {len(groups[counted])}"
+    assert counted == f"Counted everywhere · {len(groups[counted])}"
     before = b.js("fetch('/api/accounts').then((r) => r.json()).then((d) => d.net_worth.net)")
 
     click(b, f"[data-account={hb.CARD}]")
     assert text(b, "#sheet h2") == "Zqx Company Card"
     assert text(b, "#sheet > p") == "Credit card · Zqx Business Bank ••9902"
     assert b.js("document.activeElement.dataset.want") == "counted"
-    b.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}))")
+    b.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}))")   # the last choice
     assert b.js("[document.activeElement.dataset.want, document.activeElement.getAttribute('aria-checked')]") == ["hidden", "true"]
     assert saved(site) == []   # nothing is saved until Save
     click(b, "#sheet .btn.w")

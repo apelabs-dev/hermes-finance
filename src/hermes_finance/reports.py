@@ -90,9 +90,10 @@ def _r(x: float) -> float:
     return _round_to(x, 2)
 
 
-def _range(start: str | None, end: str | None) -> tuple[list[str], list[Any]]:
-    """The inclusive date bounds as SQL over `v.date` (either end may be open), validated as ISO dates."""
-    where: list[str] = []
+def _range(conn: sqlite3.Connection, start: str | None, end: str | None) -> tuple[list[str], list[Any]]:
+    """What every report reads, as SQL over `v`: the accounts Spending counts (the reports follow it) and the inclusive
+    date bounds over `v.date` (either end may be open), validated as ISO dates."""
+    where: list[str] = [insights.counts_sql(conn, "spending")]
     args: list[Any] = []
     for value, op, flag in ((start, ">=", "start"), (end, "<=", "end")):
         if value is None:
@@ -154,7 +155,7 @@ def category_totals(conn: sqlite3.Connection, start: str | None = None, end: str
     `display` is the currency already chosen by a caller that reads several aggregates in one report (`money_flow`);
     with None it is read here."""
     display = display or display_currency(conn)
-    where, args = _range(start, end)
+    where, args = _range(conn, start, end)
     # A split can land in two positive categories in the same group. Count its ID once, in the same SQL snapshot.
     group_sql = """, counted_groups AS (
         SELECT p.group_id, COUNT(DISTINCT s.transaction_id) AS group_count
@@ -298,7 +299,7 @@ def income_sources(conn: sqlite3.Connection, start: str | None = None, end: str 
     spending are not here: they net against their category (q1); a tax refund is income and is here. `display` is as
     `category_totals`'s: read here unless a report already chose it."""
     display = display or display_currency(conn)
-    where, args = _range(start, end)
+    where, args = _range(conn, start, end)
     rows = conn.execute(
         f"""SELECT {insights.LINE_CENTS} AS amount, v.pfc_detailed
             FROM {insights.LINES} v
@@ -330,7 +331,7 @@ def moves(conn: sqlite3.Connection, start: str | None = None, end: str | None = 
     (`ROUND(v.amount, 2)`, the same value the window SUM adds), so the listed rows always add up to the total
     (security t_b521d761 L2)."""
     display = display or display_currency(conn)
-    where, args = _range(start, end)
+    where, args = _range(conn, start, end)
     rows = conn.execute(
         f"""SELECT v.date, COALESCE(NULLIF(TRIM(v.merchant_name), ''), TRIM(v.name), '') AS label,
                    ROUND(v.amount, 2) AS amount, v.account_id,
@@ -650,7 +651,7 @@ def detected_paychecks(conn: sqlite3.Connection, today: date,
         f"""SELECT v.transaction_id, v.date, v.name, v.merchant_name, v.amount, v.account_id
             FROM v_transactions v
             WHERE v.is_income = 1 AND {insights.currency_is_sql(display, "v.iso_currency")}
-              AND v.date >= ? AND v.date <= ?
+              AND {insights.counts_sql(conn, "spending")} AND v.date >= ? AND v.date <= ?
             ORDER BY v.date, v.transaction_id""", (since, today.isoformat())).fetchall()
     groups: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)
     for r in rows:
@@ -706,7 +707,7 @@ def _everyday(conn: sqlite3.Connection, today: date, rec: dict[str, Any]) -> dic
     bill categories and every recurring bill's charges (those are drawn as events), as a daily rate. `lower` and
     `higher` are the two named scenario rates (q6)."""
     display = display_currency(conn)
-    currency = insights.currency_is_sql(display, "v.iso_currency")
+    currency = f"{insights.currency_is_sql(display, 'v.iso_currency')} AND {insights.counts_sql(conn, 'spending')}"
     months = [insights.add_months(insights.month_of(today), -i) for i in range(LOOKBACK_MONTHS, 0, -1)]
     start = date.fromisoformat(f"{months[0]}-01")
     end = date.fromisoformat(f"{months[-1]}-{insights.days_in_month(months[-1]):02d}")
@@ -807,7 +808,7 @@ def forecast(conn: sqlite3.Connection, today: date, days: int = FORECAST_DAYS,
     chosen = selected_accounts(table, accounts if accounts is not None else forecast_account_choice(conn))
     opening = _r(sum(a["available"] for a in chosen))
     start, end = today, today + timedelta(days=days - 1)
-    rec = rec if rec is not None else insights.recurring(conn, today)
+    rec = rec if rec is not None else insights.recurring(conn, today, section="spending")   # the forecast follows Spending
     display = display_currency(conn)
     warnings: list[str] = []
 
@@ -931,7 +932,7 @@ def spending_by_day(conn: sqlite3.Connection, start: str | None = None,
     the display currency, a refund negative), so every day cell sums exactly to that month's `totals.net`; the year view
     builds its month cells from this one series instead of re-running the category maths per cell."""
     display = display_currency(conn)
-    where, args = _range(start, end)
+    where, args = _range(conn, start, end)
     rows = conn.execute(
         f"""SELECT v.date, v.category_id, v.category, COUNT(DISTINCT v.transaction_id) AS n,
                    COALESCE(SUM({insights.LINE_CENTS}), 0) AS net
@@ -984,7 +985,7 @@ def year_spending(conn: sqlite3.Connection, today: date, months: int = YEAR_MONT
         key = (d["category_id"], d["date"][:7])
         cells[key] = _r(cells[key] + d["net"])
         counts[key] += d["count"]
-    first_row = conn.execute("SELECT MIN(v.date) FROM v_transactions v").fetchone()[0]
+    first_row = conn.execute(f"SELECT MIN(v.date) FROM v_transactions v WHERE {insights.counts_sql(conn, 'spending')}").fetchone()[0]
     data_from = first_row if isinstance(first_row, str) else None
     no_data_from = data_from[:7] if data_from else current  # with no data at all, every month is hatched
     month_rows = []
@@ -1045,7 +1046,7 @@ def category_activity(conn: sqlite3.Connection, category_id: int, start: str | N
     nothing is dropped."""
     if isinstance(category_id, bool) or not isinstance(category_id, int) or category_id <= 0:
         raise ReportError("category_id must be a whole number")
-    where, args = _range(start, end)
+    where, args = _range(conn, start, end)
     rows = conn.execute(
         f"""SELECT v.transaction_id, MIN(v.date) AS date,
                    COALESCE(NULLIF(TRIM(MIN(v.merchant_name)), ''), TRIM(MIN(v.name)), '') AS label,

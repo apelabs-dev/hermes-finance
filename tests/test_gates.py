@@ -1,4 +1,4 @@
-"""The TASK-11 final-review gates, run on the synthetic DBs (tests/gate_dbs.py: full, nocaps, empty, history-empty, onepoint, features) at once:
+"""The TASK-11 final-review gates, run on the synthetic DBs (tests/gate_dbs.py: full, nocaps, empty, history-empty, onepoint, features, leftout) at once:
 Gate 1 (scripts/audit_numbers.py: every number and percentage the pages show, the API and the read-only CLI agree)
 and Gate 2 (scripts/audit_layout.py: clipping, alignment, spacing, charts, text and overlays at 1440, 1024 and 390, on
 every page and every modal / drawer / editor state; TASK-18: every page at 390 / 768 / 1024 / 1280 / 1440 in both

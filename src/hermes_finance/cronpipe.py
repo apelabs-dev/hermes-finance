@@ -15,9 +15,10 @@ alerts and snapshots are read from the database directly, read-only, instead of 
 Nothing here asks the banks for fresh data (Plaid's billed refresh): `finance sync` pulls what they already sent. Each
 `finance` step runs in its own process with a timeout, as the shell scripts did, and a failed step doesn't stop the
 others. The output is short: a line per step (ok, partial, skipped, FAILED), the step's last lines, file paths and
-counts; never the queue or a transaction. Artifacts go in DIR (0700), each file 0600, named by date. A step that fails
-writes no file under today's name and renames an earlier one from today to *.stale.json, so nothing stale passes for
-current. A missing database is an error, not a new empty database."""
+counts; never the queue or a transaction. The job's agent reads all of it, so it gets what the agent tools give: nothing
+about an account the owner hid (visibility.for_agents, and each step's own --scheduled). Artifacts go in DIR (0700), each
+file 0600, named by date. A step that fails writes no file under today's name and renames an earlier one from today to
+*.stale.json, so nothing stale passes for current. A missing database is an error, not a new empty database."""
 
 from __future__ import annotations
 
@@ -44,10 +45,10 @@ MIN_STEP = 30.0             # a step isn't started with less than this left
 ALERTS_SHOWN = 15
 DAILY_STEPS = (             # (section, `finance` arguments, lines of its output kept)
     ("sync", ["sync", "--scheduled"], 12),
-    ("alpaca", ["alpaca-sync"], 4),
-    ("loan payments", ["match-payments"], 8),
-    ("card autopay suggestions", ["match-payments", "--suggest"], 8),
-    ("car / property estimates", ["revalue"], 8),
+    ("alpaca", ["alpaca-sync", "--scheduled"], 4),
+    ("loan payments", ["match-payments", "--scheduled"], 8),
+    ("card autopay suggestions", ["match-payments", "--suggest", "--scheduled"], 8),
+    ("car / property estimates", ["revalue", "--scheduled"], 8),
 )
 WEEKLY_SYNC_TAIL = 3
 SNAPSHOTS = ("overview", "budgets", "recurring")
@@ -108,6 +109,21 @@ class Pipeline:
 
     def say(self, line: str = "") -> None:
         print(line, file=self.out)
+
+    def say_output(self, output: str, keep: int) -> None:
+        """A step's last lines, without the name of a bank whose every account is hidden. None of them when that can't be
+        checked."""
+        from . import config, db, visibility
+        try:
+            conn = db.connect_readonly(config.db_path())   # (any schema: the sync before this may not have upgraded it)
+            try:
+                lines = visibility.for_agents(conn, {"lines": _tail(output, keep)})["lines"]
+            finally:
+                conn.close()
+        except Exception as e:
+            lines = [f"(its output isn't shown: the hidden accounts couldn't be read, {type(e).__name__})"]
+        for line in lines:
+            self.say(line)
 
     def section(self, name: str, status: str, detail: str = "") -> None:
         self.steps[name] = status
@@ -208,8 +224,7 @@ class Pipeline:
         elif name == "card autopay suggestions":
             detail = "listed only, nothing is saved: the owner decides"
         self.section(name, status, detail)
-        for line in _tail(output, keep):
-            self.say(line)
+        self.say_output(output, keep)
 
     def queue(self) -> None:
         name = "classification queue"
@@ -228,8 +243,7 @@ class Pipeline:
                     break
         if payload is None:
             self.section(name, "failed", f"exit {rc}" if rc else "no queue in its output")
-            for line in _tail(output, 3):
-                self.say(line)
+            self.say_output(output, 3)
             self.stale("queue")
             return
         if payload.get("ai_off"):
@@ -249,11 +263,11 @@ class Pipeline:
                                            shlex.quote(str(decisions))]))
 
     def alerts(self, db_path: Path) -> None:
-        from . import api, tooldefs
+        from . import api, tooldefs, visibility
         try:
             conn = tooldefs.read_connection(db_path)
             try:
-                overview = api.overview(conn, {}, self.today)
+                overview = visibility.for_agents(conn, api.overview(conn, {}, self.today))
             finally:
                 conn.close()
         except Exception as e:
@@ -283,7 +297,7 @@ class Pipeline:
         self.say(f"alerts_file={path}")
 
     def snapshots(self, db_path: Path) -> None:
-        from . import api, tooldefs
+        from . import api, tooldefs, visibility
         lines, failed = [], []
         try:
             conn = tooldefs.read_connection(db_path)
@@ -295,7 +309,7 @@ class Pipeline:
         try:
             for name in SNAPSHOTS:
                 try:
-                    payload = api.GET_ROUTES[f"/api/{name}"](conn, {}, self.today)
+                    payload = visibility.for_agents(conn, api.GET_ROUTES[f"/api/{name}"](conn, {}, self.today))
                     lines.append(f"{name}_file={self.write(f'week-{name}', payload)}")
                 except Exception as e:
                     failed.append(name)

@@ -94,7 +94,7 @@ CPU_WORKERS = int(os.environ.get("CHECK_CPU_WORKERS") or min(8, max(2, (os.cpu_c
 # of their own. With a worker per slot, two such files at once held every slot and their pools waited forever (cdp's
 # deadlock check can't see it: a pool thread holds no slot itself). Nightly 40362432360 hung part 1 for 2h30 so.
 BROWSER_WORKERS = max(1, min(max(1, CHROMES - 1), int(os.environ.get("CHECK_BROWSER_WORKERS") or CHROMES)))
-GATE_KINDS = ("full", "nocaps", "empty", "history-empty", "onepoint", "features")
+GATE_KINDS = ("full", "nocaps", "empty", "history-empty", "onepoint", "features", "leftout")
 AUTH_KINDS = ("signin", "signin-setup")
 ALL_DBS = GATE_KINDS + AUTH_KINDS
 GRACE = float(os.environ.get("CHECK_WATCHDOG_GRACE") or 10)   # s: the watchdog gives what it stops this long after SIGTERM, then SIGKILL
@@ -340,7 +340,7 @@ def layout_scope(p: Plan) -> tuple[int, int]:
 # these DBs, with this in its reason. {state: (DBs, what its skip says, why the DB lacks it)}. Seen identically in four
 # full runs of the original TEST-SPEED lane (Q03/Q04, Q06/Q07, R24/R25, R27/R28: 530 of the 4206 states); `features`
 # (every state) and the sign-in DBs skip none. A state skipped anywhere else is a FAIL; to add one, say why here.
-_BARE = ("full", "nocaps", "empty", "history-empty", "onepoint")   # all but features
+_BARE = ("full", "nocaps", "empty", "history-empty", "onepoint")   # neither features nor leftout, which is built on it
 _NO_EXTRAS = ("nocaps", "empty", "history-empty", "onepoint")       # without full's extras and TASK-13b's valuations
 ABSENT: dict[str, tuple[tuple[str, ...], str, str]] = {
     "alpaca-remove": (_BARE, "nothing to click: #page .apirow .apictl .lnk Remove", "the Alpaca account is features' only"),
@@ -382,6 +382,7 @@ ABSENT: dict[str, tuple[tuple[str, ...], str, str]] = {
     "budgets-suggestions": (("nocaps", "empty"), "nothing to click: #page .nb .nbrow .help-trigger",
                             "no uncapped row to disclose a suggestion on (nocaps: every category is capped)"),
     "settings-account": (("empty",), "nothing to click: #page button.actrow", "no accounts"),
+    "settings-sections": (("empty",), "nothing to click: #page button.actrow", "no accounts"),
     "settings-hidden": (("empty",), "never appeared: #page .actgroup[data-state=duplicate] .btn", "no accounts to hide"),
     "left-out": (("empty",), "never appeared: #page .actout button", "no accounts to hide"),
     "tx-filter-accounts": (("empty",), "never appeared: #page .txleft button", "no accounts to hide"),

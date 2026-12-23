@@ -104,11 +104,16 @@ def parse_usually(value: Any) -> tuple[float, float] | None:
 
 # --- merchants ------------------------------------------------------------------------------------------------------
 
+def _counts(conn: sqlite3.Connection) -> str:
+    """A charge Bills can use, as SQL over `v`: in the display currency, on an account Bills counts."""
+    return f"{insights.currency_sql(conn)} AND {insights.counts_sql(conn, 'bills')}"
+
+
 def merchants(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """Every merchant money went out to (and every tracked one, unless only a hidden account paid it): key -> {name (as
     shown, the latest), names (the statement names too, casefolded)}."""
     out: dict[str, dict[str, Any]] = {}
-    for r in conn.execute(f"SELECT merchant_name, name FROM v_transactions v WHERE spend > 0 AND {insights.currency_sql(conn)} "
+    for r in conn.execute(f"SELECT merchant_name, name FROM v_transactions v WHERE spend > 0 AND {_counts(conn)} "
                           "ORDER BY date, transaction_id"):
         key = insights.merchant_key(r["merchant_name"], r["name"])
         if not key:
@@ -150,9 +155,9 @@ def find_merchant(conn: sqlite3.Connection, text: Any) -> tuple[str, str]:
 
 
 def latest_charge(conn: sqlite3.Connection, keys: list[str] | set[str]) -> sqlite3.Row | None:
-    """The newest charge (money out) from any of the merchant's keys, on any account."""
+    """The newest charge (money out) from any of the merchant's keys, on any account Bills counts."""
     for r in conn.execute(f"SELECT transaction_id, date, spend, merchant_name, name, category, pfc_detailed FROM v_transactions v "
-                          f"WHERE spend > 0 AND {insights.currency_sql(conn)} ORDER BY date DESC, transaction_id DESC"):
+                          f"WHERE spend > 0 AND {_counts(conn)} ORDER BY date DESC, transaction_id DESC"):
         if insights.merchant_key(r["merchant_name"], r["name"]) in keys:
             return r
     return None
@@ -198,8 +203,11 @@ def _next_words(bill: dict[str, Any]) -> str:
 
 def _anchor(conn: sqlite3.Connection, keys: list[str], transaction_id: str | None) -> dict[str, Any]:
     if transaction_id is not None:
-        t = conn.execute(f"SELECT transaction_id, date, spend FROM v_transactions v WHERE transaction_id = ? "
+        t = conn.execute(f"SELECT transaction_id, date, spend, account_id FROM v_transactions v WHERE transaction_id = ? "
                          f"AND {insights.currency_sql(conn)}", (transaction_id,)).fetchone()
+        if t is not None and t["account_id"] in insights.excluded_accounts(conn, "bills"):
+            raise BillError("its account is left out of Bills · count it there in Settings, Accounts in totals",
+                            field="transaction_id")
     else:
         t = latest_charge(conn, keys)
     if t is None or t["spend"] <= 0:
@@ -335,10 +343,11 @@ def apply(conn: sqlite3.Connection, p: dict[str, Any], today: date) -> dict[str,
 # --- the pages --------------------------------------------------------------------------------------------------------
 
 def charges(conn: sqlite3.Connection, keys: list[str], usual: dict[str, Any] | None, n: int = 6) -> list[dict[str, Any]]:
-    """The merchant's latest charges (any account): the bill sheet's list, each with higher / lower than usual."""
+    """The merchant's latest charges (any account Bills counts): the bill sheet's list, each with higher / lower than
+    usual."""
     out = []
     for r in conn.execute(f"SELECT transaction_id, date, spend, merchant_name, name, account_name, account_mask, "
-                          f"institution_name FROM v_transactions v WHERE spend > 0 AND {insights.currency_sql(conn)} "
+                          f"institution_name FROM v_transactions v WHERE spend > 0 AND {_counts(conn)} "
                           "ORDER BY date DESC, transaction_id DESC"):
         if insights.merchant_key(r["merchant_name"], r["name"]) in keys:
             out.append({"transaction_id": r["transaction_id"], "date": r["date"], "amount": insights._r(r["spend"]),
@@ -359,7 +368,7 @@ def lookup(conn: sqlite3.Connection, today: date, transaction_id: str | None = N
     rec = insights.recurring(conn, today)
     tx = None
     if transaction_id is not None:
-        tx = conn.execute(f"SELECT transaction_id, date, spend, merchant_name, name FROM v_transactions v "
+        tx = conn.execute(f"SELECT transaction_id, date, spend, merchant_name, name, account_id FROM v_transactions v "
                           f"WHERE transaction_id = ? AND {insights.currency_sql(conn)}", (str(transaction_id),)).fetchone()
         if tx is None:
             raise BillError("unknown transaction", status=404, field="transaction_id")
@@ -371,6 +380,8 @@ def lookup(conn: sqlite3.Connection, today: date, transaction_id: str | None = N
     usual = bill["usual"] if bill else None
     last = latest_charge(conn, bill["keys"] if bill else {key}) if key else None
     start = tx if tx is not None and tx["spend"] > 0 else last
+    if tx is not None and tx["account_id"] in insights.excluded_accounts(conn, "bills"):
+        start = None   # a charge Bills doesn't count can't start a bill
     return {"key": key or None, "merchant": bill["merchant"] if bill else merchants(conn).get(key, {}).get("name") if key else None,
             "trackable": bool(key) and start is not None,
             "bill": bill, "hidden": bool(row and row["stopped_at"]), "tracked": bool(row and not row["stopped_at"]),

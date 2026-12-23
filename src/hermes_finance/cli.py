@@ -26,6 +26,9 @@ EXPORT_COLUMNS = [
 ]
 
 
+SCHEDULED_HELP = "the daily job's run: its agent reads the output, so nothing about a hidden account is printed"
+
+
 def emit(text: str = "", stream=None) -> None:
     print(redact.scrub(text), file=stream or sys.stdout)
 
@@ -620,6 +623,8 @@ def cmd_match_payments(args) -> int:
     with db.connect() as conn:
         if getattr(args, "suggest", False):
             out = manual.suggest_patterns(conn, _today())
+            if args.scheduled:
+                out["suggestions"] = visibility.job_rows(conn, out["suggestions"], "card_id")
             if args.json:
                 emit_json(out)
                 return 0
@@ -636,6 +641,8 @@ def cmd_match_payments(args) -> int:
                  f"(suggestions only, nothing saved)")
             return 0
         out = manual.match_payments(conn, dry_run=args.dry_run, today=_today())
+        if args.scheduled:
+            out |= {k: visibility.job_rows(conn, out[k], "loan_id") for k in ("applied", "unapplied", "not_counted", "skipped")}
     if args.json:
         emit_json(out)
         return 0
@@ -696,10 +703,11 @@ def cmd_revalue(args) -> int:
             emit(f"error: {e}", sys.stderr)
             return 2
         usage_now = usage.report(conn, _today())
+        shown = visibility.job_rows(conn, out["results"], "account_id") if args.scheduled else out["results"]
     if args.json:
-        emit_json({**out, "usage": usage_now})
+        emit_json({**out, "results": shown, "usage": usage_now})
         return 1 if out["failed"] else 0
-    for x in out["results"]:
+    for x in shown:
         emit(f"#{x['account_id']} {x['name']} ({x['provider']}): {x['action'].replace('_', ' ')}: {x['message']}"
              + ("" if x["action"] != "valued" or x.get("applied") else "; kept your value"))
     if not out["results"]:
@@ -991,8 +999,9 @@ def cmd_accounts_visibility(args) -> int:
     return _read(args, lambda conn, today: visibility.payload(conn), visibility.text)
 
 
-def _accounts_change(args, hide: bool) -> int:
-    """finance accounts hide / unhide: all of the accounts named, or none (exit 2)."""
+def _accounts_change(args, change) -> int:
+    """finance accounts hide / unhide / exclude / include: all of the accounts named, or none (exit 2). `change`:
+    visibility.change's arguments for their ids."""
     conn = db.connect()
     try:
         found = [visibility.resolve(conn, x) for x in args.account]
@@ -1000,8 +1009,7 @@ def _accounts_change(args, hide: bool) -> int:
         if stuck:
             raise visibility.VisibilityError(f"{stuck[0]['name'] or stuck[0]['id']} is a duplicate copy that already doesn't "
                                              "count; choose which copy counts on the Accounts page")
-        ids = [a["id"] for a in found]
-        changed = visibility.change(conn, hide=ids if hide else (), unhide=() if hide else ids)
+        changed = visibility.change(conn, **change([a["id"] for a in found]))
         payload = {"changed": changed, **visibility.payload(conn)}
     except visibility.VisibilityError as e:
         emit(f"error: {e}", sys.stderr)
@@ -1016,11 +1024,23 @@ def _accounts_change(args, hide: bool) -> int:
 
 
 def cmd_accounts_hide(args) -> int:
-    return _accounts_change(args, True)
+    return _accounts_change(args, lambda ids: {"hide": ids})
 
 
 def cmd_accounts_unhide(args) -> int:
-    return _accounts_change(args, False)
+    return _accounts_change(args, lambda ids: {"unhide": ids})
+
+
+# finance accounts exclude --from / include --in: the names typed for visibility.SECTIONS
+SECTION_NAMES = {s.replace("_", "-"): s for s in visibility.SECTIONS}
+
+
+def cmd_accounts_exclude(args) -> int:
+    return _accounts_change(args, lambda ids: {"leave_out": {SECTION_NAMES[s]: ids for s in args.sections}})
+
+
+def cmd_accounts_include(args) -> int:
+    return _accounts_change(args, lambda ids: {"count_in": {SECTION_NAMES[s]: ids for s in args.sections or SECTION_NAMES}})
 
 
 def cmd_bills(args) -> int:
@@ -1234,23 +1254,35 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="print the JSON described below")
     s.set_defaults(func=cmd_networth_custom)
 
-    s = sub.add_parser("accounts", help="which accounts count in totals; hide one everywhere, or count it again",
-                       description="Which accounts count. A hidden account leaves every total, report and agent answer. It "
-                                   "keeps syncing and nothing is deleted. Without a command: the accounts that count, and "
-                                   "how many don't.",
-                       epilog="ACCOUNT is an account's last digits, its name, part of its name, or its id. Custom net "
-                              "worth has its own selection (`finance networth-custom`).")
+    s = sub.add_parser("accounts", help="which accounts count in totals; hide one everywhere, or leave it out of a section",
+                       description="Which accounts count. A hidden account leaves every total, report and agent answer. An "
+                                   "excluded one leaves only the sections you name. Both keep syncing and nothing is "
+                                   "deleted. Without a command: the accounts that count, and how many don't.",
+                       epilog="ACCOUNT is an account's last digits, its name, part of its name, or its id. The full net "
+                              "worth leaves out hidden accounts only; its Custom view also leaves out networth-custom.")
     s.add_argument("--json", action="store_true", help="print the JSON described below")
     s.set_defaults(func=cmd_accounts)
     acc = s.add_subparsers(dest="accounts_command", metavar="COMMAND")
-    v = acc.add_parser("visibility", help="every account: counted, hidden everywhere, or a duplicate copy",
-                       description="Every current account with its id and whether it counts (read-only).")
+    v = acc.add_parser("visibility", help="every account: counted, left out of some sections, hidden everywhere, or a copy",
+                       description="Every current account with its id, whether it counts, and the sections that leave it "
+                                   "out (read-only).")
     v.add_argument("--json", action="store_true", help="print JSON")
     v.set_defaults(func=cmd_accounts_visibility)
     for name, func, help_ in (("hide", cmd_accounts_hide, "leave accounts out of every total, report and agent answer"),
                               ("unhide", cmd_accounts_unhide, "count hidden accounts again")):
         v = acc.add_parser(name, help=help_, description=help_[0].upper() + help_[1:] + ".")
         v.add_argument("account", nargs="+", metavar="ACCOUNT", help="last digits, a name, part of one, or an id")
+        v.add_argument("--json", action="store_true", help="print the result as JSON")
+        v.set_defaults(func=func)
+    for name, func, flag, help_, more in (
+            ("exclude", cmd_accounts_exclude, "--from", "leave accounts out of chosen sections; they still count in the others",
+             "Reports and the forecast follow spending. networth-custom is the selection `finance networth-custom` changes."),
+            ("include", cmd_accounts_include, "--in", "count accounts in a section again (every section without --in)",
+             "A hidden account stays hidden: use unhide.")):
+        v = acc.add_parser(name, help=help_, description=help_[0].upper() + help_[1:] + ". " + more)
+        v.add_argument("account", nargs="+", metavar="ACCOUNT", help="last digits, a name, part of one, or an id")
+        v.add_argument(flag, dest="sections", nargs="+", choices=list(SECTION_NAMES), metavar="SECTION",
+                       required=name == "exclude", help=", ".join(SECTION_NAMES))
         v.add_argument("--json", action="store_true", help="print the result as JSON")
         v.set_defaults(func=func)
 
@@ -1279,6 +1311,7 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--suggest", action="store_true",
                        help="list unpaired card-payment lines that mention a manual card without a pattern, with the "
                             "pattern to use (nothing is saved)")
+        s.add_argument("--scheduled", action="store_true", help=SCHEDULED_HELP)
         s.add_argument("--json", action="store_true")
         s.set_defaults(func=cmd_match_payments)
 
@@ -1298,6 +1331,7 @@ def build_parser() -> argparse.ArgumentParser:
                                        "within their caps): the ones due for their monthly lookup, or --account N now")
     s.add_argument("--account", type=int, metavar="N", help="this manual account now (at most once a day)")
     s.add_argument("--dry-run", action="store_true", help="show what would be looked up; call and count nothing")
+    s.add_argument("--scheduled", action="store_true", help=SCHEDULED_HELP)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_revalue)
 
@@ -1892,6 +1926,8 @@ def cmd_alpaca_sync(args) -> int:
     from . import alpaca
     with db.connect() as conn:
         out = alpaca.sync(conn, _today())
+        if args.scheduled and out["action"] == "saved" and alpaca.ACCOUNT_ID in visibility.hidden(conn):
+            out = {"ok": out["ok"], "action": "saved", "message": "nothing to report" if out["ok"] else "the account isn't active"}
     if args.json:
         emit_json(out)
     else:
@@ -2061,6 +2097,7 @@ def _add_task19_commands(sub) -> None:
     s.add_argument("--json", action="store_true", help="print the JSON described below")
     s.set_defaults(func=cmd_goals)
     s = sub.add_parser("alpaca-sync", help="the Alpaca live account's daily read-only snapshot (needs its key file)")
+    s.add_argument("--scheduled", action="store_true", help=SCHEDULED_HELP)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_alpaca_sync)
 

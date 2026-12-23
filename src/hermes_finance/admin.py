@@ -209,6 +209,7 @@ def suggestions(conn: sqlite3.Connection, today: date) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT c.name, c.monthly_cap, COALESCE(SUM(v.spend), 0) AS spent FROM categories c "
         "LEFT JOIN v_transactions v ON v.category_id = c.id AND v.date > ? AND v.date <= ? "
+        f"AND {insights.counts_sql(conn, 'budgets')} "
         "WHERE c.is_income = 0 AND c.is_transfer = 0 GROUP BY c.id ORDER BY spent DESC, c.name",
         (since, today.isoformat())).fetchall()
     out = []
@@ -227,7 +228,8 @@ def other_spend(conn: sqlite3.Connection, today: date) -> float:
     since = (today - timedelta(days=SUGGEST_DAYS)).isoformat()
     spent = conn.execute(
         "SELECT COALESCE(SUM(v.spend), 0) FROM v_transactions v JOIN categories c ON c.id = v.category_id "
-        "WHERE c.name = 'Other' AND v.date > ? AND v.date <= ?", (since, today.isoformat())).fetchone()[0]
+        f"WHERE c.name = 'Other' AND {insights.counts_sql(conn, 'budgets')} AND v.date > ? AND v.date <= ?",
+        (since, today.isoformat())).fetchone()[0]
     return round(spent, 2)
 
 

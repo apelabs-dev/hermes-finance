@@ -72,7 +72,7 @@ A UI change ships only with the three gates passing (`scripts/run_gates.py` runs
   and 390 px, and fails on one that does nothing.
 
 ```sh
-uv run python scripts/run_gates.py [numbers|layout|both|controls] [full,nocaps,empty,history-empty,onepoint,features,signin,signin-setup] [--out DIR]
+uv run python scripts/run_gates.py [numbers|layout|both|controls] [full,nocaps,empty,history-empty,onepoint,features,leftout,signin,signin-setup] [--out DIR]
 ```
 
 Each database is served by the app on a throwaway loopback port with its own headless Chrome. The gates never reach

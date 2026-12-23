@@ -61,13 +61,13 @@ class GoalError(Exception):
 
 def accounts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Every current account a goal can follow (net worth's counted list: connected Plaid accounts, manual accounts,
-    Alpaca) with its group. An account the account policy leaves out is not offered, suggested or accepted: a goal must
-    not read what every other read hides."""
-    return insights.counted_networth_accounts(conn)
+    Alpaca) with its group. An account hidden everywhere or left out of Goals is not offered, suggested or accepted."""
+    skip = set(insights.excluded_accounts(conn, "goals"))
+    return [a for a in insights.networth_accounts(conn) if a["id"] not in skip]
 
 
 def _excluded_ids(conn: sqlite3.Connection) -> set[str]:
-    """Accounts net worth still knows but the account policy leaves out (a read filter, not a deletion)."""
+    """Accounts net worth still knows but Goals leaves out (a read filter, not a deletion)."""
     return {a["id"] for a in insights.networth_accounts(conn)} - {a["id"] for a in accounts(conn)}
 
 
@@ -181,8 +181,8 @@ def _earmark_cover(goals: list[sqlite3.Row], by_id: dict[str, dict[str, Any]]) -
 
 
 def _debts(conn: sqlite3.Connection, today: date) -> dict[str, dict[str, Any]]:
-    """Loans & debt rows by the id a goal stores (Plaid account_id or manual:<id>)."""
-    d = portfolio.debt(conn, today)
+    """Loans & debt rows by the id a goal stores (Plaid account_id or manual:<id>), of the accounts Goals counts."""
+    d = portfolio.debt(conn, today, section="goals")
     out = {}
     for x in d["loans"] + d["cards"] + d["other"]:
         key = f"manual:{x['id']}" if x["manual"] else x["id"]
@@ -305,7 +305,7 @@ def payload(conn: sqlite3.Connection, today: date, archived: bool = False) -> di
     by_id = {a["id"]: a for a in accts}
     excluded = _excluded_ids(conn)
     cover = _earmark_cover(rows, by_id)
-    flow = insights.cashflow(conn, 6, today)
+    flow = insights.cashflow(conn, 6, today, section="goals")
     needs_debts = any(g["kind"] == "payoff" for g in rows)
     debts = _debts(conn, today) if needs_debts else None
     live = [g for g in rows if g["archived_at"] is None]

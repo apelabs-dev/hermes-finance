@@ -37,7 +37,9 @@ checks run against. No real data, no Plaid.
            and TASK-22f's payment in transit (add_transit): $212.34 from Nova Checking to the Chase card ••3591 yesterday;
            and issue #67's synced loans (add_synced_loans): the Condo's mortgage with its payment, rate and payoff, and the
            Cabin's, whose bank reports the balance only
-  (only full and features have a saved Custom selection: on the other four the first read saves TASK-14's "Cash & debts" one)
+  leftout  issue #47: features with one card hidden everywhere and another left out of Budgets and the Transactions list,
+           so a page's total counts other accounts than the next page's
+  (only full, features and leftout have a saved Custom selection: on the other four the first read saves TASK-14's "Cash & debts" one)
 
     uv run python tests/gate_dbs.py /tmp/some-dir        # writes full.db, nocaps.db, empty.db, ... there
 """
@@ -55,7 +57,7 @@ from pngtools import logo_png, make_png  # noqa: E402
 
 from hermes_finance import auth, config, db, insights, manual, photos, prefs, usage, valuation  # noqa: E402
 
-KINDS = ("full", "nocaps", "empty", "history-empty", "onepoint", "features")
+KINDS = ("full", "nocaps", "empty", "history-empty", "onepoint", "features", "leftout")
 
 
 def _valued(conn, account_id: int, value: float, source: str, miles: int | None, day: date, follow: bool,
@@ -549,8 +551,22 @@ def build_features(path: Path, today: date | None = None, synced_loans: bool = T
     conn.close()
 
 
+HIDDEN = "acc_usb_cc"       # leftout's card hidden everywhere: a balance history, and spending this month
+LEFT_OUT = "acc_chase_cc"   # ... and its card left out of two sections, which then differ from Spending on purpose
+LEFT_OUT_OF = ("budgets", "transactions")
+
+
+def build_leftout(path: Path, today: date | None = None) -> None:
+    """Issue #47: `features` with one account hidden everywhere and another left out of Budgets and the Transactions list."""
+    from hermes_finance import visibility
+    build_features(path, today)
+    conn = db.connect(path)
+    visibility.change(conn, hide=[HIDDEN], leave_out={s: [LEFT_OUT] for s in LEFT_OUT_OF})
+    conn.close()
+
+
 BUILDERS = {"full": build_full, "nocaps": build_nocaps, "empty": build_empty, "history-empty": build_history_empty,
-            "onepoint": build_onepoint, "features": build_features, "signin": build_signin,
+            "onepoint": build_onepoint, "features": build_features, "leftout": build_leftout, "signin": build_signin,
             "signin-setup": build_signin_setup}
 AUTH_KINDS = ("signin", "signin-setup")
 

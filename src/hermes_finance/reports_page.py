@@ -39,7 +39,8 @@ def _window(conn: sqlite3.Connection, params: dict[str, str], today: date) -> tu
         if month or since or until:
             raise api.ApiError("window can't be combined with month, since or until")
         end = today.isoformat()
-        first = conn.execute("SELECT MIN(v.date) FROM v_transactions v WHERE v.date <= ?", (end,)).fetchone()[0]
+        first = conn.execute(f"SELECT MIN(v.date) FROM v_transactions v WHERE v.date <= ? "
+                             f"AND {insights.counts_sql(conn, 'spending')}", (end,)).fetchone()[0]
         return reads.Period("range", first or end, end), True
     if month is not None and (since or until):
         raise api.ApiError("month can't be combined with since or until")
