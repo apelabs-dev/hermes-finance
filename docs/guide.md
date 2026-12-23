@@ -747,7 +747,8 @@ The Reports pages are drawn from one module, `src/hermes_finance/reports.py`, on
   sustained change can update it. A much larger or smaller amount counts as your new pay once two paydays in a row bring
   about the same. When your paydays keep to no fixed weekday or day of the month, as with most twice-a-month pay, and each
   one brings a single deposit, every check counts. Forecast flags the latest one if it's far from the usual, or if your
-  pay changed and the dates could also be every-two-weeks pay with that check late. A deposit from that merchant close
+  pay changed and the dates could also be every-two-weeks pay with that check late. It allows for checks moved by
+  weekends and by bank holidays in the US, the euro area and the UK. A deposit from that merchant close
   to payday that isn't clearly the regular check (much larger, much smaller, or two that both fit) might be a bonus or
   your pay. Close means from two days before payday to a
   week after, or four days after for weekly pay. Unless you're paid weekly, one of at least half the usual pay also

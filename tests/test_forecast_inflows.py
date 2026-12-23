@@ -295,6 +295,35 @@ def test_a_friday_check_posting_on_monday_keeps_the_friday_payday(books, before,
     assert _events(result, "paycheck") == [("2026-10-09", 1300), ("2026-10-23", 1300), ("2026-11-06", 1300)]
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+@pytest.mark.parametrize(("days", "changed", "today", "due", "pay"), [
+    # The 1st and 15th, or the next business day: Sep 1 was a Sunday and Sep 2 Labor Day.
+    (["2024-09-03", "2024-09-16", "2024-10-01", "2024-10-15", "2024-11-01"], 2, "2024-11-12", ["2024-11-15", "2024-11-29"], 910),
+    # The 16th and the last day, or the business day before: Feb 16 was Presidents' Day.
+    (["2026-01-16", "2026-01-30", "2026-02-13", "2026-02-27", "2026-03-16"], 2, "2026-03-27", ["2026-03-30", "2026-04-13"], 910),
+    # The 5th and 19th in the euro area: Apr 5 was Easter Sunday.
+    (["2026-04-07", "2026-04-20", "2026-05-05", "2026-05-19", "2026-06-05"], 1, "2026-06-16", ["2026-06-19", "2026-07-03"], 1300),
+    # The 5th and 20th in the UK: Apr 20 was Easter Sunday and May 5 a bank holiday.
+    (["2025-04-22", "2025-05-06", "2025-05-20", "2025-06-05", "2025-06-20"], 1, "2025-07-01", ["2025-07-04", "2025-07-18"], 1300),
+])
+def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days, changed, today, due, pay, by_hand):
+    key = _paid_on(books, days, [1300] * (5 - changed) + [910] * changed)
+    if by_hand:
+        api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
+    result = reports.forecast(books, date.fromisoformat(today), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [(d, pay) for d in due]
+
+
+def test_bank_holidays():
+    def closed(year):
+        return {f"{d:%m-%d}" for d in reports._bank_holidays(year)}
+    # Good Friday and Easter Monday, the US and UK Mondays, Thanksgiving. July 4 was a Saturday, which US banks don't make up.
+    assert closed(2026) == {"01-01", "01-19", "02-16", "04-03", "04-06", "05-01", "05-04", "05-25", "06-19", "08-31", "09-07",
+                            "10-12", "11-11", "11-26", "12-25", "12-28"}
+    assert {"11-23", "04-14", "04-17"} <= closed(2028) and "11-30" not in closed(2028)   # November begins on a Wednesday
+    assert {"12-27", "12-28", "07-05"} <= closed(2027)                                   # Christmas on a weekend, July 4 on a Sunday
+
+
 @pytest.mark.parametrize(("amounts", "pay", "flagged"), [
     ([1300] * 3 + [910] * 2, 910, True), ([1300] * 4 + [910], 1300, True), ([1300] * 5, 1300, False)])
 def test_a_changed_check_whose_date_fits_two_schedules_is_flagged(books, amounts, pay, flagged):

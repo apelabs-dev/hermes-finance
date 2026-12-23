@@ -28,6 +28,7 @@ refund negative; income is the opposite sign and is reported as a positive amoun
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -836,12 +837,43 @@ def _may_be_pay(due: date, day: date, amount: float, usual: float, step: int, to
     return step >= 14 and -4 <= off < 0 and amount >= usual / 2
 
 
+@functools.cache
+def _bank_holidays(year: int) -> frozenset[date]:
+    """Weekdays when banks close in the US, the euro area or the UK: one list, since a feed doesn't say where pay comes from."""
+    day = timedelta(days=1)
+
+    def nth(month: int, weekday: int, week: int) -> date:   # week 0 is the last one of the month before
+        first = date(year, month, 1)
+        return first + ((weekday - first.weekday()) % 7 + 7 * (week - 1)) * day
+
+    closed: set[date] = set()
+    for month, dom in ((1, 1), (5, 1), (6, 19), (7, 4), (11, 11), (12, 25), (12, 26)):
+        due = date(year, month, dom)
+        if due.weekday() == 5 and month in (6, 7, 11):   # US banks don't make up a Saturday holiday
+            continue
+        while due.weekday() >= 5 or due in closed:
+            due += day
+        closed.add(due)
+    # Easter Sunday, by the anonymous Gregorian algorithm.
+    a, b, c = year % 19, year // 100, year % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    n = h + k - 7 * ((a + 11 * h + 22 * k) // 451) + 114
+    easter = date(year, n // 31, n % 31 + 1)
+    mondays = ((1, 3), (2, 3), (5, 1), (6, 0), (9, 0), (9, 1), (10, 2))
+    return frozenset(closed | {easter - 2 * day, easter + day, nth(11, 3, 4)} | {nth(m, 0, week) for m, week in mondays})
+
+
 def _fits_twice_a_month(days: list[date]) -> bool:
-    """Whether two days of the month, moved off weekends either way, explain every check."""
+    """Whether two days of the month, moved off weekends and bank holidays either way, explain every check."""
     could = []
     for day in days:
-        weekend = {4: (1, 2), 0: (-2, -1)}.get(day.weekday(), ())
-        due = [day, *(day + timedelta(days=n) for n in weekend)]
+        due = [day]
+        for step in (timedelta(days=-1), timedelta(days=1)):
+            near = day + step
+            while near.weekday() >= 5 or near in _bank_holidays(near.year):
+                due.append(near)
+                near += step
         # The last day of a short month also stands for the 29th, 30th and 31st.
         could.append({n for d in due for n in ([d.day] if (d + timedelta(days=1)).day > 1 else range(d.day, 32))})
     return any(all(first in c or first + gap in c for c in could)
