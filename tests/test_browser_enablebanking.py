@@ -466,6 +466,22 @@ def test_start_again_after_a_failure_says_what_to_do_at_the_bank_first(site, bro
     assert site.app.enablebanking.current().status == "waiting"
 
 
+def test_a_used_address_of_a_failed_sign_in_still_says_what_to_do_at_the_bank(site, browser, bank):  # noqa: F811
+    steps_sheet(browser, site)
+    own, attempt = address(bank), site.app.enablebanking.current()
+    browser.js(f"{BENT}(null)")                    # the page's next look at the attempt never comes
+    bank.hashes, bank.delete_fails = [], True
+    come_back(bank)
+    assert attempt.over.wait(5) and attempt.status == "failed"
+    paste(browser, own)
+    wait_error(browser, "This address was already used.")
+    asked = len(bank.calls)
+    click(browser, "Start again")
+    wait_error(browser, STILL_OPEN)
+    browser.settled()
+    assert site.app.enablebanking.current() is None and len(bank.calls) == asked
+
+
 def test_start_again_after_it_worked_shows_it_as_connected(site, browser, bank):  # noqa: F811
     attempt = used_up(browser, site, bank)
     come_back(bank)
@@ -681,12 +697,12 @@ def test_disconnect(site, browser, bank, kind):  # noqa: F811
     click(browser, "Disconnect", ".eb-menu")
     s = sheet(browser, "Disconnect Example Bank?")
     assert "Its 2 accounts stop counting in your totals. Their history stays here." in s["text"]
-    assert ("The app also asks the bank to close its access." in s["text"]) == (kind != "manual")
+    assert ("The app also asks Enable Banking to close its access at the bank." in s["text"]) == (kind != "manual")
     assert ("end the consent on the bank’s website or app" in s["text"]) == (kind == "manual")
     assert ("The app has no stored session ID for this connection" in s["text"]) == (kind == "manual")
     assert browser.js("document.activeElement.textContent") == "Cancel"
     click(browser, "Disconnect")
-    wait_toast(browser, {"closed": "The app's access is also closed at the bank.", "manual": "End the consent on the bank's website or app too.",
+    wait_toast(browser, {"closed": "Enable Banking closed the app's access.", "manual": "End the consent on the bank's website or app too.",
                          "failed": "Disconnected here, but the bank didn't confirm."}[kind])
     wait(browser, "((rows) => rows.length > 0 && rows.every((r) => r.classList.contains('removed')))"
                   "([...document.querySelectorAll('.eb-conn')])")            # none while the page is being drawn again
@@ -729,13 +745,18 @@ def test_a_sign_in_still_being_saved_is_told_until_ok_on_a_phone(site, browser, 
     assert problems(browser) == []
 
 
-def test_an_ordinary_disconnect_message_leaves_by_itself(site, browser, bank):  # noqa: F811
+def test_an_ordinary_disconnect_message_stays_until_ok(site, browser, bank):  # noqa: F811
     connection(site)
     open_page(browser, site, 360)
-    browser.js("(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 6000 ? 600 : ms, ...a); return 1; })()")
+    # A toast that leaves by itself does so after 6 seconds: here at once.
+    browser.js("(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 6000 ? 0 : ms, ...a); return 1; })()")
     browser.js("(document.querySelector('.eb-more').click(), 1)")
     click(browser, "Disconnect", ".eb-menu")
     sheet(browser, "Disconnect Example Bank?")
     click(browser, "Disconnect")
-    wait_toast(browser, "The app's access is also closed at the bank.")
+    says = "Enable Banking closed the app's access. Check the bank's website or app to make sure the consent ended there too."
+    wait_toast(browser, says)
+    browser.settled()
+    assert says in browser.js(TOAST)
+    click(browser, "OK", "#toast")
     wait(browser, f"{TOAST} === ''")

@@ -507,7 +507,7 @@ def test_disconnect_keeps_the_history_stops_counting_and_closes_the_session(app,
     item = connected(app, bank, conn)
     assert reads.networth(conn, TODAY)["assets"] == 100
     status, out = call(app, "POST", "/disconnect", {"item_id": item})
-    assert status == 200 and out["at_bank"] == "closed" and "also closed at the bank" in out["message"]
+    assert status == 200 and out["at_bank"] == "closed" and "Check the bank's website or app" in out["message"]
     assert bank.deleted() == bank.session_ids and rows(conn, "SELECT closed_at IS NOT NULL FROM ais_sessions") == [(1,)]
     assert rows(conn, "SELECT removed_at IS NOT NULL FROM items") == [(1,)] and eb.items(conn) == []
     assert rows(conn, "SELECT transaction_id FROM transactions") == [("t1",)]
@@ -1013,7 +1013,8 @@ def test_disconnect_after_a_finished_renewal_says_closed(app, bank, conn):
     item = connected(app, bank, conn)
     assert paste(app, trip_for(app, item, "renew"), address(bank))[0] == 200
     assert call(app, "POST", "/disconnect", {"item_id": item})[1] == {"bank": "Example Bank", "at_bank": "closed", "message": (
-        "Disconnected Example Bank. The app's access is also closed at the bank.")}
+        "Disconnected Example Bank. Enable Banking closed the app's access. Check the bank's website or app to make sure the "
+        "consent ended there too.")}
     assert len(bank.session_ids) == 2 and sorted(bank.closed) == sorted(bank.session_ids)
 
 

@@ -517,7 +517,9 @@ class Connector:
         out["message"] = {
             "saving": f"Disconnected {out['bank']} here. A sign-in at this bank was still being saved, so the app's access "
                       "may still be open. Check the bank's website or app, and end any consent you find there.",
-            "closed": f"Disconnected {out['bank']}. The app's access is also closed at the bank.",
+            # Enable Banking ends the consent at the bank only "if possible", and doesn't say whether it did.
+            "closed": f"Disconnected {out['bank']}. Enable Banking closed the app's access. Check the bank's website or "
+                      "app to make sure the consent ended there too.",
             "manual": f"Disconnected {out['bank']} here. End the consent on the bank's website or app too.",
             "failed": "Disconnected here, but the bank didn't confirm. End the consent on the bank's website or app.",
         }[out["at_bank"]]

@@ -604,7 +604,7 @@
         closeModal();
         X.loadCounts();
         X.refresh();
-        toast(out.message, out.at_bank === 'closed' ? [] : [{label: 'OK', onclick: hideToast}], out.at_bank === 'closed' ? {timeout: 6000} : {});
+        toast(out.message, [{label: 'OK', onclick: hideToast}]);      // it always says what to check at the bank
       } catch (e) {
         error.textContent = e.message;
         go.disabled = false;
@@ -614,7 +614,7 @@
     sheet([head(`Disconnect ${name}?`),
       h('p', {}, n === 1 ? 'Its account stops counting in your totals. Its history stays here.'
         : `Its ${n ? `${n} ` : ''}accounts stop counting in your totals. Their history stays here.`),
-      it.closes_at_bank ? h('p', {}, 'The app also asks the bank to close its access.')
+      it.closes_at_bank ? h('p', {}, 'The app also asks Enable Banking to close its access at the bank.')
         : h('div', {class: 'eb-warnbox'}, icon('alert'), h('span', {}, 'The app has no stored session ID for this connection, so it can’t close its access at the bank. '
           + 'After you disconnect, end the consent on the bank’s website or app.')),
       error, h('div', {class: 'row'}, go, cancel)], {narrow: true, focus: cancel});

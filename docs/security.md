@@ -31,9 +31,9 @@ protection.
   never saves either to disk. They are still in the browser's address bar and in the address you paste, and the command
   line prints the address of the bank's page on purpose. The id that closes a consent is stored in the database, is never
   shown, reads as empty through `finance query`, and is taken out of a downloaded backup.
-- **A renewed or disconnected consent** may stay open at the bank until it expires, the bank ends it, or a close is
-  confirmed. Renewing adds a new one and leaves the old one. Disconnecting asks the bank to close them all. When it
-  doesn't confirm, or when a sign-in at the same bank was still being saved, the app tells you to check at the bank.
+- **A renewed or disconnected consent** may stay open at the bank until it expires or the bank ends it. Renewing
+  adds a new one and leaves the old one. Disconnecting asks Enable Banking to close them all. It ends them at the bank
+  if it can, but doesn't say whether it did, so the app always tells you to check at the bank.
 - **Nothing secret is printed or logged.** Output and logs pass through a redactor that removes the Plaid secret,
   every loaded access token, and anything shaped like a Plaid access or public token. Plaid request and response
   bodies are never logged.
