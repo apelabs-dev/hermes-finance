@@ -842,8 +842,14 @@ def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[
     if cadence in billcal.STEP_MONTHS:
         fixed = insights._month_anchor([d for d, _ in regular]) is not None
     else:
-        slots = [d.toordinal() % insights.NOMINAL_DAYS[cadence] for d, _ in regular]
-        fixed = max(map(slots.count, slots)) >= insights.CORE_MIN_SHARE * len(slots)
+        step = insights.NOMINAL_DAYS[cadence]
+        slots = [d.toordinal() % step for d, _ in history]
+        usual_slot = max(slots, key=slots.count)
+        fixed = slots.count(usual_slot) >= insights.CORE_MIN_SHARE * len(slots)
+        # In a short history, most twice-a-month checks can share a weekday by chance. Checks paid every two weeks nearly
+        # all come within three days before it to two after: a holiday or a weekend moves pay no further.
+        if cadence == "biweekly":
+            fixed = fixed and sum((s - usual_slot + 3) % step <= 5 for s in slots) >= .85 * len(slots)
     gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
     return (not fixed and min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1
             and insights._stable([a for _, a in history]))
@@ -943,8 +949,8 @@ def detected_paychecks(conn: sqlite3.Connection, today: date,
         regular = history
         cadence = _paycheck_cadence(history)
         if mode is not False:
-            needs_core = (mode is True or cadence not in PAYCHECK_CADENCES
-                          or not insights._stable([a for _, a in history]))
+            # Leaving out outliers never needs more history than the suggested paycheck does.
+            needs_core = cadence not in PAYCHECK_CADENCES or not insights._stable([a for _, a in history])
             # Use the regular checks to find the schedule; an amount change alone need not change the schedule.
             core = insights._detect(history, min_core=3)
             if (core and core[0] in PAYCHECK_CADENCES and (needs_core or len(core[2]) < len(history))

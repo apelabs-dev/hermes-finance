@@ -273,6 +273,28 @@ def test_twice_a_month_pay_changes_count_once_each(books, first, changed, pay):
     assert _reviewed(result, key) == (days[-1] if changed == [1690] else None)   # one larger check could be a bonus
 
 
+@pytest.mark.parametrize(("first", "before", "changed", "pay"), [
+    (0, 5, [910] * 2, 910), (2, 3, [910] * 2, 910), (1, 4, [1690] * 2, 1690), (2, 3, [910], 1300), (0, 5, [1690], 1300),
+])
+@pytest.mark.parametrize("after", [1, 10])
+def test_twice_a_month_pay_changes_count_with_only_a_few_checks(books, first, before, changed, pay, after):
+    days = TWICE_A_MONTH[first:first + before + len(changed)]
+    key = _paid_on(books, days, [1300] * before + changed)
+    result = reports.forecast(books, date.fromisoformat(days[-1]) + timedelta(days=after), 30, paychecks={key: "add"})
+    assert [a for _, a in _events(result, "paycheck")] == [pay] * 2 and result["expected"]["in"] == 2 * pay
+
+
+@pytest.mark.parametrize("amounts", [[1300, 910, 910], [1300, 1690, 1690], [1300] * 3])
+def test_a_source_added_by_hand_needs_no_more_history_than_a_suggested_one(books, amounts):
+    key = _payroll(books, amounts, first=date(2026, 10, 16))
+    today = date(2026, 11, 14)
+    suggested = _events(reports.forecast(books, today, paychecks={key: "add"}), "paycheck")
+    assert suggested == [("2026-11-27", amounts[-1]), ("2026-12-11", amounts[-1])]
+    for exclude_outliers in (True, False):
+        api.save_settings(books, {"reports_paycheck_overrides": {key: exclude_outliers}})
+        assert _events(reports.forecast(books, today), "paycheck") == suggested
+
+
 def test_steady_twice_a_month_pay_never_adds_an_extra_paycheck(books):
     key = _paid_on(books, TWICE_A_MONTH[:11], [1300] * 11)
     result = reports.forecast(books, date(2026, 6, 25), 30, paychecks={key: "add"})
