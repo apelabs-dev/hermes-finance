@@ -503,6 +503,9 @@
   const nameOf = (it) => it.connection_label || it.institution_name;
   const dayOf = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
+  // Within SOON_DAYS the year says nothing, and in late December it pushed the row onto a third line.
+  const soonDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(document.documentElement.dataset.locale || 'en-US', {month: 'short', day: 'numeric'});
+
   const isPast = (it) => Boolean(it.consent_until) && new Date(it.consent_until) <= new Date();
   const untilText = (it) => (it.consent_until ? `Consent ${isPast(it) ? 'ended' : 'until'} ${fmtDate(dayOf(it.consent_until))}` : null);
 
@@ -512,7 +515,7 @@
     const until = it.consent_until ? dayOf(it.consent_until) : null;
     if (it.status === 'login_required' || isPast(it)) return {tone: 'bad', ended: true, text: 'Consent ended'};
     const left = until ? daysFrom(until, todayISO()) : null;
-    if (left != null && left <= SOON_DAYS) return {tone: 'warn', renew: true, text: left < 1 ? 'Consent ends today' : `Renew by ${fmtDate(until)}`};
+    if (left != null && left <= SOON_DAYS) return {tone: 'warn', renew: true, text: left < 1 ? 'Consent ends today' : `Renew by ${soonDay(until)}`};
     if (it.error_message) return {tone: 'warn', bad: true, text: it.error_message};
     return {text: `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`};
   }

@@ -10,7 +10,7 @@ import os
 import re
 import socket
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import pytest
@@ -22,6 +22,7 @@ from hermes_finance import enablebanking as eb
 from pngtools import make_png
 from test_enablebanking_connect import (BRAND, CODE, PNG, STILL_SAVING, Held, address, bank, in_background,  # noqa: F401
                                         never_closes)                                 # (bank is a fixture)
+from test_task22f_sync_ui import CLOCK
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
 
@@ -598,7 +599,7 @@ def test_the_row_says_when_consent_ends(site, browser):
     open_page(browser, site)
     rows = {r["name"]: r for r in browser.js(ROWS)}
     assert rows["Alpha Bank"]["text"] .startswith("Synced ")
-    assert re.fullmatch(r"Renew by [A-Z][a-z]{2} \d+(, \d{4})?", rows["Beta Bank"]["text"])
+    assert re.fullmatch(r"Renew by [A-Z][a-z]{2} \d+", rows["Beta Bank"]["text"])
     assert rows["Gamma Bank"]["text"] == "Consent ended"
     says = browser.js("""[...document.querySelectorAll('.eb-more')].filter((b) => b.getAttribute('aria-label').includes('Gamma')).map((b) => { b.click();
       const t = document.querySelector('.eb-about').innerText; b.click(); return t; })""")
@@ -607,6 +608,22 @@ def test_the_row_says_when_consent_ends(site, browser):
     assert {n: (r["buttons"][-1], r["dot"]) for n, r in rows.items()} == {
         "Alpha Bank": ("Update", "ok"), "Beta Bank": ("Renew", "ok"), "Gamma Bank": ("Renew", "bad"), "Delta Bank": ("Update", "bad")}
     assert "enablebanking connect" not in browser.js("document.body.innerText")
+
+
+def test_a_renewal_just_after_new_year_stays_on_one_line(site, browser):
+    """In late December the day to renew by is next year's. With the year in it, the line wrapped at 1200 px (Nightly
+    51265195764, the first one less than nine days from January)."""
+    year = date.today().year
+    noon = round(datetime(year, 12, 28, 12).timestamp() * 1000)
+    ident = browser.call("Page.addScriptToEvaluateOnNewDocument", source=CLOCK % noon)["identifier"]
+    try:
+        connection(site, "Beta Bank", until=f"{year + 1}-01-05T12:00:00+00:00")
+        open_page(browser, site, 1200)
+        lines = browser.js("""(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#page .eb-conn .grow > span:last-child'));
+          return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size; })()""")
+        assert ([r["text"] for r in browser.js(ROWS)], lines) == (["Renew by Jan 5"], 1)
+    finally:
+        browser.call("Page.removeScriptToEvaluateOnNewDocument", identifier=ident)
 
 
 @pytest.mark.parametrize("width", [360, 390, 1200, 1280, 1440])
