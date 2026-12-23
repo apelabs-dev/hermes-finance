@@ -868,8 +868,9 @@ def _bank_holidays(year: int) -> frozenset[date]:
 
 
 def _odd_twice_a_month(days: list[date]) -> int:
-    """How many checks don't fit the best two days of the month, moved off weekends and bank holidays either way. Each of
-    those must be explained by one more day off, since the list can't cover every place; if none can, all count as odd."""
+    """How many checks don't fit the best two days of the month, one check for each payday, moved off weekends and bank
+    holidays either way. Each of those must be explained by one more day off, since the list can't cover every place; if none
+    can, all count as odd."""
     could = []
     for day in days:
         listed, more = {day}, set()
@@ -880,16 +881,25 @@ def _odd_twice_a_month(days: list[date]) -> int:
                     reach = more
                 reach.add(near)
                 near += step
-        # The last day of a short month also stands for the 29th, 30th and 31st.
-        could.append([{n for d in due for n in ([d.day] if (d + timedelta(days=1)).day > 1 else range(d.day, 32))}
-                      for due in (listed, more)])
+        could.append((sorted(listed), sorted(more)))
+
+    def on(due: date, pair: tuple[int, int]) -> bool:   # a short month's last day also stands for the 29th, 30th and 31st
+        return due.day in pair or (due + timedelta(days=1)).day == 1 and pair[1] > due.day
+
     fits = []
     for gap in range(13, 18):
         for first in range(1, 32 - gap):
-            pair = {first, first + gap}
-            odd = [more for listed, more in could if not pair & listed]
-            if all(pair & more for more in odd):
-                fits.append(len(odd))
+            pair, last, odd = (first, first + gap), date.min, 0
+            for listed, more in could:
+                due = next((d for d in listed if d > last and on(d, pair)), None)
+                if due is None:
+                    odd += 1
+                    due = next((d for d in more if d > last and on(d, pair)), None)
+                if due is None:
+                    break
+                last = due
+            else:
+                fits.append(odd)
     return min(fits, default=len(days))
 
 
@@ -898,28 +908,30 @@ def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[
     """Pay on no fixed schedule (twice a month, or a day of the month that weekends move) with one deposit each time, so
     there's no extra to leave out and no expected payday to hold a changed check against: every check counts. Also
     whether the dates could be pay every two weeks with the last check late, which would make the next payday sooner."""
-    unsure = False
+    unsure, odd = False, len(history)
     if cadence in billcal.STEP_MONTHS:
         fixed = insights._month_anchor([d for d, _ in regular]) is not None
     else:
         step = insights.NOMINAL_DAYS[cadence]
         slots = [d.toordinal() % step for d, _ in history]
         usual_slot = max(slots, key=slots.count)
-        fixed = slots.count(usual_slot) >= insights.CORE_MIN_SHARE * len(slots)
-        # In a short history, most twice-a-month checks can share a weekday by chance. Checks paid every two weeks nearly
-        # all come within three days before it to two after: a holiday or a weekend moves pay no further.
-        if cadence == "biweekly":
+        off = sum(s != usual_slot for s in slots)
+        fixed = len(slots) - off >= insights.CORE_MIN_SHARE * len(slots)
+        if cadence == "biweekly" and off:
+            # In a short history, most twice-a-month checks can share a weekday by chance, and Friday pay that posts on
+            # Monday looks the same. The schedule that leaves fewer checks to explain wins: off their weekday, or off their
+            # days of the month. On a tie, it's the weekday. Checks paid every two weeks nearly all come within three days
+            # before it to two after: a holiday or a weekend moves pay no further, and only a late check takes three.
             near = [(s - usual_slot + 3) % step for s in slots]
-            if fixed and sum(n <= 5 for n in near) < .85 * len(slots):
-                # Friday pay can post on Monday, and twice-a-month pay can look like that. The schedule that leaves fewer
-                # checks to explain wins: off their weekday, or off their days of the month. On a tie, it's the weekday.
-                late, off = max(near) <= 6, sum(s != usual_slot for s in slots)
-                odd = _odd_twice_a_month([d for d, _ in history]) if late else 0
-                fixed = late and off <= odd
-                unsure = late and odd <= off and slots[-1] != usual_slot
+            late = max(near) <= 6
+            odd = _odd_twice_a_month([d for d, _ in history])
+            fixed = fixed and off <= odd and (late or sum(n <= 5 for n in near) >= .85 * len(slots))
+            unsure = late and odd <= off and slots[-1] != usual_slot
+    # Twice-a-month paydays can be eleven days apart: Feb 22, then Mar 7 moved off a weekend to Mar 5. Checks closer than
+    # usual count only if each fits its own payday. Otherwise one of them could be an extra.
     gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
-    each = (not fixed and min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1
-            and insights._stable([a for _, a in history]))
+    apart = min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1 or odd < len(history)
+    each = not fixed and apart and insights._stable([a for _, a in history])
     return each, (each or fixed) and unsure and len(regular) < len(history)
 
 

@@ -322,6 +322,42 @@ def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days,
     assert _events(result, "paycheck") == [(d, pay) for d in due]
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+@pytest.mark.parametrize(("days", "changed", "today", "due", "pay"), [
+    # The 3rd and 17th in Northern Ireland, or the business day before: Mar 17 was St Patrick's Day, so pay came 11 days
+    # after Mar 3.
+    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-04", ["2025-04-17", "2025-05-01"], 910),
+    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-15", ["2025-04-17", "2025-05-01"], 910),
+    # No holiday, only weekends: the 15th and the last day (Feb 15, then Feb 26), and the 7th and 22nd (Feb 22, then Mar 5).
+    (["2026-12-15", "2026-12-31", "2027-01-15", "2027-01-29", "2027-02-15", "2027-02-26", "2027-03-15"], 1, "2027-03-25",
+     ["2027-03-29", "2027-04-12"], 1300),
+    (["2026-12-22", "2027-01-07", "2027-01-22", "2027-02-05", "2027-02-22", "2027-03-05", "2027-03-22"], 2, "2027-04-01",
+     ["2027-04-05", "2027-04-19"], 910),
+])
+def test_twice_a_month_paydays_eleven_days_apart_are_both_paychecks(books, days, changed, today, due, pay, by_hand):
+    key = _paid_on(books, days, [1300] * (len(days) - changed) + [910] * changed)
+    if by_hand:
+        api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
+    result = reports.forecast(books, date.fromisoformat(today), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [(d, pay) for d in due]   # and no payday shown as overdue
+
+
+def test_twice_a_month_checks_that_share_a_weekday_by_chance_keep_two_checks(books):
+    """The 2nd and 17th, or the next business day, when Presidents' Day moved one: all five within two days of a Monday."""
+    key = _paid_on(books, ["2025-02-03", "2025-02-18", "2025-03-03", "2025-03-17", "2025-04-02"], [1300] * 3 + [910] * 2)
+    result = reports.forecast(books, date(2025, 4, 13), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2025-04-16", 910), ("2025-04-30", 910)]
+
+
+@pytest.mark.parametrize("extra", ["2026-06-16", "2026-06-17", "2026-06-23", "2026-06-24"])
+def test_an_extra_close_to_a_twice_a_month_check_is_not_a_paycheck(books, extra):
+    """The 1st and 15th: a credit 1, 2, 8 or 9 days after a check has no payday of its own, so it isn't one."""
+    days = ["2026-04-01", "2026-04-15", "2026-05-01", "2026-05-15", "2026-06-01", "2026-06-15"]
+    key = _paid_on(books, [*days, extra], [1300] * 6 + [910])
+    result = reports.forecast(books, date.fromisoformat(extra) + timedelta(days=1), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2026-06-29", 1300), ("2026-07-13", 1300)]
+
+
 def test_bank_holidays():
     def closed(year):
         return {f"{d:%m-%d}" for d in reports._bank_holidays(year)}
