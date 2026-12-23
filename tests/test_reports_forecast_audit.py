@@ -77,10 +77,10 @@ def test_late_paycheck_is_counted_once_today_like_a_late_bill(demo):
     flagged overdue, and its later cycles come from the window; the missed cycles are not one deposit each."""
     today = date(2026, 11, 26)
     src, = reports.detected_paychecks(demo, today)["sources"]
-    assert src["next_expected"] == "2026-11-24"
-    f = reports.forecast(demo, today, 14, paychecks=[PAYCHECK])
+    assert (src["cadence_label"], src["next_expected"]) == ("twice a month", "2026-11-25")   # the 10th and the 25th
+    f = reports.forecast(demo, today, 15, paychecks=[PAYCHECK])
     assert [(e["date"], e["amount"], e["overdue"]) for e in f["events"] if e["kind"] == "paycheck"] == [
-        ("2026-11-26", 2353.10, True), ("2026-12-08", 2353.10, False)]
+        ("2026-11-26", 2353.10, True), ("2026-12-10", 2353.10, False)]
     assert f["expected"]["in"] == 4706.20
 
 
@@ -150,7 +150,7 @@ def test_demo_events_rates_and_daily_balances_reconcile_at_30_60_90_days(demo):
         assert sorted((e["label"], e["date"], e["amount"]) for e in f["events"] if e["amount"] < 0) == sorted(
             (label, as_day(i), amt) for label, i, amt in bills)
         assert [(e["label"], e["date"]) for e in f["events"] if e["overdue"]] == [("GEICO", as_day(0))]
-        paydays = range(9, days, 14)  # Nov 10 + 14 = Nov 24, then every 14 days
+        paydays = [i for i in (10, 25, 40, 56, 71, 87) if i < days]  # the 10th and the 25th, weekends included
         assert [(e["date"], e["amount"]) for e in f["events"] if e["kind"] == "paycheck"] == [
             (as_day(i), 2353.10) for i in paydays]
         money_in, bills_total = round(len(paydays) * 2353.10, 2), -sum(amt for _, _, amt in bills)

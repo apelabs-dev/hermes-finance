@@ -320,18 +320,120 @@ def test_bad_query_strings_are_400(app, path):
     assert _get(app, path)[0] == 400
 
 
-def test_the_two_settings_are_dashboard_writable(app, books):
+def test_forecast_settings_are_dashboard_writable(app, books):
     key = reports.detected_paychecks(books, TODAY)["sources"][0]["key"]
     status, d = _post(app, "/api/settings", {"reports_paychecks": {key: "add"}})
     assert status == 200 and d["reports_paychecks"] == {key: "add"}
     status, d = _post(app, "/api/settings", {"reports_forecast_accounts": ["acc_chk", "acc_sav", "acc_loan"]})
     assert status == 200 and d["reports_forecast_accounts"] == ["acc_chk", "acc_sav"]
     assert d["reports_accounts_dropped"] == ["acc_loan"]
-    assert api.SETTING_KEYS[-2:] == ("reports_paychecks", "reports_forecast_accounts")
+    status, d = _post(app, "/api/settings", {"reports_paycheck_overrides": {key: False}})
+    assert status == 200 and d["reports_paycheck_overrides"] == {key: False}
+    planned = {"label": "Test inflow", "date": "2026-11-20", "amount": "15.00", "account_id": "acc_chk"}
+    status, d = _post(app, "/api/settings", {"reports_planned_inflows": [planned]})
+    assert status == 200 and d["reports_planned_inflows"][0]["amount"] == 15.0
     status, d = _post(app, "/api/settings", {"reports_paychecks": {key: " add"}})
     assert status == 400 and d["field"] == "reports_paychecks"
     status, d = _post(app, "/api/settings", {"reports_forecast_accounts": ["a"] * (reports.MAX_FORECAST_ACCOUNTS + 1)})
     assert status == 400 and d["field"] == "reports_forecast_accounts"
+
+
+@pytest.mark.parametrize("setting,first,second", [
+    ("reports_planned_inflows",
+     [{"label": "First plan", "date": "2026-11-20", "amount": 15, "account_id": "acc_chk"}],
+     [{"label": "Second plan", "date": "2026-11-21", "amount": 25, "account_id": "acc_chk"}]),
+    ("reports_paycheck_overrides", {"acc_chk|USD|first employer": True}, {"acc_chk|USD|second employer": False}),
+])
+def test_forecast_save_rejects_a_stale_settings_snapshot(app, books, setting, first, second):
+    path = "/api/settings"
+    status, current = _get(app, path)
+    assert status == 200
+    snapshot = {setting: current[setting]}
+    status, saved = _post(app, path, {setting: first, "settings_snapshot": snapshot})
+    assert status == 200, saved
+    status, rejected = _post(app, path, {setting: second, "settings_snapshot": snapshot})
+    assert status == 409 and "try again" in rejected["error"].lower()
+    assert _get(app, path)[1][setting] == saved[setting]
+
+
+@pytest.mark.parametrize("write_answers", [True, False])
+def test_paycheck_save_checks_the_other_collection_without_replacing_it(app, write_answers):
+    path = "/api/settings"
+    answers, overrides = "reports_paychecks", "reports_paycheck_overrides"
+    key = "acc_chk|USD|workshop payroll"
+    write, sibling = (answers, overrides) if write_answers else (overrides, answers)
+    values = {answers: {key: "add"}, overrides: {key: False}}
+    snapshot = {answers: {}, overrides: {}}
+    assert _post(app, path, {sibling: values[sibling]})[0] == 200
+
+    payload = {write: values[write], "settings_snapshot": snapshot}
+    status, result = _post(app, path, payload)
+    assert status == 409, result
+    assert _get(app, path)[1][write] == {}
+
+    snapshot[sibling] = values[sibling]
+    status, result = _post(app, path, payload)
+    assert status == 200, result
+    assert result[write] == values[write] and result[sibling] == values[sibling]
+
+
+def test_forecast_save_rejects_a_source_changed_back_after_snapshot(app):
+    path = "/api/settings"
+    overrides, versions = reports.PAYCHECK_OVERRIDES_SETTING, reports.PAYCHECK_VERSIONS_SETTING
+    _, current = _get(app, path)
+    snapshot = {key: current[key] for key in (overrides, versions)}
+    key = "account|USD|example workshop"
+    assert _post(app, path, {overrides: {key: True}})[0] == 200
+    assert _post(app, path, {overrides: {}})[0] == 200
+    status, _ = _post(app, path, {overrides: {key: False}, "settings_snapshot": snapshot})
+    assert status == 409
+    _, after = _get(app, path)
+    assert after[overrides] == snapshot[overrides]
+    assert after[versions]["sources"][key] > snapshot[versions]["floor"]
+    assert _post(app, path, {versions: snapshot[versions]})[0] == 400
+
+
+@pytest.mark.parametrize("snapshot", [None, [], {}, {"reports_paychecks": []}, {"excluded_accounts": []},
+                                      {"reports_paychecks": {}, "excluded_accounts": []}])
+def test_forecast_save_rejects_invalid_snapshot(app, snapshot):
+    status, result = _post(app, "/api/settings", {"reports_paychecks": {}, "settings_snapshot": snapshot})
+    assert status == 400 and result["field"] == "settings_snapshot"
+
+
+def test_removing_a_paycheck_source_revokes_only_its_legacy_approval(app, books):
+    path = "/api/settings"
+    key = next(s["key"] for s in reports.detected_paychecks(books, TODAY)["sources"] if s["account_id"] == "acc_chk")
+    other = "acc_sav|USD|other employer"
+    answers = {key: "add", other: "add"}
+    overrides = {key: True, other: False}
+    assert _post(app, path, {"reports_paychecks": answers, "reports_paycheck_overrides": overrides})[0] == 200
+    assert any(e["kind"] == "paycheck" for e in _get(app, "/api/reports/forecast")[1]["events"])
+
+    status, saved = _post(app, path, {"reports_paycheck_overrides": {other: False},
+                                      "settings_snapshot": {"reports_paycheck_overrides": overrides}})
+    assert status == 200, saved
+    assert saved["reports_paycheck_overrides"] == {other: False}
+    assert saved["reports_paychecks"] == {key: "omit", other: "add"}
+    assert not any(e["kind"] == "paycheck" for e in _get(app, "/api/reports/forecast")[1]["events"])
+
+    # An old ask-card POST for another source must not restore the removed source's Add.
+    status, result = _post(app, path, {"reports_paychecks": {**answers, "acc_chk|USD|another employer": "add"},
+                                       "settings_snapshot": {"reports_paychecks": answers}})
+    assert status == 409, result
+    assert _get(app, path)[1]["reports_paychecks"] == {key: "omit", other: "add"}
+
+
+def test_revoking_a_paycheck_approval_preserves_an_answer_map_at_the_size_cap(app, books):
+    path = "/api/settings"
+    key = "acc_chk|USD|" + "x" * 77
+    answers = {key: "add", **{f"k{i:03d}" + "x" * 85: "add" for i in range(199)}}
+    assert len(json.dumps(answers)) == reports.PAYCHECK_SETTING_MAX_BYTES
+    overrides = {key: False}
+    assert _post(app, path, {"reports_paychecks": answers, "reports_paycheck_overrides": overrides})[0] == 200
+    status, saved = _post(app, path, {"reports_paycheck_overrides": {},
+                                      "settings_snapshot": {"reports_paycheck_overrides": overrides}})
+    assert status == 200, saved
+    assert saved["reports_paychecks"] == {**answers, key: "omit"}
 
 
 def test_the_paycheck_writer_refuses_a_map_the_reader_would_refuse(app, books):

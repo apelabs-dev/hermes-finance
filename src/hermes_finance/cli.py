@@ -1567,22 +1567,28 @@ JSON: {today, period: {kind, month, start, end, days}, currency, start, end,
 REPORTS_FORECAST_EPILOG = """The Reports Forecast page's numbers: the next N days of available balance on the chosen cash accounts (checking
 first; savings only when ticked in), using the bank's available balance. Loans, cards and investments are out, and an
 account in another currency is its own line, never added. Bills expected in the window are events (a late bill is one
-charge today, then the cycles in the window); a detected paycheck (three or more deposits on a steady cadence) is only
-listed until the owner adds it (one answer per source, bound to its account and currency). Everyday spending is one
+charge today, then the cycles in the window); a detected paycheck (three or more deposits that fit one pay schedule) is only
+listed until the owner adds it or selects the merchant as a paycheck. One-off planned inflows count on their entered
+date. Forecast income is bound to its account and currency. Everyday spending is one
 daily rate from the last three complete months (fixed bills and recurring charges left out); the two named lines give
 its end balances.
 
 JSON: {today, horizon: {days, start, end}, currency, accounts: [...], opening: {balance, as_of, stale_days, stale,
        accounts: [...]}, everyday: {start, end, days, total, rate, lower, higher, coverage, history_from, excluded},
-       events: [{date, label, kind: bill|subscription|paycheck, amount, category, variable, source, confirmed, overdue}],
+       events: [{date, label, kind: bill|subscription|paycheck|planned_inflow, amount, category, variable, source, confirmed, overdue}],
        paychecks: {detected: [{key, key_label, label, amount, cadence, cadence_label, last_date, next_expected,
-                                anchor_day?, days_until, count, account_id, answer}], included: [...],
+                                anchor_day?, days_until, count, account_id, answer, payday_needs_review?,
+                                previous_amount?, other_next?, paydays?}], included: [...],
                    excluded_by_account: [{key, label, amount, cadence, cadence_label, last_date, account_id,
                                           account_name}], answers_dropped},
        expected: {in, out, net}, lines: {lower, expected, higher: {label, daily, points: [{date, balance}], end,
        lowest}}, available, available_date, lowest: {date, balance}, other_currencies: [{currency, available,
        accounts}], unavailable_accounts: [...], warnings: [...]}
   amounts are signed: money out negative, money in positive. The lines are scenario paths, not a confidence range.
+  payday_needs_review: a payday whose deposit may not have been the paycheck; it is not projected, so plan an inflow if the pay is still due.
+  previous_amount: the pay before the last change, for the first few checks after it.
+  other_next: the next payday on another schedule that fits about as well.
+  paydays: the paydays still to come, from next_expected on; missing when the usual gap between deposits sets the schedule.
   an Add answer on a source whose account is not in the line is listed in excluded_by_account and not drawn; answers past
   the 200-answer cap are counted, not read, in answers_dropped."""
 

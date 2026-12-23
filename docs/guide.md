@@ -734,11 +734,32 @@ The Reports pages are drawn from one module, `src/hermes_finance/reports.py`, on
 - **Forecast** (`forecast`): the chosen cash accounts (checking first; savings only when ticked in) at the bank's
   **available** balance (`forecast_accounts`). Loans, cards and investments are out; an account in another currency is
   its own line and is never added to the display currency. Bills and subscriptions expected in the window are events.
-  A **detected paycheck** (`detected_paychecks`) needs three or more deposits on a steady cadence, like the bill
-  detection (`insights.recurring`), and is only listed until the owner answers it — one answer per source, `add` /
-  `omit`, kept in the `reports_paychecks` setting under a key bound to its account and currency
-  (`account_id|currency|description`), so an Add never follows a same-named source on another account — and only
-  `add` puts it in the line. Everyday spending is
+  A **detected paycheck** (`detected_paychecks`) needs three or more deposits that fit one pay schedule: weekly, every
+  two weeks, every four weeks, twice a month, monthly or every two months. Forecast reads the payer's deposits from
+  the last six months together and picks the schedule that explains them best. It allows for a check that posts a few
+  days early or late, for weekends, for bank holidays in the US, the euro area and the UK, for a missed payday and for
+  an occasional extra deposit. A late check doesn't move the next payday. It is only listed until the owner answers it
+  — one answer per source, `add` / `omit`, kept in the `reports_paychecks` setting under a key bound to its account
+  and currency (`account_id|currency|description`), so an Add never follows a same-named source on another account —
+  and only `add` puts it in the line. Under **Manage inflows**, select a merchant and account to use it as a paycheck,
+  and leave **Exclude outliers** on to estimate regular pay without exceptional deposits. The forecast still needs
+  enough history to infer a cadence; choosing a merchant does not change any transaction. One check of a different
+  size doesn't change future pay. Two in a row of about the same new size do, and for the first few checks after that
+  Forecast says which amount it now uses and what it was before. If Forecast can't tell whether a deposit was the
+  paycheck, because it's much smaller than usual, larger than usual, or one of two that both fit, it asks you to check
+  that payday and leaves it out. If the paycheck is still due, use **Add planned inflow** to include it. If two
+  schedules fit about equally well, Forecast says so and shows both dates. A payday that passes with nothing near it
+  is added as late. When more than another full pay cycle passes, the pay is treated as stopped. With **Exclude
+  outliers** off, every deposit counts as a check and the usual gap between them sets the schedule. Some pay can't be
+  read this way: two deposits on every payday, tips that change every week, or a date like the fourth Friday of the
+  month, which is read as a day of the month. Hiding an account, or leaving it out of Spending, takes its paycheck
+  sources and planned inflows off the page; they return when the account counts again. Use the same control for
+  any one-off deposit: enter its label, date, positive amount and cash account. It counts once, if the account is
+  selected and the date is in the window. When the deposit posts, use **Match to deposit** and confirm a transaction in
+  the same account and currency. The plan stays visible with the expected and actual deposit, but stops contributing to
+  the forecast. A deposit can fulfill only one plan. Choose **Unmatch** to undo a link; the bank transaction is never
+  changed. If an imported deposit disappears after a correction, the link is flagged for review rather than silently
+  putting the plan back in the forecast. Everyday spending is
   one daily rate from the last three complete months, leaving out fixed bill categories and recurring bills (they are
   drawn as their own events); it is drawn three ways: **Expected**, **Lower everyday spending** and **Higher
   everyday spending**, each a daily path with its end balance. They are scenarios, never a confidence interval; no

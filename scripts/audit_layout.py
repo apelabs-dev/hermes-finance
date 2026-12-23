@@ -271,6 +271,9 @@ STATES: list[tuple[str, str, list[str], str, str]] = [
      "page", "all"),
     ("reports-forecast", "reports", [click("#page .rp-views button", "Forecast"), wait_for("#page .rp-fsvg")],
      "page", "all"),
+    ("reports-inflows", "reports", [click("#page .rp-views button", "Forecast"),
+     wait_for(".rp-inflow-manager > summary"), click(".rp-inflow-manager > summary"),
+     wait_for(".rp-inflow-manager[open] .rp-inflow-body")], "inflows", "all"),
     ("transactions-review", "transactions", [click(".fbar .fchip[data-kind=review]")], "page", "all"),
     # Prefer the capped category Planned control; nocaps reaches the same editor through its category Set control. The editor
     # is the app's modal sheet (bottom sheet on a phone, centred dialog from 1024px), so it is audited as one.
@@ -607,6 +610,7 @@ const roots = {page: [document.querySelector('main'), document.getElementById('s
   syncp: [document.getElementById('syncp')],
   filters: [document.querySelector('.tfd')],   // the Transactions filter drawer
   chat: [document.getElementById('chat')],   // TASK-23: the Ask panel
+  inflows: [document.querySelector('.rp-inflow-manager[open]')],
   txpanel: [document.getElementById('txpanel'), document.querySelector('main')]}[scope]
   .filter(Boolean);
 const shown = (el) => {
