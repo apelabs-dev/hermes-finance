@@ -3,13 +3,14 @@ the payer's calendar and never from the code under test.
 
 A payer is a schedule plus up to three things that happened lately. Each thing alone, and any two together, must be read right;
 three at once are a known limit, printed and not asserted. A new pay counts from its second check; after one odd check the usual
-pay stays.
+pay stays. Any two are drawn once more for pay that drifts by up to 2% from check to check.
 
 Try payers nobody has seen: PAY_SEED=<n> PAY_CASES=125 pytest -s tests/test_paycheck_benchmark.py. Keep the 125 cases a group
-(under a minute): at the default 30, one or two wrong cases put a small group over its limit.
+(about two minutes): at the default 30, one or two wrong cases put a small group over its limit.
 """
 import calendar
 import itertools
+import math
 import os
 import random
 from collections import defaultdict
@@ -25,11 +26,12 @@ CASES = int(os.environ.get("PAY_CASES", 30))
 KEY = "acc_chk|USD|example payroll"
 USUAL = 1300
 DAY = timedelta(days=1)
-THINGS = ("change", "late", "extra", "short", "holiday", "waiting")   # waiting: payday passed and the check isn't here yet
+# same day: another deposit on a payday. waiting: payday passed and the check isn't here yet
+THINGS = ("change", "late", "extra", "short", "holiday", "waiting", "same day")
 PAIRS = [(1, 15), (5, 20), (7, 22), (10, 25), (15, 31), (3, 17), (12, 27), (2, 16), (14, 28)]   # twice a month
 
 # Percent wrong that each group may reach. "each" limits hold for every group of that kind on its own.
-LIMITS = {"one thing or none": 1.0, "two together": 1.5, "each schedule": 2.0, "each weekend payer": 5.0, "back from a break": 2.0,
+LIMITS = {"one thing or none": 1.0, "two together": 1.5, "each schedule": 2.0, "drifting pay": 1.5, "each pair": 5.0, "each weekend payer": 5.0, "back from a break": 2.0,
           "stopped, then one odd deposit": 2.0, "hourly": 3.0, "loose monthly": 5.0, "irregular": 6.0}
 STEADY_WARNS = 5.0   # percent of steady payers asked about a payday
 
@@ -103,8 +105,13 @@ def _schedule(r, stays=False):
     return kind, due, list(due) if stays else [_moved(d, back, CLOSED[region]) for d in due], back
 
 
-def _payer(r, things, stays=False):
-    """One payer to whom these `things` happened, or None when the draw can't have them all."""
+def _size(r):
+    """What another deposit is worth, against the usual pay."""
+    return r.choice((.1, .3, .5, .7, 1, 1.4, 2.5)) if r.random() < .5 else math.exp(r.uniform(math.log(.05), math.log(3)))
+
+
+def _payer(r, things, stays=False, by=(.6, .7, .8, 1.2, 1.3, 1.6)):
+    """One payer to whom these `things` happened, or None when the draw can't have them all. `by`: how pay can change."""
     kind, due, days, back = _schedule(r, stays)
     n = r.choice((4, 5, 6, 8, 10, 12) if kind != "monthly" else (4, 5, 6))
     ends = [i for i in range(n + 1, len(days) - 8) if date(2025, 6, 1) < days[i]]
@@ -118,10 +125,10 @@ def _payer(r, things, stays=False):
         return None
     pay, amounts, changed = USUAL, [USUAL] * n, 0
     if "change" in things:
-        changed, by = r.choice((2, 2, 3, 4)), r.choice((.6, .7, .8, 1.2, 1.3, 1.6))
+        changed = r.choice((2, 2, 3, 4))
         if changed > n - 2:
             return None
-        pay = round(USUAL * by)
+        pay = round(USUAL * r.choice(by))
         amounts[-changed:] = [pay] * changed
     if "short" in things:   # one odd check, not one of those that make a new pay
         amounts[-(changed + 1)] = round(USUAL * r.choice((.5, .7, 1.3, 1.5)))
@@ -144,7 +151,20 @@ def _payer(r, things, stays=False):
         free = [d for d in free if (stays or d.weekday() < 5) and d not in posted]
         if not free:
             return None
-        checks = sorted([*checks, (r.choice(free), round(USUAL * r.choice((.1, .3, .5, .7, 1, 1.4, 2.5))))])
+        day, amount = r.choice(free), round(USUAL * _size(r))
+        if today >= nxt and (nxt - day).days <= 6 and .88 * pay <= amount <= 1.12 * pay:   # nobody could tell it from the check
+            return None
+        checks.append((day, amount))
+    if "same day" in things:   # any size, or what makes a cut check as large as the usual pay
+        top_up = pay < USUAL and r.random() < .3
+        at = r.randrange(-changed, 0) if top_up else r.randrange(-3, 0)
+        amount = USUAL - pay if top_up else round(USUAL * _size(r))
+        odd = -(changed + 1)
+        if "short" in things and abs(at - odd) == 1 and max(amount, amounts[odd]) <= 1.12 * min(amount, amounts[odd]):
+            return None   # one new amount on two paydays in a row: that is a new pay, whatever it was meant as
+        checks.append((posted[at], amount))
+    r.shuffle(checks)   # deposits of one day come in any order
+    checks.sort(key=lambda c: c[0])
     if today >= nxt and "waiting" not in things:
         return None
     last = today + 29 * DAY
@@ -155,9 +175,9 @@ def _payer(r, things, stays=False):
     return Case(name, kind, checks, today, pay, [sure + i for i in range(edge + 1)], ask)
 
 
-def _drawn(r, things, stays=False):
+def _drawn(r, things, **how):
     while True:
-        if case := _payer(r, things, stays):
+        if case := _payer(r, things, **how):
             return case
 
 
@@ -174,6 +194,12 @@ def _hourly(r):
     """Every check varies by up to 15%."""
     case = _drawn(r, ())
     return case._replace(group="hourly", checks=[(d, round(a * r.uniform(.85, 1.15), 2)) for d, a in case.checks])
+
+
+def _drifting(r, things):
+    """Every check varies by up to 2%, and a change can be as small as 10%."""
+    case = _drawn(r, things, by=(.8, .9, 1.1, 1.12, 1.2))
+    return case._replace(group="drifting pay", checks=[(d, round(a * r.uniform(.98, 1.02), 2)) for d, a in case.checks])
 
 
 def _loose(r):
@@ -216,6 +242,9 @@ def _payers(r, cases):
     for things in combos:
         if len(things) < 3 and "holiday" not in things:
             yield from (_drawn(r, things, stays=True) for _ in range(cases))
+    for things in combos:
+        if len(things) == 2:
+            yield from (_drifting(r, things) for _ in range(cases))
     yield from (_loose(r) for _ in range(cases))
     yield from (_break(r, stopped=False) for _ in range(cases))
     yield from (_break(r, stopped=True) for _ in range(cases))
@@ -239,7 +268,7 @@ def _is_right(case, got):
     if case.pay is None:
         return not found
     counts = [case.counts[0] - 1, *case.counts] if case.ask and asks else case.counts   # not paying it twice
-    slack = .15 if case.group == "hourly" else 0
+    slack = {"hourly": .15, "drifting pay": .04}.get(case.group, 0)
     return found and any(abs(total - n * case.pay) <= (slack * n or .02) * case.pay for n in counts)
 
 
@@ -254,7 +283,8 @@ def _limits(case):
     if size > 1:
         return [("three together", None)]
     name = "two together" if size else "one thing or none"
-    return [(name, LIMITS[name]), (f"schedule: {case.kind}", LIMITS["each schedule"])]
+    pair = [(group, LIMITS["each pair"])] if size else []   # so one bad pair can't hide in the average
+    return [(name, LIMITS[name]), (f"schedule: {case.kind}", LIMITS["each schedule"]), *pair]
 
 
 def test_paychecks_are_read_right_for_payers_with_a_known_calendar(books):

@@ -514,6 +514,41 @@ def test_a_changed_check_whose_date_fits_two_schedules_is_flagged(books, amounts
     assert _could_be(result) == ("2025-04-11", "2025-04-15") and _reviewed(result, key) is None
 
 
+EVERY_SECOND_TUESDAY = [date(2025, 8, 26) + timedelta(weeks=2 * i) for i in range(7)]   # to Nov 18
+
+
+@pytest.mark.parametrize(("pay", "credit", "on"), [
+    (910, None, None), (910, 1250, 5), (910, 1250, 6), (910, 390, 5), (910, 390, 6), (910, 910, 5), (1690, 1250, 5), (1690, 1250, 6)])
+def test_a_new_pay_counts_from_its_second_check_whatever_else_came_that_day(books, pay, credit, on):
+    """The last two checks are a cut or a raise, and a separate credit came with one of them: about the old pay, or exactly what
+    was cut."""
+    key = _paid_on(books, [d.isoformat() for d in EVERY_SECOND_TUESDAY], [1300] * 5 + [pay] * 2)
+    if credit:
+        _txn(books, "credit", EVERY_SECOND_TUESDAY[on].isoformat(), -credit, "Example Payroll", "wages")
+    result = reports.forecast(books, date(2025, 11, 28), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2025-12-02", pay), ("2025-12-16", pay)]
+    assert _reviewed(result, key) is None
+    assert any(f"Forecast now uses ${pay:,} a paycheck. It was $1,300." in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("credit", [1250, 390])
+def test_one_odd_check_with_a_credit_that_day_keeps_the_usual_pay(books, credit):
+    key = _paid_on(books, [d.isoformat() for d in EVERY_SECOND_TUESDAY], [1300] * 6 + [910])
+    _txn(books, "credit", EVERY_SECOND_TUESDAY[6].isoformat(), -credit, "Example Payroll", "wages")
+    result = reports.forecast(books, date(2025, 11, 28), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2025-12-02", 1300), ("2025-12-16", 1300)]
+
+
+@pytest.mark.parametrize("last", [[1165, 1178], [1178, 1165], [1442, 1455], [1455, 1442]])
+def test_a_small_pay_change_counts_when_only_one_of_its_checks_looks_new(books, last):
+    """Pay that drifts a little changes by about 10%: one of the two new checks is still within 10% of the old pay."""
+    key = _paid_on(books, [d.isoformat() for d in EVERY_SECOND_TUESDAY], [1291, 1311, 1313, 1289, 1293, *last])
+    result = reports.forecast(books, date(2025, 11, 28), 30, paychecks={key: "add"})
+    assert [day for day, _ in _events(result, "paycheck")] == ["2025-12-02", "2025-12-16"]
+    assert result["expected"]["in"] == pytest.approx(sum(last), rel=.01)
+    assert _reviewed(result, key) is None and any("Forecast now uses" in w for w in result["warnings"])
+
+
 @pytest.mark.parametrize("amounts", [[1300, 910, 910], [1300, 1690, 1690], [1300] * 3])
 def test_a_source_added_by_hand_needs_no_more_history_than_a_suggested_one(books, amounts):
     key = _payroll(books, amounts, first=date(2026, 10, 16))

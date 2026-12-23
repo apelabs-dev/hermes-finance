@@ -19,12 +19,14 @@ from typing import NamedTuple
 
 HOLIDAY = .15           # posting around a bank holiday some countries keep; weekends are free
 EXTRA = 3.0             # a deposit that isn't the check for any payday
+TWIN = 1.5              # more for a deposit that looks like a check but isn't used as one (see _align)
 MISSED = 4.0            # a payday that passed without a check
+NOT_YET = .85           # a check still to come, against one that came as late: a little likelier
 CHANGE = 2.8            # a new pay: it needs two checks (see _align), and then costs less than two odd ones
-AGAIN = 4.0             # a second odd check in a row of the same size: that is a new pay
+AGAIN = 4.0             # an odd check the size of one that came the payday before: that is a new pay
 BREAK = {1: 1.0, 2: .5}   # the share of MISSED for the 1st and 2nd payday missed in a row; more are one long break, free
 UNCLEAR = .6            # a different answer this close to the best one gets a warning
-UNCLEAR_LATE = 1.2      # the same while a payday has passed without its usual check
+UNCLEAR_LATE = 1.4      # the same while a payday has passed without its usual check
 UNCLEAR_EARLY = .3      # and before a payday, when a deposit may be its check posting early
 VARIES = .2             # pay may vary this much from check to check, in the middle case
 PER, SPARE = 1.3, 1.6   # dearer than this per deposit, plus this, and it isn't a paycheck
@@ -174,10 +176,10 @@ def _near(payday: Payday, cadence: str, payer: _Payer) -> list[tuple[int, float]
 
 
 def _late_cost(due: date, cadence: str, today: date, business: dict[date, int]) -> float:
-    """No check for this payday yet: as unlikely as it is late while it can still come, then missed."""
+    """No check for this payday yet: about as unlikely as it is late while it can still come, then missed."""
     if due + WINDOW[cadence][1] * DAY < today:
         return MISSED
-    return _off_cost(business[today - DAY] + 1 - business[due]) if due < today else 0.0
+    return NOT_YET * _off_cost(business[today - DAY] + 1 - business[due]) if due < today else 0.0
 
 
 def _align(cadence: str, paydays: list[Payday], payer: _Payer,
@@ -186,9 +188,10 @@ def _align(cadence: str, paydays: list[Payday], payer: _Payer,
     (deposit, payday, whether it's the usual pay)."""
     deposits, levels, same = payer.deposits, payer.levels, payer.same
     size = [next((k for k, level in enumerate(levels) if same(a, level)), None) for _, a in deposits]
-    # state: (next deposit, level, whether that level still needs its second check, size of an odd check just before, last
-    # paid payday) -> (cost, checks). On a tie the first explanation found stays, so the order below matters.
-    states = {(0, k, False, None, -1): (0.0, ()) for k in range(len(levels))}
+    # state: (next deposit, level, whether that level still needs its second check, size of the last check if it was odd, the
+    # other deposits around it, last paid payday) -> (cost, checks). On a tie the first explanation found stays, so the order
+    # below matters.
+    states = {(0, k, False, None, frozenset(), -1): (0.0, ()) for k in range(len(levels))}
 
     def put(into: dict, key: tuple, cost: float, checks: tuple) -> None:
         if key not in into or cost < into[key][0]:
@@ -200,33 +203,51 @@ def _align(cadence: str, paydays: list[Payday], payer: _Payer,
             break
         near, late = _near(payday, cadence, payer), _late_cost(due, cadence, today, payer.business)
         after = {}
-        for (j, level, new, was, last), (cost, checks) in states.items():
+        around = {i for i, _ in near}
+        for (j, level, new, was, beside, last), (cost, checks) in states.items():
             # No check for this payday. That's free before the first check.
-            put(after, (j, level, new, was, last), cost + (late * BREAK.get(p - last, 0.0) if last >= 0 else 0.0), checks)
+            skip = late * BREAK.get(p - last, 0.0) if last >= 0 else 0.0
+            put(after, (j, level, new, was, beside, last), cost + skip, checks)
             for i, off in near:
                 if i < j:
                     continue
+                day, a = deposits[i]
+                others = frozenset(e for e in around if e >= j and e != i)
                 here = cost + off + EXTRA * (i - j)
-                a = deposits[i][1]
+                if was is not None and any(size[e] == was and deposits[e][0] == day for e in others):
+                    here += TWIN   # the odd size came again, beside this one: it's more likely the new pay
                 if same(a, levels[level]):
-                    put(after, (i + 1, level, False, None, p), here, (*checks, (i, p, True)))
-                    continue
+                    before = deposits[checks[-1][0]][1] if checks and checks[-1][2] else levels[level]
+                    here += .01 * abs(math.log(a / before))   # of two that both fit, the one closer to the last check
+                    put(after, (i + 1, level, False, None, others, p), here, (*checks, (i, p, True)))
                 if new or last < 0:   # the first check sets the pay; a new pay needs its second check next
                     continue
-                odd = _odd_cost(a / levels[level], off == 0)
+                far = abs(math.log(a / levels[level]))
+                odd = math.inf if same(a, levels[level]) else _odd_cost(a / levels[level], off == 0)
                 if odd < math.inf and p - last <= len(BREAK) + 1:   # one odd deposit after a break doesn't bring the pay back
-                    if size[i] is not None and size[i] == was:
+                    # The check before may have passed for the usual pay and still be nearer to this one.
+                    b = deposits[checks[-1][0]][1]
+                    again = checks[-1][2] and same(a, b) and abs(math.log(a / b)) < abs(math.log(b / levels[level]))
+                    again = again or size[i] == was or any(e != i and size[e] == size[i] for e in beside)
+                    if size[i] is not None and again:
                         odd = max(odd, AGAIN)
-                    put(after, (i + 1, level, False, size[i], p), here + odd, (*checks, (i, p, False)))
+                    put(after, (i + 1, level, False, size[i], others, p), here + odd, (*checks, (i, p, False)))
                 for k, value in enumerate(levels):
-                    if k != level and same(a, value) and a >= .3 * levels[level]:
-                        put(after, (i + 1, k, True, None, p), here + CHANGE, (*checks, (i, p, True)))
+                    if k != level and same(a, value) and abs(math.log(a / value)) < far and a >= .3 * levels[level]:
+                        put(after, (i + 1, k, True, None, others, p), here + CHANGE, (*checks, (i, p, True)))
         states = after
 
     done = {}
-    for (j, level, new, _, last), (cost, checks) in states.items():
+    for (j, level, new, _, _, last), (cost, checks) in states.items():
         if last >= 0 and not new:
             put(done, (level, last), cost + EXTRA * (len(deposits) - j), checks)
+    # One extra may well be the size of the pay. More of them, each alone on its day, are more likely checks.
+    days = [day for day, _ in deposits]
+    lone = [i for i, day in enumerate(days) if days.count(day) == 1]
+    for (level, last), (cost, checks) in done.items():
+        used = {i for i, _, _ in checks}
+        alike = sum(i not in used and same(deposits[i][1], levels[level]) for i in lone)
+        done[level, last] = cost + TWIN * max(0, alike - 1), checks
     return done
 
 
@@ -238,9 +259,13 @@ def _read(history: list[Deposit], today: date, closed: Callable[[date], bool]) -
         by_day.setdefault(d, []).append(a)
     usual = statistics.median(a for _, a in history)
     deposits, split = [], set()
+    alone = [amounts[0] for amounts in by_day.values() if len(amounts) == 1]
     for d, amounts in sorted(by_day.items()):
-        # Pay split over two deposits on one day is one check.
-        if len(amounts) > 1 and .9 <= sum(amounts) / usual <= 1.1 and max(amounts) < .8 * usual:
+        # Pay split over two deposits on one day is one check. But when a part also came alone on another day, that part is
+        # the pay and the rest is an extra, unless the parts are the same size.
+        halves = max(amounts) <= 1.1 * min(amounts)
+        if (len(amounts) > 1 and .9 <= sum(amounts) / usual <= 1.1 and max(amounts) < .8 * usual
+                and (halves or not any(max(a, b) <= 1.1 * min(a, b) for a in alone for b in amounts))):
             split.add(d)
             amounts = [sum(amounts)]
         deposits.extend((d, a) for a in amounts)
@@ -325,12 +350,21 @@ def _already_paid(best: Fit, fits: list[Fit], today: date) -> Fit | None:
                  and any(abs((f.payday - d).days) <= 3 for d in best.future[:3])), None)
 
 
+def _pair_at_the_edge(best: Fit, payer: _Payer) -> list[float] | None:
+    """The last two checks, when they are a new pay so close to the old one that only one of them falls outside its band."""
+    level, pair = payer.levels[best.level], [c.amount for c in best.checks[-2:]]
+    if len(best.checks) < 4 or sum(payer.same(a, level) for a in pair) != 1:
+        return None
+    apart = abs(math.log(pair[0] / pair[1]))
+    return pair if all(abs(math.log(a / level)) > 2 * apart for a in pair) else None
+
+
 def _is_unsure(best: Fit, fits: list[Fit], pay: float, payer: _Payer) -> bool:
     """Whether the last check may not have been the paycheck: very short, maybe a bonus, or one of two that both fit."""
     if best.last in payer.split:
         return True
     final = best.checks[-1]
-    if final.usual:
+    if final.usual or _pair_at_the_edge(best, payer):
         return False
     ratio = final.amount / pay
     lo, hi = WINDOW[best.cadence]
@@ -339,14 +373,14 @@ def _is_unsure(best: Fit, fits: list[Fit], pay: float, payer: _Payer) -> bool:
     # The reverse of _already_paid: that odd deposit may have been an extra, with the check for its payday still to come.
     to_come = any(f.cost <= best.cost + UNCLEAR and f.last < best.last and abs((f.nxt - best.payday).days) <= 3
                   for f in fits)
-    return ratio < .65 or ratio > 1 or rival or to_come
+    return ratio < .65 or ratio > 1 or (best.payday - best.last).days > 1 or rival or to_come
 
 
-def _other_schedule(best: Fit, fits: list[Fit]) -> tuple[str, date] | None:
+def _other_schedule(best: Fit, fits: list[Fit], today: date) -> tuple[str, date] | None:
     """Another schedule for the same deposits, about as cheap, whose next two paydays differ by more than a weekend."""
     for f in fits:
-        if f.cost > best.cost + UNCLEAR:
-            break
+        if f.cost > best.cost + (UNCLEAR_LATE if f.nxt <= today else UNCLEAR):
+            continue
         if (f.payday >= best.last - 3 * DAY and f.cadence != best.cadence
                 and max(abs((a - b).days) for a, b in zip(best.future[:2], f.future[:2])) > 3):
             return f.cadence, f.nxt
@@ -355,12 +389,17 @@ def _other_schedule(best: Fit, fits: list[Fit]) -> tuple[str, date] | None:
 
 def _pay(best: Fit, payer: _Payer) -> float:
     """The pay now: the middle of its last three checks."""
+    if pair := _pair_at_the_edge(best, payer):
+        return round(statistics.median(pair), 2)
     amounts = [c.amount for c in best.checks if c.usual and payer.same(c.amount, payer.levels[best.level])]
     return round(statistics.median(amounts[-3:]) if len(amounts) > 2 else amounts[-1], 2)
 
 
 def _previous_pay(best: Fit, pay: float, payer: _Payer) -> float | None:
     """The pay before this one, for the first few checks after a change. Not for pay that varies."""
+    if _pair_at_the_edge(best, payer):
+        older = [c.amount for c in best.checks[:-2] if c.usual]
+        return round(statistics.median(older[-3:]), 2) if older and payer.swing <= .03 else None
     usual = [c.amount for c in best.checks if c.usual]
     run = next((i for i, a in enumerate(reversed(usual)) if not payer.same(a, pay)), len(usual))
     older = usual[:len(usual) - run]
@@ -384,4 +423,4 @@ def fit(history: list[Deposit], today: date,
         return ended
     pay = _pay(best, payer)
     review = best.payday if paid or _is_unsure(best, fits, pay, payer) else None
-    return best, pay, review, _previous_pay(best, pay, payer), _other_schedule(best, fits)
+    return best, pay, review, _previous_pay(best, pay, payer), _other_schedule(best, fits, today)
