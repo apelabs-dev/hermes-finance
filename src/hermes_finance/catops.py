@@ -497,7 +497,7 @@ def payload(conn: sqlite3.Connection, today: date | None = None) -> dict[str, An
     and the counts. Every category is here (hidden ones flagged): the card filters. The spend is the Budgets page's
     number (insights.spend_by: a split's lines, the display currency only), keyed by category id."""
     month = insights.month_of(today or date.today())
-    spend = {cid: s for cid, (s, _n) in insights.spend_by(conn, "v.month = ?", (month,), "v.category_id").items()}
+    spend = {cid: s for cid, (s, _n) in insights.spend_by(conn, "v.month = ?", (month,), "v.category_id", "budgets").items()}
     filed = {r[0]: r[1] for r in conn.execute(
         "SELECT category_id, COUNT(*) FROM classifications GROUP BY category_id")}
     groups = {name: {"name": name, "rgb": rgb, "categories": []} for name, rgb, _ in CATEGORY_GROUPS}

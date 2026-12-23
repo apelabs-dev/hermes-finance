@@ -235,24 +235,30 @@ def account_label(name: str | None, mask: str | None) -> str:
     return f"{name} ••{mask}" if mask else name
 
 
-def _accounts(conn: sqlite3.Connection, query: str) -> tuple[dict[str, Any], ...]:
-    """Accounts matching --account: by id, then last digits, then name (case-insensitive), then part of the name."""
+def _accounts(conn: sqlite3.Connection, query: str, spending: bool = False) -> tuple[dict[str, Any], ...]:
+    """Accounts matching --account: by id, then last digits, then name (case-insensitive), then part of the name.
+    `spending`: among the accounts Spending counts. For a list of transactions, an account left out of that list is only
+    matched when none of the others does: naming it is how its transactions are read, as with the page's account filter."""
     q = _text(query, "--account")
     fold = q.casefold()
-    rows = conn.execute(
-        f"""SELECT a.account_id, a.name, a.official_name, a.mask, a.type, i.institution_name
-           FROM accounts a LEFT JOIN items i ON i.item_id = a.item_id
-           WHERE {account_policy_sql("a", section="transactions")}
-           ORDER BY i.created_at, a.name, a.account_id""").fetchall()
+
+    def known_to(section: str) -> list[sqlite3.Row]:
+        return conn.execute(
+            f"""SELECT a.account_id, a.name, a.official_name, a.mask, a.type, i.institution_name
+               FROM accounts a LEFT JOIN items i ON i.item_id = a.item_id
+               WHERE {account_policy_sql("a", section=section)}
+               ORDER BY i.created_at, a.name, a.account_id""").fetchall()
     tiers = (lambda a: a["account_id"] == q,
              lambda a: a["mask"] == q,
              lambda a: (a["name"] or UNNAMED).casefold() == fold,
              lambda a: fold in (a["name"] or "").casefold() or fold in (a["official_name"] or "").casefold())
-    for match in tiers:
-        hit = [a for a in rows if match(a)]
-        if hit:
-            return tuple({"account_id": a["account_id"], "name": a["name"], "mask": a["mask"], "type": a["type"],
-                          "institution": a["institution_name"]} for a in hit)
+    for section in ("spending",) if spending else ("transactions", "everywhere"):
+        rows = known_to(section)
+        for match in tiers:
+            hit = [a for a in rows if match(a)]
+            if hit:
+                return tuple({"account_id": a["account_id"], "name": a["name"], "mask": a["mask"], "type": a["type"],
+                              "institution": a["institution_name"]} for a in hit)
     known = ", ".join(account_label(a["name"], a["mask"]) + ("" if a["name"] else f" ({a['account_id']})")
                       for a in rows) or "none yet"
     raise ReadError(f"no account matches {query!r} (by last digits or name); accounts: {known}")
@@ -270,7 +276,7 @@ def parse_filters(conn: sqlite3.Connection, today: date, *, month: str | None = 
                    category=_category(conn, category, spending) if category is not None else None,
                    merchant=_text(merchant, "--merchant") if merchant is not None else None,
                    account=account.strip() if account is not None else None,
-                   accounts=_accounts(conn, account) if account is not None else (),
+                   accounts=_accounts(conn, account, spending) if account is not None else (),
                    limit=limit)
 
 
@@ -288,7 +294,8 @@ def _group_labels(conn: sqlite3.Connection, by: str, where: list[str], args: lis
     if by == "merchant":  # the latest spelling, as the Recurring page names a merchant
         labels = {}
         for r in conn.execute(f"SELECT v.merchant_name, v.name FROM v_transactions v WHERE {insights.SPENDING} "
-                              f"AND {insights.currency_sql(conn)} AND ({' AND '.join(where) or '1 = 1'}) "
+                              f"AND {insights.currency_sql(conn)} AND {insights.counts_sql(conn, 'spending')} "
+                              f"AND ({' AND '.join(where) or '1 = 1'}) "
                               f"ORDER BY v.date, v.transaction_id", args):
             labels[insights.merchant_key(r["merchant_name"], r["name"])] = \
                 (r["merchant_name"] or r["name"] or "").strip() or "(no name)"
@@ -341,12 +348,13 @@ def budget_status(conn: sqlite3.Connection, month: str, today: date) -> dict[str
     Polish P2e: `groups` are the group budgets, each counted once in the totals; a cap inside one is still listed, marked
     `counted: false` with `in_group_budget`, and the uncapped spend leaves out the categories a group budget covers.
     Group roll-up (2026-10-22): `group_rest` is each capped group's uncapped spending; it's in the totals, so those
-    categories aren't in `uncapped` either."""
-    rec = insights.recurring(conn, today)
-    cats = insights.category_spend(conn, month, today, rec)
+    categories aren't in `uncapped` either. All of it counts Budgets' accounts, except `spending`: that is the Overview's
+    pace, over Spending's."""
+    rec = insights.per_section(conn, lambda s: insights.recurring(conn, today, section=s))
+    cats = insights.category_spend(conn, month, today, rec("budgets"), "budgets")
     b = insights.budgets(conn, month, today, cats)
-    pace = insights.pace_projection(conn, month, today, rec)
-    projected = insights.category_pace(conn, month, today, rec, cats)
+    pace = insights.pace_projection(conn, month, today, rec("spending"))
+    projected = insights.category_pace(conn, month, today, rec("budgets"), cats, "budgets")
     covered = {n for g in [*b["group_budgets"], *b["group_rest"]] for n in g["categories"]}
     uncapped = [c for c in cats if c["cap"] is None and c["category"] not in covered]
     groups = [{"group": g["group"], "budget": g["budget"], "spent": g["spend"], "due": g["due"],
@@ -420,6 +428,8 @@ def txns(conn: sqlite3.Connection, f: Filters, today: date, search: str | None =
     """Transactions newest first, or in `sort`'s order (the Transactions page's query and rows). Every filter narrows;
     with several tags (polish P1), any of them matches."""
     where, args = f.sql(split_aware=True)
+    if not f.accounts:
+        where.append(insights.counts_sql(conn, "transactions"))
     if sort not in api.SORTS:
         raise ReadError(f"--sort must be one of {', '.join(api.SORTS)}")
     tags: list[str] = []

@@ -22,7 +22,7 @@ Every `finance` command, with its `--help` exactly as the code prints it. Run th
 | [`ai-apply`](#finance-ai-apply) | apply the AI's decisions for an ai-queue run (validated, atomic, once) |
 | [`manual`](#finance-manual) | accounts Plaid can't see: list / add / edit / archive |
 | [`networth-custom`](#finance-networth-custom) | list or change which accounts the Custom net worth counts |
-| [`accounts`](#finance-accounts) | which accounts count in totals; hide one everywhere, or count it again |
+| [`accounts`](#finance-accounts) | which accounts count in totals; hide one everywhere, or leave it out of a section |
 | [`account-policy`](#finance-account-policy) | list or change the accounts left out of every read |
 | [`match-payments`](#finance-match-payments) | apply new bank payments to loans and credit cards by their match pattern (source auto; never a connected card's payment) |
 | [`loan-match`](#finance-loan-match) | alias of match-payments |
@@ -81,7 +81,8 @@ positional arguments:
     ai-apply            apply the AI's decisions for an ai-queue run (validated, atomic, once)
     manual              accounts Plaid can't see: list / add / edit / archive
     networth-custom     list or change which accounts the Custom net worth counts
-    accounts            which accounts count in totals; hide one everywhere, or count it again
+    accounts            which accounts count in totals; hide one everywhere, or leave it out of a
+                        section
     account-policy      list or change the accounts left out of every read
     match-payments      apply new bank payments to loans and credit cards by their match pattern
                         (source auto; never a connected card's payment)
@@ -562,21 +563,24 @@ JSON: {today, changed: true | false | null, excluded: [id], custom: {assets, deb
 ```text
 usage: finance accounts [-h] [--json] COMMAND ...
 
-Which accounts count. A hidden account leaves every total, report and agent answer. It keeps
-syncing and nothing is deleted. Without a command: the accounts that count, and how many don't.
+Which accounts count. A hidden account leaves every total, report and agent answer. An excluded
+one leaves only the sections you name. Both keep syncing and nothing is deleted. Without a
+command: the accounts that count, and how many don't.
 
 positional arguments:
   COMMAND
-    visibility  every account: counted, hidden everywhere, or a duplicate copy
+    visibility  every account: counted, left out of some sections, hidden everywhere, or a copy
     hide        leave accounts out of every total, report and agent answer
     unhide      count hidden accounts again
+    exclude     leave accounts out of chosen sections; they still count in the others
+    include     count accounts in a section again (every section without --in)
 
 options:
   -h, --help    show this help message and exit
   --json        print the JSON described below
 
-ACCOUNT is an account's last digits, its name, part of its name, or its id. Custom net worth has
-its own selection (`finance networth-custom`).
+ACCOUNT is an account's last digits, its name, part of its name, or its id. The full net worth
+leaves out hidden accounts only; its Custom view also leaves out networth-custom.
 ```
 
 ### `finance accounts visibility` {#finance-accounts-visibility}
@@ -584,7 +588,8 @@ its own selection (`finance networth-custom`).
 ```text
 usage: finance accounts visibility [-h] [--json]
 
-Every current account with its id and whether it counts (read-only).
+Every current account with its id, whether it counts, and the sections that leave it out (read-
+only).
 
 options:
   -h, --help  show this help message and exit
@@ -621,6 +626,44 @@ options:
   --json      print the result as JSON
 ```
 
+### `finance accounts exclude` {#finance-accounts-exclude}
+
+```text
+usage: finance accounts exclude [-h] --from SECTION [SECTION ...] [--json] ACCOUNT [ACCOUNT ...]
+
+Leave accounts out of chosen sections; they still count in the others. Reports and the forecast
+follow spending. networth-custom is the selection `finance networth-custom` changes.
+
+positional arguments:
+  ACCOUNT               last digits, a name, part of one, or an id
+
+options:
+  -h, --help            show this help message and exit
+  --from SECTION [SECTION ...]
+                        networth-custom, spending, budgets, bills, goals, investments,
+                        transactions
+  --json                print the result as JSON
+```
+
+### `finance accounts include` {#finance-accounts-include}
+
+```text
+usage: finance accounts include [-h] [--in SECTION [SECTION ...]] [--json] ACCOUNT [ACCOUNT ...]
+
+Count accounts in a section again (every section without --in). A hidden account stays hidden: use
+unhide.
+
+positional arguments:
+  ACCOUNT               last digits, a name, part of one, or an id
+
+options:
+  -h, --help            show this help message and exit
+  --in SECTION [SECTION ...]
+                        networth-custom, spending, budgets, bills, goals, investments,
+                        transactions
+  --json                print the result as JSON
+```
+
 ## `finance account-policy` {#finance-account-policy}
 
 ```text
@@ -648,26 +691,30 @@ An id is a Plaid account_id, or manual:<id>. An id that is not a current account
 ## `finance match-payments` {#finance-match-payments}
 
 ```text
-usage: finance match-payments [-h] [--dry-run] [--suggest] [--json]
+usage: finance match-payments [-h] [--dry-run] [--suggest] [--scheduled] [--json]
 
 options:
-  -h, --help  show this help message and exit
-  --dry-run   show what would be applied; write nothing
-  --suggest   list unpaired card-payment lines that mention a manual card without a pattern, with
-              the pattern to use (nothing is saved)
+  -h, --help   show this help message and exit
+  --dry-run    show what would be applied; write nothing
+  --suggest    list unpaired card-payment lines that mention a manual card without a pattern, with
+               the pattern to use (nothing is saved)
+  --scheduled  the daily job's run: its agent reads the output, so nothing about a hidden account
+               is printed
   --json
 ```
 
 ## `finance loan-match` {#finance-loan-match}
 
 ```text
-usage: finance loan-match [-h] [--dry-run] [--suggest] [--json]
+usage: finance loan-match [-h] [--dry-run] [--suggest] [--scheduled] [--json]
 
 options:
-  -h, --help  show this help message and exit
-  --dry-run   show what would be applied; write nothing
-  --suggest   list unpaired card-payment lines that mention a manual card without a pattern, with
-              the pattern to use (nothing is saved)
+  -h, --help   show this help message and exit
+  --dry-run    show what would be applied; write nothing
+  --suggest    list unpaired card-payment lines that mention a manual card without a pattern, with
+               the pattern to use (nothing is saved)
+  --scheduled  the daily job's run: its agent reads the output, so nothing about a hidden account
+               is printed
   --json
 ```
 
@@ -702,12 +749,14 @@ options:
 ## `finance revalue` {#finance-revalue}
 
 ```text
-usage: finance revalue [-h] [--account N] [--dry-run] [--json]
+usage: finance revalue [-h] [--account N] [--dry-run] [--scheduled] [--json]
 
 options:
   -h, --help   show this help message and exit
   --account N  this manual account now (at most once a day)
   --dry-run    show what would be looked up; call and count nothing
+  --scheduled  the daily job's run: its agent reads the output, so nothing about a hidden account
+               is printed
   --json
 ```
 
@@ -1406,10 +1455,12 @@ JSON: {today, month, goals: [{id, kind: save|payoff|monthly, name, target, targe
 ## `finance alpaca-sync` {#finance-alpaca-sync}
 
 ```text
-usage: finance alpaca-sync [-h] [--json]
+usage: finance alpaca-sync [-h] [--scheduled] [--json]
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help   show this help message and exit
+  --scheduled  the daily job's run: its agent reads the output, so nothing about a hidden account
+               is printed
   --json
 ```
 

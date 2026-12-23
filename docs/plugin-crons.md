@@ -84,6 +84,9 @@ Settings page offers are reported (a category at 80% of its cap, over its cap, a
 its switch is on. Switched-off integrations are skipped: AI off queues nothing, and the valuation and Alpaca steps
 follow their own settings.
 
+The report's agent reads all of this, so it gets nothing about an account you hid everywhere: no name, no alert and no
+line about its payments.
+
 Every step prints one status line (`ok`, `partial`, `skipped` or `FAILED`) and the last lines of its output, and the
 run ends with `== status: ok` or `== status: partial` naming the failed steps. Artifacts go to
 `$HERMES_HOME/cache/hermes-finance/` (mode 0700, files 0600) under dated names. When a step fails, it writes nothing

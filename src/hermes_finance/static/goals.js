@@ -344,7 +344,7 @@
         const [box, input] = moneyField('Monthly target', null, 'g-target', X.CUR.code);
         inputs.target = input;
         fill(body, h('div', {class: 'flds'}, fld('Save each month', box, {key: 'target', for: 'g-target'})),
-          h('p', {class: 'hint'}, `Income minus spending, the same numbers as the Overview's cash flow. This month so far: ${money2(d.cashflow[d.cashflow.length - 1].net)}.`));
+          h('p', {class: 'hint'}, `Income minus spending, on the accounts Goals counts. This month so far: ${money2(d.cashflow[d.cashflow.length - 1].net)}.`));
         return;
       }
       if (st.kind === 'payoff') {
@@ -568,13 +568,14 @@
     const m = g.monthly;
     const top = g.top;
     const cur = d.cashflow.months[d.cashflow.months.length - 1];  // the month the Overview shows: its income − spending
-    const hero = m ? cur.net : top ? top.progress : cur.net;
-    const ratio = m ? (m.target ? cur.net / m.target : 0) : top ? top.pct / 100 : null;
+    const net = g.net == null ? cur.net : g.net;  // on the accounts Goals counts
+    const hero = m ? net : top ? top.progress : net;
+    const ratio = m ? (m.target ? net / m.target : 0) : top ? top.pct / 100 : null;
     const mon = monthShort(cur.month);
     const bar = ratio != null ? track(ratio, goalColour(m || top || {}),
       m ? `Monthly savings: ${Math.round(ratio * 100)}% of ${money(m.target)}` : `${top.name}: ${Math.floor(top.pct)}%`)
       : h('div', {class: 'track', style: {opacity: '.5'}});
-    const detail = m ? [h('span', {}, `Saved in ${mon} · `, h('b', {}, `${X.ringPctOf(Math.max(cur.net, 0), m.target)}% of ${money(m.target)}`)),
+    const detail = m ? [h('span', {}, `Saved in ${mon} · `, h('b', {}, `${X.ringPctOf(Math.max(net, 0), m.target)}% of ${money(m.target)}`)),
       top ? h('span', {class: 'gtop-goal'}, ibadge(goalIcon(top), goalRGB(top), 'xs'), `${top.name} ${Math.floor(top.pct)}%`) : null]
       : top ? [h('span', {}, h('b', {}, top.name), ` ${Math.floor(top.pct)}% of ${money(top.target)}`)]
         : [h('span', {}, `Saved in ${mon} so far`), h('span', {}, 'No goals yet · set one')];

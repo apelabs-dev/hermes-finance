@@ -29,7 +29,7 @@ def source(name, used, cap, on, locked=False, flag=None):
 
 
 DOM = {
-    "totals": [{"state": "hidden", "says": 1, "ids": ["acc_a"]}, {"state": "counted", "says": 2, "ids": ["acc_b", "manual:1"]}],
+    "totals": [{"state": "some", "says": 1, "ids": ["acc_a"]}, {"state": "counted", "says": 2, "ids": ["acc_b", "manual:1"]}],
     "slotn": "3/10", "slotline": "3 of 10 used · removing a bank doesn't free its slot",
     "slotbar": {"now": "3", "max": "10", "fill": 0.3},
     "sources": [source("Carfax", 2, 6, "true", True, "CARFAX_ENABLED"), source("Redfin", 2, 20, "false"), source("Photos", 0, 60, "true")],

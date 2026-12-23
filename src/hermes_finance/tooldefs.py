@@ -415,10 +415,25 @@ def _delete_category(conn: sqlite3.Connection, a: dict[str, Any], today: date) -
 
 # --- which accounts count (#47): visibility.py ------------------------------------------------------------------------
 
+VISIBILITY = "finance_set_account_visibility"
+ASKED = "account_id"   # in a described hide / exclude / include only: the account on its card. No caller can send it.
+
+def _sections(a: dict[str, Any]) -> list[str]:
+    """exclude's and include's sections, checked (every caller's: a plugin's arguments aren't checked item by item)."""
+    wanted = a.get("sections")
+    if a["action"] in ("hide", "count"):
+        if wanted:
+            raise ToolError(f"{a['action']} is for every section; use exclude or include with sections")
+        return []
+    if not wanted or any(not isinstance(s, str) or s not in visibility.SECTIONS for s in wanted):
+        raise ToolError(f"{a['action']} needs sections: one or more of {', '.join(visibility.SECTIONS)}")
+    return [s for s in visibility.SECTIONS if s in wanted]
+
+
 def _visibility_plan(conn: sqlite3.Connection, a: dict[str, Any]) -> tuple[str | None, str]:
     """(the account's id, what the approval card says). "count" is never checked here, and the card repeats only the
     caller's own words: an agent can't find out which accounts are hidden, or that one is."""
-    wanted = _text(a["account"], "account")
+    wanted, sections = _text(a["account"], "account"), _sections(a)
     if a["action"] == "count":
         return None, (f"Count the hidden account {wanted!r} in every total, report and agent answer again. If no hidden "
                       "account matches, nothing changes.")
@@ -428,17 +443,36 @@ def _visibility_plan(conn: sqlite3.Connection, a: dict[str, Any]) -> tuple[str |
         raise ToolError(str(e)) from None
     name = f"{found['name'] or 'Account'}" + (f" ••{found['mask']}" if found["mask"] else "") \
         + (f" ({found['institution']})" if found["institution"] else "")
+    follows = " Reports and the forecast follow Spending." if "spending" in sections else ""
+    if a["action"] == "exclude":
+        return found["id"], (f"Leave {name} out of {', '.join(visibility.SECTIONS[s] for s in sections)}.{follows} It still "
+                             "counts everywhere else. Change it in Settings, Accounts in totals.")
+    if a["action"] == "include":
+        return found["id"], f"Count {name} again in {', '.join(visibility.SECTIONS[s] for s in sections)}.{follows}"
     return found["id"], (f"Hide {name} everywhere: it leaves every total, report and agent answer. It keeps syncing and "
                          "nothing is deleted. Count it again in Settings, Accounts in totals.")
 
 
+def _asked_account(conn: sqlite3.Connection, a: dict[str, Any]) -> str | None:
+    """The account a hide, exclude or include is for: the one its approval card named (describe() keeps its id), while it
+    still counts. Looking the agent's words up again could find another account, if the owner changed some since."""
+    if a.get(ASKED) is None:
+        return _visibility_plan(conn, a)[0]
+    if not any(x["id"] == a[ASKED] and x["state"] == "counted" for x in visibility.payload(conn)["accounts"]):
+        raise ToolError(f"no counted account matches {a['account'].strip()[:80]!r}")
+    return a[ASKED]
+
+
 def _set_visibility(conn: sqlite3.Connection, a: dict[str, Any], today: date) -> dict[str, Any]:
-    account_id, _ = _visibility_plan(conn, a)
+    account_id = _asked_account(conn, a)
     try:
         if a["action"] == "hide":
             visibility.change(conn, hide=[account_id])
-        else:
+        elif a["action"] == "count":
             visibility.change(conn, unhide=[visibility.resolve(conn, a["account"], "hidden")["id"]])
+        else:
+            visibility.change(conn, **{"leave_out" if a["action"] == "exclude" else "count_in":
+                                       {s: [account_id] for s in _sections(a)}})
     except visibility.VisibilityError as e:
         raise ToolError(str(e)) from None
     return {"action": a["action"], "applied": True, **visibility.agent_payload(conn)}
@@ -573,14 +607,15 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
          "Categorization rules, newest first: what each matches (label), its category, who made it (user/ai), how "
          "many transactions it matches now; counts; and suggested rules (merchants the user filed by hand 2+ times). "
          "Read-only.",
-         {}, lambda conn, a, today: rulebook.payload(conn), "rules"),   # TASK-24 (deleting a rule is human-only)
+         {}, lambda conn, a, today: rulebook.agent_payload(conn), "rules"),   # TASK-24 (deleting a rule is human-only)
     Tool("finance_categories",
          "Every category with its group, icon, built-in/user flag, hidden flag, monthly cap and spend this month. "
          "Hidden categories are also named separately: never offer one as a new filing target.",
          {}, _categories_read, "categories"),
     Tool("finance_account_visibility",
-         "Which accounts the totals count, by name, and how many the user hid or are duplicate copies. Hidden accounts are "
-         "never named: they're in no answer, even when asked for by name.",
+         "Which accounts the totals count, by name, with the sections that leave each one out (left_out), and how many the "
+         "user hid or are duplicate copies. Hidden accounts are never named: they're in no answer, even when asked for by "
+         "name.",
          {}, lambda conn, a, today: visibility.agent_payload(conn), "accounts"),
     Tool("finance_sync",
          "Sync connected Plaid, SimpleFIN and Enable Banking accounts (transactions and balances) and report changes with "
@@ -637,10 +672,12 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
           "move_to": _string("the visible spending category everything filed under it moves to")},
          _delete_category, required=("name", "move_to"), write=True),
     Tool("finance_set_account_visibility",
-         "Hide one account from every total, report and agent answer (hide), or count a hidden one again (count). It "
-         "keeps syncing and nothing is deleted. Needs the user's approval.",
-         {"action": _string("hide or count", enum=["hide", "count"]),
-          "account": _string("account: last digits, name, or part of the name; one account only")},
+         "Hide one account from every total, report and agent answer (hide), count a hidden one again (count), or leave it "
+         "out of chosen sections only (exclude) and undo that (include). It keeps syncing. Needs the user's approval.",
+         {"action": _string("hide, count, exclude or include", enum=["hide", "count", "exclude", "include"]),
+          "account": _string("account: last digits, name, or part of the name; one account only"),
+          "sections": {"type": "array", "items": {"type": "string", "enum": list(visibility.SECTIONS)}, "minItems": 1,
+                       "description": "for exclude and include; reports and the forecast follow spending"}},
          _set_visibility, required=("action", "account"), write=True),
     Tool("finance_track_bill",
          "Track a merchant as a bill by hand (track), change a bill's schedule or amount (update), or stop tracking one "
@@ -739,13 +776,18 @@ def run_action(name: str, args: Any, path: Path, day: date) -> dict[str, Any]:
 
 
 def describe(name: str, args: Any, path: Path) -> tuple[dict[str, Any], str]:
-    """(the checked arguments, what the write would change in plain words), read-only. ToolError when it can't be done."""
+    """(the checked arguments, what the write would change in plain words), read-only. ToolError when it can't be done.
+    Whoever asks for the approval passes these arguments to apply(): they hold the account the card named (ASKED). "count"
+    has none, so the request itself never says whether a hidden account matched."""
     t = tool(name)
     if not t.write:
         raise ToolError(f"{name} is not a write tool")
     a = check_args(t, args)
     conn = read_connection(path)
     try:
+        if name == VISIBILITY:
+            account_id, summary = _visibility_plan(conn, a)
+            return ({**a, ASKED: account_id} if account_id else a), summary
         return a, PLANS[name](conn, a)
     finally:
         conn.close()
@@ -759,7 +801,10 @@ def apply(name: str, args: Any, path: Path, day: date) -> dict[str, Any]:
         return run_action(name, args, path, day)
     if not t.write:
         raise ToolError(f"{name} is not a write tool")
-    a = check_args(t, args)
+    asked = {}
+    if name == VISIBILITY and isinstance(args, dict) and ASKED in args:
+        asked, args = {ASKED: args[ASKED]}, {k: v for k, v in args.items() if k != ASKED}
+    a = {**check_args(t, args), **asked}
     conn = write_connection(path)
     try:
         return visibility.for_agents(conn, t.run(conn, a, day))

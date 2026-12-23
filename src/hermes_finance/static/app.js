@@ -503,7 +503,7 @@
   // A bank's avatar: its logo on a light round chip, or its initials on its colour. `status` adds the dot.
   function ia(inst, size = '', status, id, cached) {
     const info = cached || (id && INSTS.byId.get(id)) || INSTS.byName.get(inst) || null;
-    const known = INST[inst];
+    const known = has(INST, inst) ? INST[inst] : null;   // (a bank can be called "constructor")
     const bg = inkable(info && COLOR_RE.test(info.color || '') ? hexRgb(info.color) : known ? hexRgb(known[0]) : hslRgb(hue(inst || '?'), 0.4, 0.4));
     const dot = () => (status ? h('span', {class: `st${status === 'ok' ? '' : ' bad'}`}) : null);
     const bubble = () => h('span', {class: `ia ${size}`, 'aria-hidden': 'true', style: {background: bg}}, known ? known[1] : initials(inst), dot());
@@ -3283,7 +3283,7 @@
       ]},
       options: {interaction: {mode: 'index', intersect: false},
         scales: {x: {grid: {display: false}, border: {display: false}, ticks: {maxTicksLimit: 5, maxRotation: 0}},
-          y: yMoney({ticks: {maxTicksLimit: 4, callback: kf}})},
+          y: yMoney({ticks: {maxTicksLimit: 4, callback: axisMoney}})},
         plugins: {legend: {display: false}, tooltip: {callbacks: {label: (c) => (c.parsed.y == null ? '' : ` ${c.dataset.label}: ${money2(c.parsed.y)}`)}}}},
     });
   }

@@ -99,6 +99,9 @@ uv run finance bills --next 14d      # recurring bills coming up
 **All · Custom** switch, and `finance networth-custom`, choose which accounts *Custom* counts. That's one saved setting
 (`networth_excluded`), so the page and the CLI always agree.
 
+`finance accounts hide ACCOUNT` takes an account out of every total, and `finance accounts exclude ACCOUNT --from budgets`
+out of the sections you name. Both are also under Settings, Accounts in totals.
+
 Every command is in the [CLI reference](docs/reference/cli.md), generated from `finance --help`; the
 [user guide](docs/guide.md) covers each one in detail. More: [Getting started](docs/getting-started.md) and
 [Plaid setup](docs/plaid.md).

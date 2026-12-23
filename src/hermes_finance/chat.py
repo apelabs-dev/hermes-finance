@@ -111,7 +111,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
-from . import access, aisession, api, bridge, clibrain, config, mcp_state, prefs, redact, secretstore, tooldefs, usage, visibility
+from . import (access, aisession, api, bridge, clibrain, config, mcp_state, prefs, redact, secretstore, tooldefs, usage,
+               visibility)
 from .money import money
 
 log = logging.getLogger(__name__)
@@ -507,7 +508,8 @@ def _title(action: dict[str, Any]) -> str:
     if tool == "finance_delete_category":
         return f"Move {a['name']} into {a['move_to']} and delete it?"
     if tool == "finance_set_account_visibility":
-        return f"Hide {a['account']} from every total?" if a["action"] == "hide" else f"Count {a['account']} again?"
+        return {"hide": f"Hide {a['account']} from every total?", "exclude": f"Leave {a['account']} out of some sections?",
+                "include": f"Count {a['account']} in more sections?"}.get(a["action"], f"Count {a['account']} again?")
     if tool == "finance_sync":   # (a plain sync is a card only in a Hermes turn: bridge.sync_summary)
         return "Ask your banks for fresh data?" if a.get("refresh") else "Sync your banks now?"
     return TOOL_TITLES.get(tool, tool)
@@ -547,7 +549,9 @@ def _result_line(action: dict[str, Any]) -> str | None:
     if tool == "finance_delete_category":
         return f"Saved: moved its rows to {r.get('name', a['move_to'])} and deleted {r.get('deleted', a['name'])}"
     if tool == "finance_set_account_visibility":
-        return f"Saved: {a['account']} " + ("left every total" if a["action"] == "hide" else "counts again")
+        names = ", ".join(visibility.SECTIONS[s] for s in a.get("sections") or ())
+        return f"Saved: {a['account']} " + {"hide": "left every total", "exclude": f"is left out of {names}",
+                                            "include": f"counts in {names}"}.get(a["action"], "counts again")
     return "Saved"
 
 

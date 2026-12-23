@@ -248,7 +248,8 @@ def _amount_sql(cats: list[str], groups: list[str]) -> tuple[str, list[Any]]:
 
 def transactions(conn: sqlite3.Connection, params: dict[str, Any], today: date | None = None) -> dict[str, Any]:
     """_transactions, with ?account= (an account id, may repeat; visibility.filter_accounts). A hidden account's
-    transactions are here only when it is one of them, and `hidden_accounts` then names it: they're in no total."""
+    transactions are here only when it is one of them, and `hidden_accounts` then names it: they're in no total. The same
+    goes for an account left out of the Transactions list, in `left_out_accounts`: its payments still count elsewhere."""
     ids = list_param(params.get("account"), "account")
     if not ids:
         return _transactions(conn, params, today)
@@ -259,6 +260,7 @@ def transactions(conn: sqlite3.Connection, params: dict[str, Any], today: date |
     with visibility.picked(conn, ids):
         page = _transactions(conn, params, today, ids)
     page["hidden_accounts"] = [known[x] for x in ids if known[x]["state"] == "hidden"]
+    page["left_out_accounts"] = [known[x] for x in ids if known[x]["state"] == "counted" and "transactions" in known[x]["left_out"]]
     return page
 
 
@@ -310,6 +312,8 @@ def _transactions(conn: sqlite3.Connection, params: dict[str, Any], today: date 
     if accounts:
         where = where + [f"v.account_id IN ({', '.join('?' * len(accounts))})"]
         args = [*args, *accounts]
+    else:   # the account filter is the one place that lists a left-out account's transactions
+        where = [*where, insights.counts_sql(conn, "transactions")]
     full_where = where + [p[0] for p in (picked, tagged) if p]
     full_args = args + [a for p in (picked, tagged) if p for a in p[1]]
     page = transaction_page(conn, full_where, full_args, kind, limit, offset, sort)
@@ -440,7 +444,8 @@ def transaction_page(conn: sqlite3.Connection, where: list[str], args: list[Any]
 
 def recent(conn: sqlite3.Connection, month: str, n: int = 10) -> list[dict[str, Any]]:
     rows = conn.execute(
-        f"{TXN_SELECT} WHERE v.month = ? AND v.is_transfer = 0 ORDER BY {SORTS[DEFAULT_SORT]} LIMIT ?", (month, n)).fetchall()
+        f"{TXN_SELECT} WHERE v.month = ? AND v.is_transfer = 0 AND {insights.counts_sql(conn, 'transactions')} "
+        f"ORDER BY {SORTS[DEFAULT_SORT]} LIMIT ?", (month, n)).fetchall()
     return [_txn(r) for r in rows]
 
 
@@ -448,10 +453,12 @@ def recent(conn: sqlite3.Connection, month: str, n: int = 10) -> list[dict[str, 
 
 def overview(conn: sqlite3.Connection, params: dict[str, str], today: date) -> dict[str, Any]:
     month = month_param(params.get("month"), today)
-    rec = insights.recurring(conn, today)
-    items = [_clean_images(r) for r in rec["items"]]
-    cats = insights.category_spend(conn, month, today, rec)
-    alerts = insights.alerts(conn, month, today, cats)
+    rec = insights.per_section(conn, lambda s: insights.recurring(conn, today, section=s))
+    spent = insights.per_section(conn, lambda s: insights.category_spend(conn, month, today, rec(s), s))
+    bill_rec = rec("bills")
+    items = [_clean_images(r) for r in bill_rec["items"]]
+    cats, budget_cats = spent("spending"), spent("budgets")
+    alerts = insights.alerts(conn, month, today, budget_cats)
     nw = insights.net_worth(conn, history=False, today=today)
     banks = conn.execute("SELECT COUNT(*) FROM items WHERE removed_at IS NULL AND provider IN ('plaid','enablebanking')").fetchone()[0]
     api_items = alpaca.items_payload(conn)
@@ -459,13 +466,14 @@ def overview(conn: sqlite3.Connection, params: dict[str, str], today: date) -> d
     sf_connected = 1 if sf["connected"] else 0
     sf_broken = 1 if sf["state"] in ("needs_login", "subscription", "quota", "disconnected") else 0
     horizon = (today + timedelta(days=30)).isoformat()
-    flow = insights.cashflow(conn, 6, today, end=month)
+    flows = insights.per_section(conn, lambda s: insights.cashflow(conn, 6, today, end=month, section=s))
+    flow = flows("spending")
     return {
         "month": month,
         "today": today.isoformat(),
         "summary": insights.month_summary(conn, month, today),
-        "pace": insights.pace_projection(conn, month, today, rec),
-        "budgets": insights.budgets(conn, month, today, cats),
+        "pace": insights.pace_projection(conn, month, today, rec("spending")),
+        "budgets": insights.budgets(conn, month, today, budget_cats),
         "categories": cats,
         "spend_groups": insights.group_spend(conn, month, cats),
         "alerts": alerts,
@@ -477,18 +485,21 @@ def overview(conn: sqlite3.Connection, params: dict[str, str], today: date) -> d
                       + sum(it["status"] != "active" or bool(it["error_code"]) for it in api_items) + sf_broken},
         "bills": [r for r in items if r["kind"] == "bill"],
         "upcoming": [r for r in items if today.isoformat() <= r["next_expected"] <= horizon],
-        "recurring_totals": rec["monthly_totals"],
+        "recurring_totals": bill_rec["monthly_totals"],
         "cashflow": flow,
         "net_worth": {k: nw[k] for k in ("assets", "debts", "net", "custom")}
                      | ({"in_transit": nw["in_transit"]} if nw["in_transit"] else {}),   # TASK-22: counted in the net
         "investments": investments_tile(conn, today),
-        "debt": debt_tile(conn, today, nw["in_transit"]),
+        "debt": debt_tile(conn, today, insights.transit_entries(
+            conn, today, {*insights.excluded_accounts(conn, "investments"), *(a["id"] for a in nw["foreign"])},
+            insights.networth_excluded(conn))),
         "cards_due": cards_due(conn, today),
         "category_history": insights.category_history(conn, [m["month"] for m in flow["months"]]),
         "recent": recent(conn, month),
         "last_sync": last_sync(conn),
         "chart": {"excluded": chart_excluded(conn), "fixed_categories": list(insights.FIXED_CATEGORIES)},
-        "goals": goals.tile(conn, today),  # TASK-19: the Overview's Goals tile
+        # TASK-19: the Overview's Goals tile; `net` = the month's income - spending on the accounts Goals counts (#47)
+        "goals": {**goals.tile(conn, today), "net": flows("goals")["months"][-1]["net"]},
     }
 
 
@@ -536,7 +547,7 @@ def counts(conn: sqlite3.Connection, params: dict[str, str], today: date) -> dic
     month = month_param(params.get("month"), today)
     total, review = conn.execute(
         f"SELECT COUNT(*), COALESCE(SUM(CASE WHEN {REVIEW_SQL} THEN 1 ELSE 0 END), 0) "
-        "FROM v_transactions v WHERE v.month = ?", (month,)).fetchone()
+        f"FROM v_transactions v WHERE v.month = ? AND {insights.counts_sql(conn, 'transactions')}", (month,)).fetchone()
     b = insights.budgets(conn, month, today)
     return {"month": month, "transactions": total, "review": review, "over": b["over"], "warn": b["warn"],
             "recurring": insights.recurring(conn, today)["count"]}
@@ -624,14 +635,15 @@ def budget_groups(conn: sqlite3.Connection, cats: list[dict[str, Any]]) -> list[
 
 def budgets_page(conn: sqlite3.Connection, params: dict[str, str], today: date) -> dict[str, Any]:
     month = month_param(params.get("month"), today)
-    flow = insights.cashflow(conn, 6, today, end=month)
+    flow = insights.cashflow(conn, 6, today, end=month, section="budgets")
     months = [m["month"] for m in flow["months"]]
     raw = insights.suggest_caps(conn, 3, today)
     suggestions = quiet_suggestions(raw)
     # Every category's suggestion (capped or not; null when there's no usable one) for the budget editor's
     # "Suggested $X · Use". Only the editor shows it: capped rows stay quiet.
     editor = {c["category"]: c["suggested"] for c in raw["categories"]}
-    cats = [{**c, "suggested": editor.get(c["category"])} for c in insights.category_spend(conn, month, today)]
+    cats = [{**c, "suggested": editor.get(c["category"])}
+            for c in insights.category_spend(conn, month, today, section="budgets")]
     for c in cats:
         # polish P2A: a category with no budget that carries spending now but has no history to suggest from (the finer
         # Plaid mapping filed it there only lately) gets `starter`: what it has taken so far, rounded up like the rest.
@@ -659,7 +671,7 @@ def budgets_page(conn: sqlite3.Connection, params: dict[str, str], today: date) 
             "months": months,
             "coverage": [{"month": m["month"], "coverage": m["coverage"], "missing": m["missing"],
                           "is_current": m["is_current"]} for m in flow["months"]],
-            "series": insights.category_history(conn, months),
+            "series": insights.category_history(conn, months, "budgets"),
         },
     }
 

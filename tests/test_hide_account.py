@@ -6,10 +6,12 @@ that bank: every GET route and every agent read tool has to answer the same for 
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
 import sqlite3
+import time
 from datetime import date
 
 import pytest
@@ -17,8 +19,9 @@ import pytest
 import test_simplefin_sync as sf
 from agent_tools import TODAY, build, mcp_session, plugin_ctx, run_cli
 from factory import acct, bank, basic, cap, tx
-from hermes_finance import (api, bills, cli, config, db, features, goals, insights, manual, reads, reports_page, rulebook, simplefin_sync,
-                            tooldefs, transit, txmeta, valuation, visibility)
+from hermes_finance import (alpaca, api, bills, chat, cli, config, cronpipe, db, features, goals, insights, manual, mcp_server, mcp_state,
+                            reads, reports_page, rulebook, simplefin_sync, tooldefs, transit, txmeta, valuation, visibility)
+from hermes_finance.sync import ItemSyncResult
 from hidden_bank import (BANK, CARD, CHECKING, HIDDEN, ITEM, LOAN, MARK, SHARED, differences, mentions, pair_of_databases)
 from test_tools_task17 import READ_CALLS
 
@@ -205,6 +208,85 @@ def test_a_sync_answer_for_an_agent_leaves_the_hidden_bank_out(pair):
         "items": [{"item_id": "demo_nova", "institution_name": "Nova", "accounts": []}]}
     visibility.change(conn, unhide=HIDDEN)
     assert visibility.for_agents(conn, answer) is answer
+    conn.close()
+
+
+@pytest.mark.parametrize("role", ["daily", "weekly"])
+def test_the_scheduled_reports_agent_reads_nothing_about_a_hidden_account(pair, tmp_path, monkeypatch, capsys, role):
+    """What the job prints and the files its prompt names go to an AI, as a tool's answer does."""
+    _, business = pair
+    monkeypatch.setenv("FINANCE_DATA_DIR", str(business.parent))
+
+    def synced(conn, client, item=None):
+        result = ItemSyncResult(ITEM, BANK)
+        result.ok, result.added = True, 3
+        return [result]
+
+    monkeypatch.setattr(cli, "_client", lambda: object())
+    monkeypatch.setattr(cli, "sync_all", synced)
+    monkeypatch.setattr(cli.logos, "refresh_institutions", lambda *a, **k: None)
+    monkeypatch.setattr(cli.logos, "ensure_vendor_logos", lambda *a, **k: None)
+
+    def runner(args, timeout):
+        if args[0] in ("alpaca-sync", "revalue"):       # (their own test is the next one)
+            return 0, "skipped"
+        code, out, err = run_cli(args, capsys)
+        return code, out + err
+
+    def job(to):
+        out = io.StringIO()
+        cronpipe.run(role, to, runner=runner, today=TODAY, out=out)
+        return {"what it prints": out.getvalue().lower(), **{f.name: f.read_text().lower() for f in to.glob("*.json")}}
+
+    before = job(tmp_path / "before")
+    assert BANK.lower() in before["what it prints"]     # counted: named
+    change(business, hide=HIDDEN)
+    after = job(tmp_path / "after")
+    assert after.keys() == before.keys() and [k for k, text in after.items() if MARK in text] == []
+    assert "a hidden account's bank: +3" in after["what it prints"]
+
+
+def test_a_scheduled_step_says_nothing_about_a_hidden_manual_account(pair, monkeypatch, capsys):
+    _, business = pair
+    monkeypatch.setenv("FINANCE_DATA_DIR", str(business.parent))
+    monkeypatch.setattr(cli, "_today", lambda: TODAY)
+    conn = db.connect(business)
+    theirs = conn.execute("SELECT transaction_id FROM transactions WHERE account_id = ?", (CHECKING,)).fetchone()[0]
+    ours = conn.execute("SELECT transaction_id FROM transactions WHERE account_id NOT LIKE 'zqx%'").fetchone()[0]
+    conn.close()
+    value = {"provider": "carfax", "action": "valued", "message": "$9,000", "applied": True}
+    monkeypatch.setattr(valuation, "revalue", lambda *a: {"valued": 2, "failed": 0, "results": [
+        {"account_id": 90, "name": "Zqx Van", **value}, {"account_id": 1, "name": "Family car", **value}]})
+    monkeypatch.setattr(manual, "suggest_patterns", lambda *a: {"suggestions": [
+        {"card_id": 91, "card": "Zqx card", "transaction_id": ours}, {"card_id": 1, "card": "Kept card", "transaction_id": theirs},
+        {"card_id": 1, "card": "Kept card", "transaction_id": ours}]})
+    monkeypatch.setattr(alpaca, "sync", lambda *a: {"ok": True, "action": "saved", "message": "equity $1,230.00"})
+    steps = (["revalue"], ["match-payments", "--suggest", "--json"], ["alpaca-sync"])
+    monkeypatch.setattr(visibility, "hidden", lambda conn: {*HIDDEN, alpaca.ACCOUNT_ID})
+    by_hand, scheduled = ([run_cli([*s, *extra], capsys)[1] for s in steps] for extra in ([], ["--scheduled"]))
+    assert "Zqx Van" in by_hand[0] and "Zqx card" in by_hand[1] and "$1,230.00" in by_hand[2]        # the owner's own run
+    assert "Zqx" not in scheduled[0] and "Family car" in scheduled[0]
+    assert json.loads(scheduled[1])["suggestions"] == [{"card_id": 1, "card": "Kept card", "transaction_id": ours}]
+    assert "$" not in scheduled[2] and "alpaca-sync: saved" in scheduled[2]
+
+
+def test_an_agent_isnt_told_a_rule_only_a_hidden_account_uses(pair):
+    """A rule's pattern is the merchant's name."""
+    _, business = pair
+    conn = db.connect(business)
+    tid = conn.execute("SELECT transaction_id FROM transactions WHERE account_id = ? AND merchant_name LIKE 'Zqx%'",
+                       (CHECKING,)).fetchone()[0]
+    api.set_transaction_category(conn, {"transaction_id": tid, "category": "Other Shopping", "make_rule": True})
+    rules = lambda: tooldefs.run_read("finance_rules", {}, business, TODAY)  # noqa: E731
+    before = rules()
+    assert MARK in json.dumps(before["rules"]).lower()
+    change(business, hide=HIDDEN)
+    after = rules()
+    assert MARK not in json.dumps(after).lower() and after["counts"]["total"] == len(after["rules"])
+    assert [r["id"] for r in after["rules"]] == [r["id"] for r in before["rules"] if MARK not in r["pattern"].lower()]
+    assert MARK in json.dumps(rulebook.payload(conn)["rules"]).lower()                             # Settings still lists it
+    change(business, unhide=HIDDEN)
+    assert rules() == before
     conn.close()
 
 
@@ -779,6 +861,87 @@ def test_an_approval_never_covers_the_next_visibility_change(demo, monkeypatch):
     assert [x["action"] for x in asked] == ["approve"] * 5, asked
     keys = [x.get("rule_key") or "" for x in asked]
     assert len(set(keys)) == 5 and all(k.startswith("finance_set_account_visibility:") for k in keys), keys
+
+
+SET = "finance_set_account_visibility"
+
+
+@pytest.fixture
+def zeds(demo):
+    """Two accounts an agent can call "zed". Joint is hidden, so the word means Everyday."""
+    conn = db.connect(demo)
+    everyday, joint = [r[0] for r in conn.execute("SELECT account_id FROM accounts WHERE type = 'depository' LIMIT 2")]
+    with conn:
+        conn.execute("UPDATE accounts SET name = 'Zed Everyday', mask = '1111' WHERE account_id = ?", (everyday,))
+        conn.execute("UPDATE accounts SET name = 'Zed Joint', mask = '2222' WHERE account_id = ?", (joint,))
+    for mask in ("1111", "2222"):
+        tooldefs.apply(SET, {"action": "exclude", "account": mask, "sections": ["goals"]}, demo, TODAY)
+    visibility.change(conn, hide=[joint])
+    yield conn, everyday, joint
+    conn.close()
+
+
+def over_the_plugin(path, args, meanwhile):
+    ctx = plugin_ctx()
+    asked = ctx.hooks["pre_tool_call"][0](tool_name=SET, args=args, task_id="t")
+    assert asked["action"] == "approve"
+    meanwhile()
+    return asked["message"], json.loads(ctx.tools[SET](dict(args)))
+
+
+def over_mcp(path, args, meanwhile):
+    return decided(path, mcp_server._pending(path, SET, args, "a client")["pending_action"], meanwhile)
+
+
+def over_ask(path, args, meanwhile):
+    _, action = chat._propose(path, TODAY, SET, args, "a turn", time.monotonic() + 60)
+    conn = db.connect(path)
+    mcp_state.release(conn, "a turn")
+    conn.close()
+    return decided(path, action, meanwhile)
+
+
+def decided(path, action, meanwhile):
+    meanwhile()
+    conn = db.connect(path)
+    done = mcp_state.decide(conn, action["id"], True, lambda tool, a: tooldefs.apply(tool, a, path, TODAY), (tooldefs.ToolError,))
+    conn.close()
+    return action["summary"], done["result"]
+
+
+@pytest.mark.parametrize("ask", [over_the_plugin, over_mcp, over_ask])
+@pytest.mark.parametrize("args", [{"action": "hide"}, {"action": "exclude", "sections": ["budgets"]},
+                                  {"action": "include", "sections": ["goals"]}], ids=lambda a: a["action"])
+def test_an_approval_changes_the_account_its_card_named_or_nothing(demo, zeds, ask, args):
+    """The owner can change which accounts count while a card waits: the agent's word may then mean another account."""
+    conn, everyday, joint = zeds
+    now = lambda: (visibility.state(conn), visibility.left_out(conn))  # noqa: E731
+    args = {**args, "account": "zed"}
+
+    def swap():
+        visibility.change(conn, unhide=[joint], hide=[everyday])
+        swapped.append(now())
+
+    swapped = []
+    said, answer = ask(demo, args, swap)
+    assert "Zed Everyday" in said and "no counted account matches 'zed'" in answer["error"]
+    assert now() == swapped[0]                                               # neither account changed
+
+    visibility.change(conn, unhide=[everyday], hide=[joint])
+    before = now()
+    said, answer = ask(demo, args, lambda: visibility.change(conn, unhide=[joint]))   # "zed" is two accounts now
+    assert "Zed Everyday" in said and answer.get("applied", True) and "error" not in answer
+    after = now()
+    assert (after[0].get(everyday), after[1].get(everyday)) != (before[0].get(everyday), before[1].get(everyday))
+    assert after[1].get(joint) == before[1].get(joint) and joint not in visibility.hidden(conn)
+
+
+def test_an_agent_cant_name_an_account_by_the_cards_own_id(demo, zeds):
+    _, everyday, _ = zeds
+    args = {"action": "hide", "account": "zed", "account_id": everyday}
+    assert plugin_ctx().call(SET, args)["directive"]["action"] == "block"
+    with pytest.raises(tooldefs.ToolError, match="account_id"):
+        tooldefs.describe(SET, args, demo)
 
 
 # --- the dashboard's endpoint ---------------------------------------------------------------------------------------------------

@@ -165,3 +165,27 @@ confirmation.actions.find(e=>e.label==='Remove').onclick().then(()=>{
 """
     result = subprocess.run([NODE, '-'], input=harness, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason='node is not installed')
+def test_a_bank_named_like_an_object_property_gets_its_initials():
+    """A bank's name is its own choice: "constructor" is one of every object's properties, not a known bank."""
+    source = (STATIC / 'app.js').read_text()
+
+    def cut(start, end):
+        at = source.index(start)
+        return source[at:source.index(end, at)]
+
+    harness = "const assert=require('node:assert/strict');\nconst h=(tag,p,...kids)=>({bg:p.style&&p.style.background,kids});\n" + '\n'.join([
+        cut('  const has = (obj, key)', '\n'), cut('  function hue(s)', '  const rgbHex'), cut('  function initials(s)', '  // Merchant logo'),
+        cut('  const INST = {', '  const instShort'), 'const INSTS = {byId: new Map(), byName: new Map()};',
+        cut('  const COLOR_RE', '  // Manual accounts: a logo only')]) + r"""
+for (const name of ['constructor','__proto__','toString','valueOf','hasOwnProperty','Harbour']) {
+  const got=ia(name);
+  assert.match(String(got.bg),/^rgb\(\d+,\d+,\d+\)$/,name);
+  assert.equal(typeof got.kids[0],'string',name);
+}
+assert.notEqual(ia('Chase').bg,ia('Chasf').bg);
+"""
+    result = subprocess.run([NODE, '-'], input=harness, text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
