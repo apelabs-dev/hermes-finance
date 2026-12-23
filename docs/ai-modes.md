@@ -30,9 +30,13 @@ command group.
 - **`finance_sync`** runs without asking, except `refresh=true` on a paid Plaid plan, which Plaid bills.
 - **Where nobody can answer**, the hook blocks instead of asking. Hermes's `approvals.cron_mode`, `unattended_mode` or
   `single_query_mode` set to `approve` would otherwise turn the request into a yes nobody gave:
-    - in a scheduled job: the four writes and `finance_sync` (the job has already synced);
-    - on an unattended platform (the API server, webhooks) and in a single-query `hermes chat -q` run: the four writes
+    - in a scheduled job: every write and `finance_sync` (the job has already synced);
+    - on an unattended platform (the API server, webhooks) and in a single-query `hermes chat -q` run: every write
       and a billed refresh.
+- **Accounts that don't count.** A hidden account is in no tool's answer, even when asked for by name; an agent is told
+  only how many are hidden. An account left out of some sections is named, with those sections. Start a new chat in
+  Hermes or your MCP client after you hide an account, because the old chat can still hold its numbers
+  ([Accounts in totals](guide.md#accounts-in-totals)).
 - `hermes finance crons status|plan|apply` sets up the daily and weekly reports, only when you run it:
   [Scheduled reports](plugin-crons.md).
 - `hermes finance completion` is the bridge the Ask panel uses when **Settings → AI provider** is **Hermes**: one

@@ -11,12 +11,23 @@ in the database's `settings` table, not in the browser. `finance settings` print
 |---|---|
 | Plaid keys | *Set* or *Missing*. **Replace keys** writes a new client ID and secret to the secrets file. |
 | Plaid environment | Production (your banks) or Sandbox (fake demo data). Switching asks for the matching keys. |
-| Plaid connections | Slots used out of 10. Removing a bank doesn't free one ([why](plaid.md#slots)). |
+| Plaid connections | Slots used out of 10. Removing a bank doesn't free one ([why](plaid.md#slots)). SimpleFIN and Enable Banking use none. |
 | Plaid plan | Trial or Paid. Plaid doesn't tell the app, so you pick it. On Paid, Plaid bills each linked bank monthly. |
 | Allow on-demand bank refresh | Adds *Ask banks for fresh data* to the Sync now panel. On by default for Trial and Sandbox, off for Paid (billed per request). Changing the plan resets it to that plan's default. |
+| SimpleFIN | The connection's state, today's requests, duplicates to review, and **Remove**. See [SimpleFIN setup](simplefin.md). |
 | Alpaca | Connect, replace or remove a read-only Alpaca key. The app reads the live account's balance and positions once a day and never trades. It uses no Plaid slot. |
 
-Banks and their **Reconnect** buttons are on the Accounts page.
+Banks and their **Reconnect** buttons are on the Accounts page. So are European banks, with **Renew** and **Disconnect**
+([European bank setup](enablebanking.md)).
+
+## Accounts in totals
+
+Every account, in four groups: **Hidden everywhere**, **Left out of some sections**, **Duplicate** (the copy that doesn't
+count when SimpleFIN and Plaid both send an account) and **Counted everywhere**. *Hide everywhere* takes an account out of
+every total, report and agent answer. *Leave out of some sections* stops counting it only in Budgets, Spending, Bills and
+so on. It keeps syncing and nothing is deleted. `finance accounts` does
+the same from the terminal. What each choice changes, and what agents can see:
+[Accounts in totals](guide.md#accounts-in-totals).
 
 ## Access & security
 
@@ -119,8 +130,8 @@ Dark (the default), light, or system (follows the device).
 - **Export CSV**: every transaction as a CSV download.
 - **Download backup**: a consistent copy of the database with every credential removed ([what's
   removed](security.md#what-stays-on-your-computer)).
-- **Import** (the same as **Add account** → **Import a file**): a bank's CSV (you match the columns in a preview), OFX or QFX, into a
-  manual account. Rows that are already there are skipped.
+- **Import** (the same as **Add account** → **Import a file**): a bank's CSV (you match the columns in a preview), OFX or QFX, or a
+  [PDF statement](pdf-import.md), into a manual account. Rows that are already there are skipped.
 
 ## Categories
 
@@ -181,6 +192,8 @@ list. Deleting a rule leaves the transactions it filed as they are.
 | `HERMES_CHROME_DEVTOOLS` | `127.0.0.1:9222` | The Chrome used for Carfax (`host:port`), or `off` |
 | `FINANCE_CONTACT` | none | An email or URL added to the User-Agent of picture requests, as Wikimedia asks |
 | `HERMES_PLAID=off` | unset | Refuse every Plaid call (the tests set it) |
+| `HERMES_SIMPLEFIN=off` | unset | Refuse every SimpleFIN request (the tests set it) |
+| `HERMES_ENABLEBANKING=off` | unset | Refuse every Enable Banking request (the tests set it) |
 | `HERMES_ALPACA=off` | unset | Make no Alpaca request (the tests set it) |
 
 Keys read from the **env file** (not from the process environment): `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`,

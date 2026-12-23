@@ -194,6 +194,9 @@ the child's whole process group. On Windows it stops only the child. See [PDF st
   unattended platforms. Answer "session" or "always" and Hermes stops asking for that tool, except for hiding an
   account or counting it again: it asks every time, unless you turned Hermes's approvals off.
 - **The Ask panel** shows a write as an approval card. Nothing is applied until you tap Approve.
+- **Hiding an account isn't a lock.** It keeps the account out of the agent tools, Ask, MCP and the scheduled reports. An
+  agent that can run commands on your computer can still read it with `finance query`, or count it again with
+  `finance accounts unhide`.
 - **Deleting a categorization rule** has no agent tool: only you can do it, in Settings or with `finance rules delete`.
 
 ## What leaves your computer

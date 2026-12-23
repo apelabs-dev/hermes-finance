@@ -16,13 +16,13 @@ flowchart LR
         end
         tools["Agent tools<br/>tooldefs.py"]
         reads["Read-only answers<br/>reads.py, insights.py, portfolio.py"]
-        sync["Sync<br/>sync.py, syncnow.py, link.py"]
+        sync["Sync<br/>sync.py, simplefin_sync.py,<br/>enablebanking.py"]
         db[("data/finance.db<br/>SQLite")]
         secrets[["secrets.env<br/>keys"]]
         plugin["Hermes plugin<br/>hermes_plugin/"]
         stdio["finance mcp<br/>(stdio)"]
     end
-    plaid(["Plaid API"])
+    plaid(["Plaid, SimpleFIN Bridge,<br/>Enable Banking"])
     llm(["AI provider<br/>(API-key mode)"])
     hermes(["Hermes and its model"])
     mcpclient(["MCP clients"])
@@ -66,7 +66,9 @@ flowchart LR
 - **The agent tools** are defined once (`tooldefs.py`) and wired into three adapters: the Hermes plugin
   (`hermes_plugin/`), the MCP server (`mcp_server.py`, stdio and HTTP), and the Ask panel (`chat.py`).
 - **Sync** (`sync.py`) uses Plaid's `/transactions/sync` with a stored cursor, plus `/accounts/get`, and
-  `/liabilities/get` and `/investments/holdings/get` where the bank has those products. Then it classifies
+  `/liabilities/get` and `/investments/holdings/get` where the bank has those products. SimpleFIN (`simplefin_sync.py`)
+  and Enable Banking (`enablebanking.py`) sync in their own passes, and a failure in one doesn't stop the others. Then it
+  classifies
   (`classify.py`) and takes daily balance and holding snapshots. Net worth and portfolio history come only from those
   snapshots: nothing is back-filled.
 - **Scheduled work** is not in the app. The plugin's jobs run `python -m hermes_finance.cronpipe daily|weekly`
@@ -106,6 +108,10 @@ Conventions every query relies on:
 | `db.py` | Schema, migrations, read-write and read-only connections |
 | `config.py`, `prefs.py`, `secretstore.py` | Paths and keys; typed settings; the secrets file |
 | `plaid.py`, `link.py`, `sync.py`, `syncnow.py` | Plaid client; Link and the overlap check that asks before an exchange; sync; Sync now and refresh |
+| `simplefin.py`, `simplefin_sync.py` | SimpleFIN client; claim, request budget, sync and duplicates |
+| `enablebanking.py`, `ebconnect.py` | Enable Banking client and sync; connecting, renewing and disconnecting |
+| `visibility.py` | Which accounts count: hidden, duplicate, or left out of a section |
+| `reports.py`, `reports_page.py` | The Reports numbers and the forecast; the pages' JSON |
 | `classify.py`, `rulebook.py`, `ai.py` | Rules and Plaid defaults; the rules manager; the AI queue and apply |
 | `insights.py`, `portfolio.py`, `reads.py` | Budgets, recurring, cash flow, net worth; investments and debt; the read commands |
 | `manual.py`, `importer.py`, `importfile.py` | Manual accounts and loan / card payment matching; CSV, OFX and QFX import |

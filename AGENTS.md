@@ -8,7 +8,7 @@ See that page for scope and the exact enforcing tests before changing layout.
 
 ## The project
 
-A self-hosted personal-finance dashboard: Plaid → a local SQLite database → budgets, bills, goals, loans,
+A self-hosted personal-finance dashboard: your banks → a local SQLite database → budgets, bills, goals, loans,
 investments, net worth. The numbers are exposed through a Hermes plugin (native tools), an MCP server (read-only by
 default), and an API-key mode where the app runs its own tool loop for the Ask panel. Python 3.12, managed with uv.
 

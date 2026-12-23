@@ -31,7 +31,7 @@ Each request asks the model for exactly one decision, as JSON:
 | Decision | What the app does |
 |---|---|
 | `{"kind": "read", "tool", "arguments"}` | Runs that read itself (one of the `finance_*` read tools) and asks again with the result |
-| `{"kind": "propose", "tool", "arguments"}` | Records an approval card (the four writes, and `finance_sync`) and asks again |
+| `{"kind": "propose", "tool", "arguments"}` | Records an approval card (any write tool, and `finance_sync`) and asks again |
 | `{"kind": "answer", "text"}` | Shows the answer, with the source lines of the reads the app ran and the turn's cards |
 
 The app checks every decision itself: exactly one of these shapes, no other field, a tool from the list for its kind,

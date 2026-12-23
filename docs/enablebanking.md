@@ -1,12 +1,18 @@
 # European bank accounts with Enable Banking
 
-Enable Banking AIS can import personal accounts, booked balances, available balances and booked transactions into the existing dashboard. Choose it when the institution offers personal account information in the Enable Banking directory.
+**Tested with synthetic data only.** Connecting, renewing, disconnecting and syncing have run against made-up responses.
+No bank sandbox or production account has been used yet. If you connect a real bank, please report how it went in an
+issue.
+
+Enable Banking gives read-only access to personal accounts at European banks. The app imports booked balances, available
+balances and booked transactions into the same pages as every other account. Choose it when your bank offers personal
+account information in the Enable Banking directory.
 
 ## Register and authorize
 
 1. Register an application in the Enable Banking control panel. Select account information access. Whitelist the exact redirect URL `http://127.0.0.1:18765/enablebanking/callback`. Keep the application ID and private RSA PEM outside the checkout. The sandbox uses its own application and synthetic bank logins. [Provider quick start](https://enablebanking.com/docs/api/quick-start/)
 2. For personal production use, activate the restricted production application by linking your own accounts in the control panel. Then authorize the app. Linking and granting the app consent are separate steps. The provider currently offers this restricted use free of charge under its terms. Limits on linked accounts and requests may apply. Commercial access needs a separate agreement. [Linked accounts](https://enablebanking.com/docs/api/linked-accounts/) · [Terms and quotas](https://enablebanking.com/terms/)
-3. In the app checkout, install the optional signing dependency with `uv sync --extra enablebanking`. Give the owner sole access to the PEM file (`chmod 600`). Configure `ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_KEY_FILE` in the environment of the CLI and dashboard, then restart the dashboard. The latter holds the path. Keep the key, authorization URL and callback out of chat, screenshots, logs and shell history.
+3. In the app checkout, install the optional signing dependency with `uv sync --extra enablebanking` (name your other extras in the same command: `uv sync` removes the ones you leave out). Give the owner sole access to the PEM file (`chmod 600`). Configure `ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_KEY_FILE` in the environment of the CLI and dashboard, then restart the dashboard. The latter holds the path. Keep the key, authorization URL and callback out of chat, screenshots, logs and shell history.
 4. Connect the bank in the dashboard, as described below. The command line does the same: run `uv run finance enablebanking connect --country ES --bank 'Banco de Sabadell'`, substituting the exact directory name for your application's environment, and open the printed URL in a browser on the same machine. Run the same command to renew consent. The requested duration comes from the institution's current maximum, and the returned expiry governs sync. Revoking consent at the bank can end access earlier.
 5. Use **Sync now**, `finance sync` or the existing daily `finance sync --scheduled` job. The MCP server and native Hermes plugin use the existing `finance_sync` tool. Account and transaction tools read the same local records. Set the dashboard display currency to EUR if desired. Each transaction retains its reported currency. For Hermes-managed syncs, configure the application ID and PEM as the optional `ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_PRIVATE_KEY` secrets through Hermes. The Python environment executing a sync needs the optional signing dependency. Reports running in a separate process need their Hermes secrets available there too.
 
@@ -41,4 +47,4 @@ The session-scoped account UID is used only for API calls. The primary identific
 
 Each timestamp records when this app observed that balance component. A bank may separately report when an amount last changed. These observations do not establish that bank-reported date. Forecast dates its opening cash by the last observation of the available balance. Net worth dates the booked amount separately. Omitted accounts keep both amounts marked as carried forward until a later sync observes them.
 
-Schema v32 stores the ID of each consent so the app can close it, counts how often a connection was disconnected or brought back, and keeps every existing row. Back up the database before upgrading. Connecting, renewing and disconnecting have been tested with synthetic responses only. No bank sandbox or production account has been used yet. If you connect a real bank, please report how it went in an issue.
+Schema v32 stores the ID of each consent so the app can close it, counts how often a connection was disconnected or brought back, and keeps every existing row. Back up the database before upgrading ([Upgrading](getting-started.md#upgrading)).

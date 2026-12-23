@@ -19,7 +19,9 @@
 <a href="#the-three-ai-modes"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Hermes_Agent-fff?style=flat"><img alt="Hermes Agent" src="https://img.shields.io/badge/Hermes_Agent-111827?style=flat"></picture></a>
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/MCP-fff?style=flat&logo=modelcontextprotocol&logoColor=000"><img alt="MCP" src="https://img.shields.io/badge/MCP-000?style=flat&logo=modelcontextprotocol&logoColor=white"></picture>
 ![Plaid](https://img.shields.io/badge/Plaid-111111?style=flat)
-![OFX / QFX / CSV import](https://img.shields.io/badge/OFX%20%2F%20QFX%20%2F%20CSV_import-5b6b8c?style=flat)
+![SimpleFIN](https://img.shields.io/badge/SimpleFIN-2b6cb0?style=flat)
+![Enable Banking](https://img.shields.io/badge/Enable_Banking-0f766e?style=flat)
+![OFX / QFX / CSV / PDF import](https://img.shields.io/badge/OFX%20%2F%20QFX%20%2F%20CSV%20%2F%20PDF_import-5b6b8c?style=flat)
 
 <sub>Built with</sub>
 
@@ -36,10 +38,10 @@
 ---
 
 A self-hosted personal-finance dashboard for people who already run [Hermes](#the-three-ai-modes). It pulls your
-accounts, balances and transactions from Plaid, SimpleFIN Bridge or Enable Banking AIS into a SQLite file on your own computer. It
-files spending into categories and tracks budgets, recurring bills, goals, loans, investments and net worth. For what
-neither can see (a car, a home, a loan from a lender that isn't connected) you add an account by hand or import a CSV,
-OFX or QFX file.
+accounts, balances and transactions from Plaid, SimpleFIN Bridge or Enable Banking (European banks) into a SQLite file
+on your own computer. It files spending into categories and tracks budgets, recurring bills, goals, loans, investments
+and net worth. For what they can't see (a car, a home, a loan from a lender that isn't connected) you add an account by
+hand or import a CSV, OFX, QFX or PDF file.
 Your agent gets the same numbers as native tools, over MCP, or through the dashboard's own Ask panel.
 
 Full documentation: [`docs/`](docs/index.md), a MkDocs site (`uvx --python 3.12 --with "mkdocs-material>=9.5,<10" --from "mkdocs>=1.6,<2" mkdocs build --strict`).
@@ -100,23 +102,24 @@ uv run finance bills --next 14d      # recurring bills coming up
 (`networth_excluded`), so the page and the CLI always agree.
 
 `finance accounts hide ACCOUNT` takes an account out of every total, and `finance accounts exclude ACCOUNT --from budgets`
-out of the sections you name. Both are also under Settings, Accounts in totals.
+takes it out of only the sections you name. Both are also in Settings → Accounts in totals
+([user guide](docs/guide.md#accounts-in-totals)).
 
 Every command is in the [CLI reference](docs/reference/cli.md), generated from `finance --help`; the
 [user guide](docs/guide.md) covers each one in detail. More: [Getting started](docs/getting-started.md) and
 [Plaid setup](docs/plaid.md).
 
 > **The 10-connection rule.** A Plaid Trial account allows at most 10 Items (bank logins) for the life of the account,
-> and removing one does not give the slot back. The app counts every connection ever made (`slots used: N / 10`,
-> an estimate), allows several logins at one bank (each its own connection), and offers **Reconnect** (Link's update
+> and removing one does not give the slot back. SimpleFIN and Enable Banking use no slot. The app counts every Plaid
+> connection ever made (`slots used: N / 10`, an estimate), allows several logins at one bank (each its own connection), and offers **Reconnect** (Link's update
 > mode, no new Item) for a broken one. A link whose accounts overlap an existing login is never exchanged: the app
 > asks first, and only Connect anyway stores it. Details: [Plaid setup](docs/plaid.md).
 
 ## Install as a Hermes plugin
 
-Version 0.2.0 is a beta. No bank or API key is required to install the plugin or read
-a local database. Plaid, market data and AI providers are optional; manual accounts,
-imports and synthetic data work without them.
+No bank or API key is required to install the plugin or read a local database. Bank
+connections, market data and AI providers are optional; manual accounts, imports and
+synthetic data work without them.
 
 The plugin is an adapter, so first prepare a trusted **app checkout** with Python 3.12
 and uv. Do not install the app into Hermes's Python 3.11 environment. Replace `<owner>`
@@ -179,9 +182,10 @@ run `uv run python tests/demo_data.py /tmp/finance-plugin-demo` and set
 `HERMES_FINANCE_DATA_DIR` in the profile settings to `/tmp/finance-plugin-demo`.
 The plugin opens reads read-only and never creates a missing database.
 
-Each category change, rule, budget cap and tracked bill requires approval. Scheduled
-and unattended runs block those writes. Sync contacts Plaid; a billed bank refresh
-also requires approval. Optional report jobs run subprocesses only after explicit
+Each category change, rule, budget cap, tracked bill and change to which accounts count
+requires approval. Scheduled and unattended runs block those writes. Sync contacts the
+providers you connected (Plaid, SimpleFIN, Enable Banking); a billed Plaid refresh also
+requires approval. Optional report jobs run subprocesses only after explicit
 `hermes finance crons apply`. The Ask completion bridge delegates to Hermes's
 configured model and authentication.
 
@@ -259,7 +263,12 @@ the 10-connection rule above first. Without them the app still runs on manual ac
 
 ### Integration: European bank accounts
 
-Connect personal accounts through Enable Banking AIS to sync balances and booked transactions. Connect, renew and disconnect in the dashboard or with `finance enablebanking connect`. Dashboard, scheduled jobs and Hermes tools share the imported records. Tested with synthetic data only so far. [European bank setup](docs/enablebanking.md).
+Personal accounts at European banks through Enable Banking, read-only: balances and booked transactions. It has been
+tested with synthetic data only, not yet with a real bank. You need your own Enable Banking application and its private
+key. Run `uv sync --extra enablebanking`, set `ENABLE_BANKING_APP_ID` and `ENABLE_BANKING_KEY_FILE`, then choose
+**Add account → Link a bank or card → Bank in Europe**. You renew and disconnect in the dashboard too. `finance
+enablebanking connect` connects and renews from the command line. Details: [European bank setup](docs/enablebanking.md).
+Check: `finance doctor` shows `ok enablebanking`.
 
 ### Integration: SimpleFIN Bridge (banks, no Plaid slot)
 
@@ -345,7 +354,7 @@ Everything that leaves the computer, and when: [Security model](docs/security.md
   multi-user or multi-account (several people with their own data and permissions) support, and no concurrent-session
   story (two people editing at once are not coordinated beyond SQLite's own locking). These are out of scope.
 - **10 Plaid connections per database, ever.** The cap is fixed in the code at the Trial plan's limit
-  (`config.SLOT_LIMIT`), and the count shown is an estimate. Every connection ever made counts. Use **Reconnect** for
+  (`config.SLOT_LIMIT`), and the count shown is an estimate. Every Plaid connection ever made counts. Use **Reconnect** for
   a broken one; a second, different login at one bank is fine (it is its own connection), and the same login again is
   never exchanged — the app asks before it stores anything.
 - **US banks only** in Plaid Link. Totals count only accounts in the display currency (Settings → Region); nothing is converted.
@@ -359,11 +368,12 @@ Everything that leaves the computer, and when: [Security model](docs/security.md
   **Sync now**.
 - **Car and home values scrape free public pages** (Carfax through your own Chrome with remote debugging, and Redfin).
   They can break or block lookups. Both are off on a new install and capped per month.
-- **Upgrades migrate the schema automatically.** Every command and `finance serve` open the database through
-  `db.connect()`, which runs the migrations when the file's schema version (`PRAGMA user_version`) is older than the
-  code's (`db.SCHEMA_VERSION`). Each step is idempotent and the version is stamped last, so an interrupted upgrade is
-  finished by the next start. **Back up before upgrading** (`finance backup --out PATH`); `finance doctor` says when an upgrade is pending and tries it in memory
-  first.
+- **Upgrades migrate the schema automatically.** `finance serve`, `finance sync`, `finance status` and the commands that
+  change data open the database through `db.connect()`, which runs the migrations when the file's schema version (`PRAGMA user_version`) is older than
+  the code's (`db.SCHEMA_VERSION`). Each step is idempotent and the version is stamped last, so an interrupted upgrade
+  is finished by the next start. The read commands and the agent tools never upgrade a database; on an older one they
+  ask you to run `finance sync` once. **Back up before upgrading** ([Upgrading](docs/getting-started.md#upgrading)).
+  `finance doctor` says when an upgrade is pending and tries it in memory first.
 - **Downgrades are not supported.** An older version of the code doesn't know a newer schema; `finance restore`
   refuses a backup newer than the code, and `finance doctor` reports such a database as an error. To go back, restore
   a backup taken before the upgrade.
@@ -390,7 +400,8 @@ file; install its pre-commit hook with `scripts/install-hooks.sh` ([docs/dehardc
 ## Built with
 
 Python 3.12's standard library, plus `argon2-cffi` (the built-in login's password hashes) and `ofxtools` (OFX and QFX
-import). Optional extras: `mcp` (the MCP server) and `photos` (background removal for car photos). The one front-end
+import). Optional extras: `mcp` (the MCP server), `photos` (background removal for car photos), `pdf` (PDF statement
+import) and `enablebanking` (signs the requests to Enable Banking). The one front-end
 library, Chart.js v4.5.1, is vendored at `src/hermes_finance/static/vendor/chart.umd.min.js`, MIT license alongside
 (sha256 `48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a`). The only script loaded from elsewhere is Plaid Link.
 

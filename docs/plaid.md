@@ -121,9 +121,9 @@ instead of guessing:
    note is counted per completed Link, however often it was submitted or retried.
 
 If you connect the second login anyway, the overlapping accounts appear under **both** logins in Accounts, every sync
-and net worth. To count only one copy, leave the other out with the existing net-worth exclusion: **Custom** net
-worth on the Accounts page (Edit sheet) or `finance networth-custom --exclude <nw_id>`, or out of every read with the
-account policy (`finance account-policy --exclude <id>`). No new mechanism.
+and net worth. To count only one copy, hide the other everywhere (**Settings → Accounts in totals**, or
+`finance accounts hide ACCOUNT`), or leave it out of only the sections you choose:
+[Accounts in totals](guide.md#accounts-in-totals).
 
 The comparison needs the accounts Link reports; a Link completion with none is refused before the exchange
 (`rejected` in `link_attempts`), because an existing login cannot be ruled out.
@@ -147,7 +147,7 @@ bank's saved status stays as it was.
 
 - **`finance sync`** pulls new, changed and removed transactions from each bank's stored cursor, balances, and
   liabilities and holdings where the bank has those products. It then applies your rules and Plaid's categories, and
-  fetches missing logos. It exits 1 only if every bank failed.
+  fetches missing logos. It exits 1 when any bank failed, also when the others synced.
 - **Sync now** (the dashboard header, the `finance_sync` tool) runs the same sync. One runs at a time (a second
   gets 409), at most once a minute per bank (429 with `retry_after`).
 - **Ask banks for fresh data** (in the Sync now panel, or `finance_sync` with `refresh=true`) first calls Plaid's

@@ -12,8 +12,9 @@ below; never from memory, never estimated.
 
 ## Where the data lives
 
-- One local SQLite database, filled by hermes-finance from the user's banks (Plaid) plus accounts they entered by hand
-  (cars, homes, loans, cards Plaid can't see). The read tools open it read-only and never call a bank.
+- One local SQLite database, filled by hermes-finance from the user's banks (Plaid, SimpleFIN or Enable Banking) plus
+  accounts they entered by hand (cars, homes, loans, cards no provider can see). The read tools open it read-only and
+  never call a bank.
 - The data is only as fresh as the last sync: `finance_status` shows each bank's last sync, any connection error and
   `data_age` ("synced 14 h ago"). Say so when a bank needs reconnecting instead of presenting stale numbers as current.
 - `finance_sync` pulls what the banks already sent (no approval needed; one sync a minute per bank) and says what
