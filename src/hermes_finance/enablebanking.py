@@ -8,7 +8,6 @@ import stat
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
-from http.server import HTTPServer  # noqa: F401 (ebconnect.py's listener)
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit

@@ -19,13 +19,14 @@ import logging
 import re
 import secrets
 import socket
+import socketserver
 import sqlite3
 import threading
 import time
 from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
@@ -151,6 +152,14 @@ class Attempt:
                 "accounts": self.accounts,
                 "expires_at": datetime.fromtimestamp(self.wall, timezone.utc).isoformat(timespec="seconds")
                 if self.wall else None}
+
+
+class _ReturnServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer's own looks 127.0.0.1 up in reverse DNS (see web._Server). Connect answers after this bind, so where
+        # the lookup stalls, "Opening the bank…" stayed up for as long as the resolver took to give up.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Connector:
@@ -352,7 +361,7 @@ class Connector:
 
     def _reserve(self, attempt: Attempt):
         """The return port, taken but still closed: nothing can connect to it before the attempt waits."""
-        server = eb.HTTPServer(("127.0.0.1", urlsplit(eb.REDIRECT).port), self._handler(attempt), bind_and_activate=False)
+        server = _ReturnServer(("127.0.0.1", urlsplit(eb.REDIRECT).port), self._handler(attempt), bind_and_activate=False)
         try:
             server.server_bind()
         except OSError:

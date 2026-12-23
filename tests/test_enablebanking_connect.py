@@ -211,6 +211,14 @@ def test_a_pasted_address_connects(app, bank, conn):
     assert port_is_closed()
 
 
+def test_connecting_asks_no_resolver_about_this_computer(app, bank, monkeypatch):
+    """HTTPServer's own server_bind looks 127.0.0.1 up in reverse DNS. Where nothing answers that, as on the Nightly's
+    Mac, the answer to Connect waited for it: the sheet said "Opening the bank…" for more than 8 s (51265195764)."""
+    asked = []
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: asked.append(a) or "localhost")
+    assert connect(app)["listening"] and asked == []
+
+
 def test_the_local_listener_connects_by_itself(app, bank, conn):
     attempt = connect(app)
     path = urlsplit(address(bank))
