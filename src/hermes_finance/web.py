@@ -32,6 +32,7 @@ from . import access, admin, api, auth, config, db, link, logos, manual, photos,
 from . import clibrain  # CLI brains: the server's SIGTERM/atexit cleanup of a child a turn may run
 from . import features  # TASK-19 (Batch C): goals, splits / notes / tags / saved filters, bills calendar, rollover, Alpaca
 from . import chat      # TASK-23: the Ask panel (/api/chat*)
+from . import ebconnect  # issue #61: connect, renew and disconnect Enable Banking (/api/enablebanking*)
 from . import reports_page  # 0.5 B2: the Reports pages' GET payloads (Spending year view, Cash flow, Forecast)
 from .plaid import PlaidClient, PlaidError
 
@@ -99,13 +100,13 @@ FEATURE_FILES = ("iconpick", "goals", "txmeta", "billcal", "rollover", "alpaca",
                  "txfilter",                                                       # + polish P1's Transactions filters
                  "wherewent",                                                      # + polish P2b's grouped spending card
                  "simplefin",                                                      # + v21's SimpleFIN chooser and sheets
+                 "enablebanking",                                                  # + issue #61's European banks
                  "settingsskel",                                                   # + polish: Settings' loading skeleton
                  "reports",                                                        # + 0.5 B2's Reports pages
                  "forecasthover",                                                  # + the Forecast chart's day card
                  "pdfimport",                                                      # + 0.5's PDF import screens
                  "accounttotals",                                                  # + #47's Accounts in totals
                  "budgets")                                                        # + polish P2A's grouped Budgets (last)
-STATIC_FILES["enablebanking.js"] = "text/javascript; charset=utf-8"
 STATIC_FILES["popclose.js"] = "text/javascript; charset=utf-8"   # B2: one close-on-scroll rule for every popover (no CSS)
 STATIC_FILES.update({f"{n}.js": "text/javascript; charset=utf-8" for n in FEATURE_FILES})
 STATIC_FILES.update({f"{n}.css": "text/css; charset=utf-8" for n in FEATURE_FILES})
@@ -192,6 +193,7 @@ class App:
         self.allowed_users = {access.canonical_identity(u) for u in allowed_users if u.strip()}
         self._client: PlaidClient | None = None
         self.today: Callable[[], date] = date.today  # tests pin this
+        self.enablebanking = ebconnect.Connector(db_path)   # the one Enable Banking attempt this server may have open
         self._mcp_bridge = None  # mcp_server.HttpBridge, started by the first /mcp request
         self._mcp_lock = threading.Lock()
         self._out = threading.local()  # extra response headers (Set-Cookie) for respond()
@@ -321,6 +323,8 @@ class App:
                 return admin.route(self, req)
             if chat.handles(path):   # TASK-23: past the same gate (and, with the built-in login, its CSRF check)
                 return chat.route(self, req)
+            if ebconnect.handles(path):   # issue #61: the same gate and CSRF check
+                return ebconnect.route(self, req, chat._request_owner(req))
             if method == "GET":
                 if path == "/":
                     return 200, HTML, self.page(tailnet=host not in self.allowed_hosts(),
@@ -471,7 +475,8 @@ class App:
         """Logos and pictures may be cached by the browser for a day (their URLs carry a version); everything else:
         no-store."""
         bare = path.partition("?")[0]
-        return LOGO_CACHE if status == 200 and (LOGO_PATH.fullmatch(bare) or IMAGE_PATH.fullmatch(bare)) else "no-store"
+        return LOGO_CACHE if status == 200 and (LOGO_PATH.fullmatch(bare) or IMAGE_PATH.fullmatch(bare)
+                                               or bare == ebconnect.PREFIX + "/logo") else "no-store"
 
     @staticmethod
     def _static(name: str) -> tuple[int, str, bytes]:
@@ -686,6 +691,7 @@ ICONS = {
     # TASK-18: Settings, sign-in, export / backup / import, the theme switch
     'gear': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
     'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    'dots': '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     'filetext': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8M16 13H8M16 17H8"/>',
     'globe': '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
@@ -957,7 +963,6 @@ def render_page(s: dict[str, Any], tailnet: bool = False, shell: dict[str, Any] 
 <script src="/static/settings.js" defer></script>
 <script src="/static/setup.js" defer></script>
 <script src="/static/import.js" defer></script>
-<script src="/static/enablebanking.js" defer></script>
 <script src="/static/popclose.js" defer></script>
 {''.join(f'<script src="/static/{n}.js" defer></script>' for n in FEATURE_FILES)}
 <script src="/static/app.js" defer></script>

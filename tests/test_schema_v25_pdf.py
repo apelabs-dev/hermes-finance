@@ -51,7 +51,7 @@ def test_v24_upgrades_to_v25_and_keeps_every_row(tmp_path):
     db.init_schema(conn)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     after = _rows(conn)
-    assert after.pop("ais_accounts") == []
+    assert after.pop("ais_accounts") == [] and after.pop("ais_sessions") == [] and after.pop("ais_connections") == []
     assert after.pop("ais_balance_state") == []
     assert {r[-1] for r in after["manual_accounts"]} == {None}   # v31 (synced loan) adds one column, NULL on every row
     after["manual_accounts"] = [r[:-1] for r in after["manual_accounts"]]

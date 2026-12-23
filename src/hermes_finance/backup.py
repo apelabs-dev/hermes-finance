@@ -52,6 +52,8 @@ def make_backup(conn: sqlite3.Connection, dest: Path) -> Path:
             with dst:
                 dst.execute("UPDATE items SET access_token = ?", (STRIPPED_TOKEN,))
                 dst.execute("UPDATE ais_accounts SET uid=NULL")
+                if dst.execute("PRAGMA user_version").fetchone()[0] >= 32:
+                    dst.execute("UPDATE ais_sessions SET session_id=NULL")
                 if dst.execute("PRAGMA user_version").fetchone()[0] >= 30:
                     dst.execute("UPDATE ais_balance_state SET booked_observed=0,available_observed=0")
                 dst.execute("UPDATE items SET status='login_required' WHERE provider='enablebanking'")
@@ -117,7 +119,7 @@ class Restored:
         """What to do now, one line each."""
         out = []
         if self.stripped_items:
-            out.append(f"reconnect each bank (Accounts > Reconnect, or `finance serve` > Add account): "
+            out.append(f"reconnect each bank (Accounts > Reconnect, or Renew for a European bank; or `finance serve` > Add account): "
                        f"{', '.join(self.stripped_items)}")
         if self.access_mode == "builtin" and self.login_removed:
             out.append("set the built-in login up again (Settings > Access & security), or `finance access mode local`")

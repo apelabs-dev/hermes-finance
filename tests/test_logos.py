@@ -12,13 +12,14 @@ import struct
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from datetime import date
 
 import pytest
 
 from conftest import TOKEN_NEW, add_item, account
 from factory import acct, bank
-from pngtools import logo_png, make_png
+from pngtools import SIG, chunk, logo_png, make_png
 from hermes_finance import cli, config, link, logos, portfolio, web
 from hermes_finance.logos import FetchError, LogoError, Response
 from hermes_finance.sync import sync_all
@@ -246,6 +247,25 @@ def test_image_checks_reject_junk():
             logos.check_image(ctype, body)
     with pytest.raises(LogoError):
         logos.check_image("image/png", PNG + b"0" * (256 * 1024))
+
+
+def test_the_decoder_checks_the_size_of_the_image_it_decodes(monkeypatch):
+    def head(w, h):
+        return chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+
+    def flat(w, h, *heads):
+        return SIG + b"".join(heads or [head(w, h)]) + chunk(b"IDAT", zlib.compress(bytes((w + 1) * h))) + chunk(b"IEND", b"")
+
+    big = flat(3000, 3000)                                                  # some KB that unpack to 9 million pixels
+    assert len(big) < 32 * 1024
+    monkeypatch.setattr(logos.zlib, "decompressobj", lambda *a: pytest.fail("decoded it"))
+    for kind, body in (("image/x-icon", ico_with_png(big)),                 # the .ico says 64x64
+                       ("image/png", flat(3000, 3000, head(64, 64), head(3000, 3000))),
+                       ("image/png", flat(64, 64, head(64, 64), head(64, 64))),
+                       ("image/x-icon", ico_with_png(flat(64, 64, chunk(b"tEXt", b"a\0b"), head(64, 64)))),
+                       ("image/x-icon", ico_with_png(flat(64, 64, head(0, 64))))):
+        with pytest.raises(LogoError, match="too large|not a readable PNG"):
+            logos.check_image(kind, body)
 
 
 # --- serving: from the DB only, with cache headers, through the usual gate ---------------------------

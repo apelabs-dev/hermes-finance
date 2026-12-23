@@ -508,7 +508,7 @@
     const dot = () => (status ? h('span', {class: `st${status === 'ok' ? '' : ' bad'}`}) : null);
     const bubble = () => h('span', {class: `ia ${size}`, 'aria-hidden': 'true', style: {background: bg}}, known ? known[1] : initials(inst), dot());
     if (!info || !info.logo) return bubble();
-    const img = h('img', {alt: '', decoding: 'async', src: `/api/institutions/${encodeURIComponent(info.institution_id)}/logo?v=${encodeURIComponent(info.v || '0')}`});
+    const img = h('img', {alt: '', decoding: 'async', src: info.src || `/api/institutions/${encodeURIComponent(info.institution_id)}/logo?v=${encodeURIComponent(info.v || '0')}`});
     const chip = h('span', {class: `ia logo ${size}`, 'aria-hidden': 'true'}, img, dot());
     img.addEventListener('error', () => chip.replaceWith(bubble()));
     return chip;
@@ -666,6 +666,8 @@
     signedOut(r, j);
     if (!r.ok) {
       const err = new Error(j.error || `${r.status} ${r.statusText}`);
+      err.code = j.code;
+      err.status = r.status;
       err.field = j.field;  // (TASK-21: the Track as a bill preview shows it under its field)
       throw err;
     }
@@ -690,6 +692,7 @@
       err.attempt_id = j.attempt_id;               // (issue #41: the one question a Connect anyway answers)
       err.attempt_token = j.attempt_token;         // (its one-use token: never stored by the page)
       err.pending_item_id = j.pending_item_id;     // (that question's Item, already stored but not counted)
+      err.attempt = j.attempt;          // (issue #61: the European bank already being connected, to cancel it)
       err.status = r.status;            // (TASK-22f: 409 a sync already running, 403 refresh off)
       throw err;
     }
@@ -2391,8 +2394,9 @@
   }
 
   async function reconnect(itemId) {
-    if (S.accounts?.items.some((item) => item.item_id === itemId && item.provider === 'enablebanking')) {
-      show('Renew consent with finance enablebanking connect, then sync again.', 'info');
+    const european = S.accounts?.items.find((item) => item.item_id === itemId && item.provider === 'enablebanking');
+    if (european) {
+      HF.renewBank(european);
       return;
     }
     try {
@@ -2497,10 +2501,10 @@
     if (step === 'home') {
       openSheet([h('div', {class: 'shd'}, h('h2', {id: 'sheet-title'}, 'Add account'), closeBtn()),
         h('div', {class: 'opts'},
-          opt('link', RGB.acc, 'Link a bank or card', 'Choose Plaid or SimpleFIN', () => openAdd('choose')),
+          opt('link', RGB.acc, 'Link a bank or card', 'Choose how to connect it', () => openAdd('choose')),
           opt('house', RGB.purple, 'Add a property', "Track your home's value", () => openAdd('form:property')),
           opt('car', RGB.cyan, 'Add a vehicle', "Track your car's value", () => openAdd('form:car')),
-          opt('pencil', RGB.warn, 'Add manually', "Loans, cards and accounts Plaid can't reach", () => openAdd('manual')),
+          opt('pencil', RGB.warn, 'Add manually', "Loans, cards and accounts you can't link", () => openAdd('manual')),
           HOOKS.addOptions.map((f) => f()))]);
     } else if (step === 'choose') {
       // Both cards are the same four rows (head, strengths, drawbacks, button), so a grid with subgrid lines the
@@ -2516,7 +2520,7 @@
           'aria-describedby': off ? 'way-full-note' : null}, `Continue with ${title.name}`));
       openSheet([
         h('div', {class: 'shd'}, backBtn(() => openAdd('home')), h('h2', {id: 'sheet-title'}, 'Link a bank or card'), closeBtn()),
-        h('p', {}, 'Pick how this bank connects. You can use both.'),
+        h('p', {}, 'Pick how this bank connects. You can use more than one.'),
         full ? h('div', {class: 'way-full', id: 'way-full-note', role: 'status'}, icon('alert'),
           h('span', {}, "Plaid is full. SimpleFIN doesn't use a Plaid connection.")) : null,
         h('div', {class: 'ways'}, way({kind: 'plaid', name: 'Plaid'}, 'Sign in at your bank in a Plaid window',
@@ -2526,7 +2530,7 @@
           way({kind: 'simplefin', name: 'SimpleFIN'}, 'Paste a setup token from SimpleFIN Bridge',
             ['No Plaid connection or keys needed', 'Read-only, through your Bridge account', 'Accounts already on Plaid are skipped'],
             ['Bridge is a paid service', '24 requests a day, shared with Sync now', 'You confirm each account type once'],
-            () => openAdd('simplefin')))], {cls: 'wide'});
+            () => openAdd('simplefin'))), HF.bankInEurope()], {cls: 'wide'});
     } else if (step === 'plaid') {
       // The sheet shows the banks already connected before Plaid opens: each asks Reconnect (update mode) or "Add a
       // different login" (issue #41: a second login is its own connection). A pending Item is left out: it has no

@@ -181,7 +181,7 @@ class _Finance:
                 return t.render({"error": refused})
             try:
                 if name in t.WRITES:  # reached only after the pre_tool_call hook's approval
-                    args = self.asked.pop(self._call(name, args), args)   # the account on the card, not the name again
+                    args = self.asked.get(self._call(name, args), args)   # the account on the card, not the name; kept, as two can wait
                     payload = t.apply(name, args, self.db_path(), t.today())
                 elif name in t.ACTIONS:  # finance_sync: after the hook's approval when it asked for one
                     payload = t.run_action(name, args, self.db_path(), t.today())
@@ -200,8 +200,8 @@ class _Finance:
     def approval(self, tool_name: str = "", args: dict | None = None, task_id: str | None = None,
                  **kwargs: Any) -> dict[str, str] | None:
         """pre_tool_call: exactly the tools in WRITES (and finance_sync's billed refresh) need the user's approval, shown the
-        change in plain words. A call
-        that can't be done (unknown transaction, a rule matching nothing, ...) is blocked with the reason instead.
+        change in plain words. A call that can't be done (unknown transaction, a rule matching nothing, ...) is blocked with
+        the reason instead.
         Never raises: Hermes skips a hook that crashes, and the write would then run unasked."""
         t = self.tooldefs
         if tool_name not in t.WRITES and tool_name not in getattr(t, "ACTIONS", ()):

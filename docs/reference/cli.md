@@ -8,7 +8,7 @@ Every `finance` command, with its `--help` exactly as the code prints it. Run th
 | Command | What it does |
 |---|---|
 | [`serve`](#finance-serve) | local budgeting dashboard; connect / reconnect banks |
-| [`sync`](#finance-sync) | pull transactions, balances, liabilities, holdings (Plaid and SimpleFIN) |
+| [`sync`](#finance-sync) | pull transactions, balances, liabilities, holdings from every connected bank |
 | [`status`](#finance-status) | items, accounts, balances, errors, slots used |
 | [`enablebanking`](#finance-enablebanking) | European read-only bank connections |
 | [`simplefin`](#finance-simplefin) | SimpleFIN Bridge: connection status, or claim a setup token |
@@ -62,12 +62,13 @@ usage: finance [-h] [-v]
                {serve,sync,status,enablebanking,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,accounts,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
                ...
 
-Plaid -> local SQLite budgeting pipeline
+Your banks -> a local SQLite database -> budgets, bills, goals, net worth
 
 positional arguments:
   {serve,sync,status,enablebanking,simplefin,query,export,classify-apply,unclassified,set-category,add-rule,ai-queue,ai-apply,manual,networth-custom,accounts,account-policy,match-payments,loan-match,loan-apply,loan-unapply,revalue,photos,api-usage,refresh-institutions,refresh-logos,spend,budget-status,txns,networth,bills,loans,holdings,cashflow,reports-spending,reports-cashflow,reports-forecast,mcp,settings,access,goals,alpaca-sync,doctor,backup,restore,categories,rules}
     serve               local budgeting dashboard; connect / reconnect banks
-    sync                pull transactions, balances, liabilities, holdings (Plaid and SimpleFIN)
+    sync                pull transactions, balances, liabilities, holdings from every connected
+                        bank
     status              items, accounts, balances, errors, slots used
     enablebanking       European read-only bank connections
     simplefin           SimpleFIN Bridge: connection status, or claim a setup token
