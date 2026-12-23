@@ -619,7 +619,7 @@ def live_accounts(conn: sqlite3.Connection, institution_id: str,
                   exclude_item_id: str | None = None) -> list[sqlite3.Row]:
     """The accounts of every connected (non-removed) Item at one institution: what a new link is compared with."""
     q = ("""SELECT a.item_id, a.mask, a.name, a.subtype FROM accounts a JOIN items i ON i.item_id = a.item_id
-            WHERE i.institution_id=? AND i.removed_at IS NULL""")
+            WHERE i.institution_id=? AND i.provider='plaid' AND i.removed_at IS NULL""")
     args: list = [institution_id]
     if exclude_item_id:
         q, args = q + " AND a.item_id <> ?", args + [exclude_item_id]
@@ -675,7 +675,7 @@ def reported_accounts(conn: sqlite3.Connection, institution_id: str,
     the Item's accounts are synced (the accounts table then holds them)."""
     q = ("""SELECT la.item_id, la.accounts FROM link_attempts la JOIN items i ON i.item_id = la.item_id
             WHERE la.outcome IN ('exchanged', 'exchanged_pending') AND la.accounts IS NOT NULL
-              AND i.institution_id = ? AND i.removed_at IS NULL""")
+              AND i.institution_id = ? AND i.provider = 'plaid' AND i.removed_at IS NULL""")
     args: list = [institution_id]
     if exclude_item_id:
         q, args = q + " AND la.item_id <> ?", args + [exclude_item_id]

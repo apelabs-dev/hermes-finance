@@ -39,7 +39,7 @@ def base_env(tmp: Path) -> dict:
             "HERMES_ENV_FILE": str(tmp / "no-env-file"), "FINANCE_SECRETS_FILE": str(tmp / "no-secrets-file"),
             "HERMES_ALPACA_KEY_FILE": str(tmp / "no-alpaca-file"), "FINANCE_DATA_DIR": str(tmp / "data"),
             "HERMES_HOME": str(tmp / "no-hermes"),
-            "HERMES_SIMPLEFIN": "off"}   # HERMES_PLAID stays unset on purpose: see the guard test's ALLOWLIST
+            "HERMES_SIMPLEFIN": "off"}   # HERMES_PLAID and HERMES_ENABLEBANKING stay unset on purpose: see the guard test's ALLOWLIST
 
 
 def doctor_run(env: dict, *args: str) -> subprocess.CompletedProcess:

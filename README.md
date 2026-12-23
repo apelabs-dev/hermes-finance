@@ -259,7 +259,7 @@ the 10-connection rule above first. Without them the app still runs on manual ac
 
 ### Integration: European bank accounts
 
-Connect personal accounts through Enable Banking AIS to sync balances and booked transactions. The CLI handles bank consent and renewal. Dashboard, scheduled jobs and Hermes tools share the imported records. [European bank setup](docs/enablebanking.md).
+Connect personal accounts through Enable Banking AIS to sync balances and booked transactions. Connect, renew and disconnect in the dashboard or with `finance enablebanking connect`. Dashboard, scheduled jobs and Hermes tools share the imported records. Tested with synthetic data only so far. [European bank setup](docs/enablebanking.md).
 
 ### Integration: SimpleFIN Bridge (banks, no Plaid slot)
 
@@ -351,10 +351,10 @@ Everything that leaves the computer, and when: [Security model](docs/security.md
 - **US banks only** in Plaid Link. Totals count only accounts in the display currency (Settings → Region); nothing is converted.
 - **SimpleFIN is read-only and balance-only for investments.** It imports balances and transactions, not holdings or
   liability detail, and the account type is a guess you confirm once. It allows 24 requests a day and 6 manual syncs.
-- **Enable Banking is read-only, personal accounts only, and set up from the command line.** Bank consent and renewal
-  run with `finance enablebanking connect`; the dashboard shows the connection but can't connect, renew or remove
-  one yet. It imports balances and booked transactions in their original currencies, not holdings or liabilities,
-  and each consent expires and must be renewed ([setup and limits](docs/enablebanking.md)).
+- **Enable Banking is read-only and for personal accounts only.** It needs your own application and key. It imports
+  balances and booked transactions in their original currencies, not holdings or liabilities, and each consent
+  expires and must be renewed. It has been tested with synthetic data only, not yet with a real bank
+  ([setup and limits](docs/enablebanking.md)).
 - **Nothing runs on a schedule by itself.** Run `finance sync` from the Hermes jobs, cron or launchd, or tap
   **Sync now**.
 - **Car and home values scrape free public pages** (Carfax through your own Chrome with remote debugging, and Redfin).

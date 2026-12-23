@@ -8,12 +8,21 @@ from hermes_finance import enablebanking as eb
 
 
 def test_callback():
-    assert eb.callback(eb.REDIRECT + '?state=xyz&code=abc', 'xyz') == 'abc'
-    for suffix in ('?state=no&code=c', '?state=xyz&code=a&code=b', '?state=xyz'):
-        with pytest.raises(eb.Error):
-            eb.callback(eb.REDIRECT + suffix, 'xyz')
-    with pytest.raises(eb.Error):
-        eb.callback('https://example.org/?state=xyz&code=c', 'xyz')
+    from hermes_finance.ebconnect import parse_return
+    assert parse_return(eb.REDIRECT + '?state=xyz&code=abc') == ('xyz', 'abc')
+    assert parse_return('  ' + eb.REDIRECT + '?state=xyz&code=abc\n') == ('xyz', 'abc')     # as pasted
+    assert parse_return(eb.REDIRECT + '?state=xyz&error=access_denied') == ('xyz', None)
+    good = '?state=xyz&code=c'
+    for url in (eb.REDIRECT + '?state=xyz&code=a&code=b', eb.REDIRECT + '?state=xyz', eb.REDIRECT + '?code=c',
+                eb.REDIRECT + '?state=xyz&state=no&code=c', eb.REDIRECT + good + '#x', eb.REDIRECT,
+                'https://example.org/' + good, 'https://127.0.0.1:18765/enablebanking/callback' + good,
+                'http://localhost:18765/enablebanking/callback' + good, 'http://127.0.0.1/enablebanking/callback' + good,
+                'http://127.0.0.1:18766/enablebanking/callback' + good, 'http://127.0.0.1:18765/other' + good,
+                'http://127.0.0.1:18765/enablebanking/callback/' + good, 'http://a@127.0.0.1:18765/enablebanking/callback' + good,
+                'http://127.0.0.1:18765@example.org/enablebanking/callback' + good, 'http://127.0.0.1:18765\\@example.org' + good,
+                'http://127.0.0.1:18765/enable\nbanking/callback' + good, eb.REDIRECT + good + 'x' * 5000, '', None, 7):
+        with pytest.raises(ValueError):
+            parse_return(url)
 
 
 def test_upgrade(tmp_path):
@@ -180,7 +189,9 @@ def test_manual_and_scheduled_cli(tmp_path, monkeypatch, capsys):
 
 def test_consent_round_trip_over_loopback(tmp_path, monkeypatch, capsys):
     import http.client
+    import socket
     import threading
+    import time
     from types import SimpleNamespace
     from uuid import uuid4
     from hermes_finance import config
@@ -189,17 +200,20 @@ def test_consent_round_trip_over_loopback(tmp_path, monkeypatch, capsys):
     target = session(str(uuid4()))
     path = tmp_path / "callback.db"
     monkeypatch.setattr(config, "db_path", lambda: path)
-    listener = eb.HTTPServer
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setattr(eb, "REDIRECT", f"http://127.0.0.1:{port}/enablebanking/callback")
     response = []
     threads = []
 
-    def bind(addr, handler):
-        server = listener(("127.0.0.1", 0), handler)
-        monkeypatch.setattr(eb, "REDIRECT", f"http://127.0.0.1:{server.server_port}/enablebanking/callback")
-        return server
-
     def fake_start(country, bank, state):
         def complete():
+            for _ in range(300):                       # the port opens once the command waits for the bank
+                with socket.socket() as probe:
+                    if probe.connect_ex(("127.0.0.1", port)) == 0:
+                        break
+                time.sleep(.01)
             for sent_state in ("different", state):
                 peer = http.client.HTTPConnection(eb.urlsplit(eb.REDIRECT).netloc, timeout=3)
                 peer.request("GET", "/enablebanking/callback?" + urlencode({"state": sent_state, "code": "fake-code"}))
@@ -214,7 +228,6 @@ def test_consent_round_trip_over_loopback(tmp_path, monkeypatch, capsys):
         assert path == "/sessions" and body == {"code": "fake-code"}
         return target
 
-    monkeypatch.setattr(eb, "HTTPServer", bind)
     monkeypatch.setattr(eb, "start", fake_start)
     monkeypatch.setattr(eb, "request", exchange)
     assert eb.connect_command(SimpleNamespace(country="ES", bank="Example Bank", renew=None, new_connection=False)) == 0

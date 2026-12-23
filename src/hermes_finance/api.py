@@ -14,8 +14,8 @@ from datetime import date, timedelta
 from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
-from . import (alpaca, bills, caticons, catops, classify, config, goals, groupbudget, insights, logos, manual, mcp_state,
-               portfolio, prefs, report, reports, simplefin_sync, txmeta, valuation, visibility)
+from . import (alpaca, bills, caticons, catops, classify, config, enablebanking, goals, groupbudget, insights, logos,
+               manual, mcp_state, portfolio, prefs, report, reports, simplefin_sync, txmeta, valuation, visibility)
 from .db import account_policy_sql, now
 
 # Only these image hosts are ever handed to the browser (they're also the CSP img-src).
@@ -702,6 +702,9 @@ def accounts(conn: sqlite3.Connection, params: dict[str, str] | None = None,
         log.info("vendor logo trigger failed: %s", e)
     s = report.status(conn)  # built on v_items: never includes access tokens
     connected = sorted({it["institution_id"] for it in s["items"] if not it["removed_at"] and it["institution_id"]})
+    for it in s["items"]:
+        if it["provider"] == "enablebanking" and not it["removed_at"]:
+            it.update(enablebanking.consent(conn, it["item_id"]))
     liab = {r["account_id"]: {"apr": r["interest_rate"], "min_payment": r["minimum_payment_amount"],
                               "due_date": r["next_payment_due_date"]}
             for r in conn.execute("SELECT account_id, interest_rate, minimum_payment_amount, next_payment_due_date "

@@ -1,0 +1,74 @@
+/* Enable Banking (issue #61): the chooser's row, the country and bank sheet, the trip to the bank, the connection's row
+ * and its menu. Everything else reuses the app's sheet, field, search and button classes. Every class here starts eb-. */
+
+/* ---- the chooser ---- */
+.opt.eb-way { margin-top: 14px; padding: 16px; border: 1px solid var(--line2); border-radius: 16px; background: var(--card2); }
+.opt.eb-way .grow { min-width: 0; }
+
+/* ---- country and bank ---- */
+.eb-find .tfq { min-height: 44px; }
+.eb-banks { display: grid; align-content: start; gap: 2px; max-height: 246px; overflow-y: auto; overscroll-behavior: contain; margin: 0 -6px; padding: 2px 6px; }
+.eb-bank { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 11px;
+  background: none; color: var(--fg); font-size: 15px; text-align: left; }
+.eb-bank .grow { min-width: 0; overflow-wrap: anywhere; }
+.eb-bank > svg.i { visibility: hidden; color: var(--acc); }
+.eb-bank:hover { background: var(--card2); }
+.eb-bank[aria-checked=true] { background: var(--card3); }
+.eb-bank[aria-checked=true] > svg.i { visibility: visible; }
+.eb-empty { margin: 0; padding: 14px 10px; color: var(--mut); font-size: 14px; }
+.eb-fix:not(:empty) { margin-top: 10px; }
+
+/* ---- numbered steps ---- */
+.eb-lead { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.eb-lead p { margin: 0; color: var(--mut); font-size: 14.5px; }
+.eb-steps { list-style: none; counter-reset: eb; display: grid; gap: 14px; margin: 16px 0 0; padding: 0; }
+.eb-steps > li { counter-increment: eb; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; }
+.eb-steps > li::before { content: counter(eb); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--card3); color: var(--fg); font-size: 13px; font-weight: 700; }
+.eb-steps > li > div { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 2px; }
+.eb-steps b { font-size: 15px; font-weight: 650; }
+.eb-steps li span { color: var(--mut); font-size: 14.5px; }
+.eb-steps code { font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.eb-steps .btn { margin-top: 5px; }
+
+/* the small browser: its address bar is the part people miss */
+.eb-pic { width: 100%; max-width: 360px; margin-top: 6px; padding: 8px; border: 1px solid var(--line2); border-radius: 12px; }
+.eb-bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border: 2px solid var(--acc); border-radius: 9px; background: var(--card2); }
+.eb-bar svg.i { width: 15px; height: 15px; color: var(--mut); }
+.eb-steps .eb-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-size: 13px; }
+.eb-gone { padding: 16px 8px 10px; text-align: center; color: var(--mut); font-size: 13px; font-weight: 600; }
+
+/* ---- at the bank ---- */
+.eb-wait { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--card2);
+  color: var(--mut); font-size: 14.5px; }
+button.lnk.eb-other { margin-top: 16px; padding: 0; border: 0; background: none; }
+.eb-err { margin: 8px 0 0; color: var(--bad); font-size: 14px; overflow-wrap: anywhere; }
+.eb-err:empty { display: none; }
+.eb-open { text-decoration: none; }
+
+/* ---- the connection's row ---- */
+.conn.eb-conn .grow { min-width: 0; }
+.conn.eb-conn .grow > b.nmrow { align-items: center; gap: 4px; overflow: visible; }   /* .nm shortens; the dots' hit box stays whole */
+/* drawn like an account's details button (app.css .help-trigger), and no taller than the name's line; tap.css makes it 44 px to hit */
+.eb-more { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+  margin: -4px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--mut); }
+.eb-more svg { width: 18px; height: 18px; }
+.eb-more:hover, .eb-more[aria-expanded=true] { background: var(--card2); color: var(--acc); }
+.conn.eb-conn .grow > span { white-space: normal; }
+.conn.eb-conn .grow > .eb-warn { color: var(--warn); }
+.conn.eb-conn .grow > .eb-bad { color: var(--bad); }
+
+.eb-menu { position: fixed; z-index: 60; display: grid; min-width: 176px; padding: 6px; border: 1px solid var(--line2); border-radius: 14px;
+  background: var(--card2); box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }
+.eb-about { padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+.eb-about span { display: block; margin-top: 2px; color: var(--mut); font-size: 13px; font-weight: 400; }
+.eb-item { min-height: 44px; padding: 0 12px; border: 0; border-radius: 9px; background: none; color: var(--fg); font-size: 14.5px;
+  font-weight: 600; text-align: left; white-space: nowrap; }
+.eb-item:hover, .eb-item:focus-visible { background: var(--card3); }
+.eb-item.eb-red { color: #ffa3a3; }
+.eb-warnbox { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: var(--card2);
+  color: var(--warn); font-size: 14.5px; line-height: 1.45; }
+.eb-warnbox svg.i { flex: none; margin-top: 2px; }
+
+:root[data-theme=light] .eb-item.eb-red { color: #a82424; }
+:root[data-theme=light] .eb-menu { background: #fff; box-shadow: 0 12px 32px rgba(12, 14, 19, .16); }

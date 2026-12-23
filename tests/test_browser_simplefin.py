@@ -154,7 +154,7 @@ def test_the_chooser_at_both_widths_and_both_themes(chrome, site, theme, width):
           logo: Boolean(w.querySelector('.ia img')) || T(w.querySelector('.ia'))})),
         slot: T(sheet.querySelector('.way-slot, .slotm'))}; })()""")
     assert got["title"] == "Link a bank or card"
-    assert got["lead"] == "Pick how this bank connects. You can use both."
+    assert got["lead"] == "Pick how this bank connects. You can use more than one."
     assert [w["name"] for w in got["ways"]] == ["Plaid", "SimpleFIN"]
     assert got["ways"][0]["go"] == "Continue with Plaid" and got["ways"][1]["go"] == "Continue with SimpleFIN"
     assert "Most US banks" in got["ways"][0]["strengths"][0]

@@ -936,6 +936,23 @@ def test_an_approval_changes_the_account_its_card_named_or_nothing(demo, zeds, a
     assert after[1].get(joint) == before[1].get(joint) and joint not in visibility.hidden(conn)
 
 
+def test_approving_two_cards_with_the_same_words_changes_one_account(demo, zeds):
+    """Two chats ask to hide "Zed" and both cards wait. Once Zed is hidden, the word would mean Zed Joint."""
+    conn, everyday, joint = zeds
+    with conn:
+        conn.execute("UPDATE accounts SET name = 'Zed' WHERE account_id = ?", (everyday,))
+    visibility.change(conn, unhide=[joint])
+    ctx, args = plugin_ctx(), {"action": "hide", "account": "Zed"}
+    for chat_id in ("one", "two"):
+        card = ctx.hooks["pre_tool_call"][0](tool_name=SET, args=args, task_id=chat_id)
+        assert card["action"] == "approve" and "Hide Zed ••1111" in card["message"]
+    answers = []
+    for _ in range(2):
+        answers.append(json.loads(ctx.tools[SET](dict(args))))
+        assert everyday in visibility.hidden(conn) and joint not in visibility.hidden(conn)
+    assert answers[0]["applied"] and answers[1] == {"error": "no counted account matches 'Zed'"}
+
+
 def test_an_agent_cant_name_an_account_by_the_cards_own_id(demo, zeds):
     _, everyday, _ = zeds
     args = {"action": "hide", "account": "zed", "account_id": everyday}

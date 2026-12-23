@@ -380,6 +380,8 @@
         }
         return [200, out];
       }
+      if (path === '/api/enablebanking') return [200, {state: 'ok', missing: [], hermes: false}];
+      if (path.startsWith('/api/enablebanking/')) return refuse();   // no bank directory here: nothing to connect
       let k = key(path, p);
       if (path === '/api/sync' && [...p.keys()].every((v) => v === 'rid')) k = path;
       if (Object.hasOwn(c.core, k)) {

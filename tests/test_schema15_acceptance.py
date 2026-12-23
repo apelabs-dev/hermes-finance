@@ -99,7 +99,7 @@ V16_FOREIGN_KEYS = {("category_groups", "group_id", "id", "NO ACTION", "NO ACTIO
 V18_OBJECTS = {("table", "group_budgets"), ("table", "group_budget_kept")}
 # and on to 25 (PDF import): pdf_templates, empty; imports is rebuilt so its kind CHECK accepts 'pdf' (same columns)
 V25_OBJECTS = {("table", "pdf_templates")}
-V29_OBJECTS = {("table", "ais_accounts")}
+V29_OBJECTS = {("table", "ais_accounts"), ("table", "ais_sessions"), ("table", "ais_connections")}   # v29 and v32: Enable Banking
 V30_OBJECTS = {("table", "ais_balance_state")}
 V25_CHANGED = {("table", "imports")}
 V16_NEW_ROWS = {"categories": ("name", {name for name, _, _ in db.DEFAULT_CATEGORIES[13:]}),

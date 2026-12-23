@@ -24,11 +24,21 @@ protection.
   Hermes they come from the process environment (the ID and the path to an owner-only PEM; a key file readable by
   anyone else is refused). Under the plugin they come from Hermes. The app only reads accounts and transactions:
   it has no permission to move money. See [European bank setup](enablebanking.md).
+- **The way back from a European bank** is an address with a one-time code. The app reserves `127.0.0.1:18765` when a
+  connection starts, and accepts connections there only while it waits for that address. From another device you paste
+  the address instead: the app reads the text and never opens it. Both ways go through one check: the exact address,
+  and a random state that works once and for 10 minutes. The app never logs or repeats the code or the state, and
+  never saves either to disk. They are still in the browser's address bar and in the address you paste, and the command
+  line prints the address of the bank's page on purpose. The id that closes a consent is stored in the database, is never
+  shown, reads as empty through `finance query`, and is taken out of a downloaded backup.
+- **A renewed or disconnected consent** may stay open at the bank until it expires or the bank ends it. Renewing
+  adds a new one and leaves the old one. Disconnecting asks Enable Banking to close them all. It ends them at the bank
+  if it can, but doesn't say whether it did, so the app always tells you to check at the bank.
 - **Nothing secret is printed or logged.** Output and logs pass through a redactor that removes the Plaid secret,
   every loaded access token, and anything shaped like a Plaid access or public token. Plaid request and response
   bodies are never logged.
 - **Download backup** (Settings → Data) is a consistent copy of the database with every credential taken out: bank
-  tokens, the login, sessions, lockouts and MCP tokens. Enable Banking's session-scoped account IDs are cleared too,
+  tokens, the login, sessions, lockouts and MCP tokens. Enable Banking's account and session IDs are cleared too,
   and its connections come back as needing consent renewed, so a restore never reuses a consent. It also clears what a pending duplicate-login check keeps: the
   account labels Link reported, the question's binding hashes and its completion key. The rows stay, so the slot count
   survives. The file is vacuumed so nothing is left in its free pages. It never includes the secrets file or either
@@ -193,6 +203,8 @@ the child's whole process group. On Windows it stops only the child. See [PDF st
 | Plaid (`production.plaid.com` or `sandbox.plaid.com`) | Link, sync, reconnect, refresh, bank logos | Your keys and the access tokens, as Plaid's API needs |
 | `cdn.plaid.com` (from your browser) | Opening Plaid Link | The only third-party script the page loads |
 | A bank's own website | A bank with no logo at Plaid | Its icon, fetched once over HTTPS by the server |
+| Enable Banking (`api.enablebanking.com`) | Connecting, syncing, renewing or disconnecting a European bank | Requests signed with your key, and the IDs of your consents and accounts there |
+| `enablebanking.com/brands` | The European bank list, and a bank you connected | The bank's logo, fetched by the server; the address names the bank |
 | `financialmodelingprep.com` | Holdings logos (stocks, ETFs, funds) | The ticker only |
 | NHTSA (`vpic.nhtsa.dot.gov`) | You enter a vehicle's VIN | The VIN, decoded once |
 | Carfax (through your local Chrome), Redfin | A vehicle's or home's estimate; both off on a new install | VIN, mileage, ZIP code and condition; the home's address |

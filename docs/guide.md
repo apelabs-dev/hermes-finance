@@ -905,6 +905,9 @@ DB and served from this server; the page never loads an image from anywhere else
   Alpaca's icon (its site's) is retried the same way by `finance alpaca-sync`. A logo sits on a light round chip, and the
   status dot stays. A manual account uses a bank's logo only when its typed institution is exactly a cached
   bank's name; otherwise its kind icon.
+- **European banks** ([Enable Banking](enablebanking.md)): the logo from Enable Banking's own folder, and no other host.
+  Most are a symbol beside a word, too wide for the round chip, so the server keeps the symbol (or a word's first
+  letter). A logo with nothing to cut out gives the initials bubble.
 - **Holdings**: `https://financialmodelingprep.com/image-stock/<TICKER>.png` for stocks, ETFs and funds, in
   `finance sync` (after holdings) and `finance refresh-logos`. Cash keeps its `$` badge; crypto, unknown types
   and odd or empty tickers keep the letters. A miss is retried after 30 days; network trouble isn't a miss.

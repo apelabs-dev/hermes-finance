@@ -213,6 +213,8 @@ RULES: list[tuple[str, object, tuple, str | None, bool]] = [
     ("src/hermes_finance/static/rollover.*", _page("budgets"), GATE_KINDS, r"#/budgets|['\"]budgets['\"]|rollover", True),
     ("src/hermes_finance/static/alpaca.*", _any(_page("investments"), _names("add-alpaca", "alpaca-", "settings-alpaca")),
      GATE_KINDS, r"alpaca", True),
+    ("src/hermes_finance/static/enablebanking.*", _any(_page("accounts"), _names("europe-", "add-plaid")), GATE_KINDS,
+     r"enablebanking|eb-conn|europe-", True),
     # the whole light theme, every phone width: those states of every page, on every DB (the sign-in page's too)
     ("src/hermes_finance/static/light.css", LIGHT, ALL_DBS, r"HFTheme\.set\(['\"]light|theme.*light", False),
     ("src/hermes_finance/static/tap.css", NARROW, ALL_DBS, r"\btap\b|44 x 44|hit box", False),

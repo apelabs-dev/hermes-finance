@@ -164,6 +164,7 @@ def cmd_sync(args) -> int:
             log.warning("bank logo retry failed: %s", e)
     try:   # the vendor logos the Add account chooser shows; no connection is needed for them
         logos.ensure_vendor_logos(conn, background=False)
+        logos.retry_bank_logos(conn)
     except Exception as e:  # never fails the sync
         log.warning("vendor logo retry failed: %s", e)
     labels = report.connection_labels(conn)
@@ -1117,7 +1118,7 @@ def cmd_reports_forecast(args) -> int:
 # --- wiring ------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="finance", description="Plaid -> local SQLite budgeting pipeline")
+    p = argparse.ArgumentParser(prog="finance", description="Your banks -> a local SQLite database -> budgets, bills, goals, net worth")
     p.add_argument("-v", "--verbose", action="store_true", help="log progress to stderr")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -1133,7 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "FINANCE_ALLOWED_USERS; the first start saves them: Settings -> Access & security)")
     s.set_defaults(func=cmd_serve)
 
-    s = sub.add_parser("sync", help="pull transactions, balances, liabilities, holdings (Plaid and SimpleFIN)")
+    s = sub.add_parser("sync", help="pull transactions, balances, liabilities, holdings from every connected bank")
     s.add_argument("--item", help="only this item_id")
     s.add_argument("--scheduled", action="store_true",
                    help="the daily job's run: SimpleFIN's daily request, not one of the six manual syncs")

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from html.parser import HTMLParser
 from typing import Any, Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from .db import now
 from .plaid import PlaidClient
@@ -47,12 +47,20 @@ INSTITUTION_RETRY_DAYS = 1   # a bank (or Alpaca) drawn with initials: tried aga
 MAX_ICON_TRIES = 4     # icon URLs tried per bank site, after its home page
 USER_AGENT = "hermes-finance/0.1 (logo cache; one fetch per bank or ticker)"
 FMP_URL = "https://financialmodelingprep.com/image-stock/{}.png"
-# The two vendors in the Add account chooser (owner decision 2026-11-15): their own site icon, fetched server-side and
+# The vendors in the Add account chooser (owner decision 2026-11-15): their own site icon, fetched server-side and
 # cached here, served at /api/institutions/<id>/logo. No logo file is committed; the page falls back to initials.
 VENDOR_LOGOS = {
     "ins_hf_simplefin": ("SimpleFIN", "https://www.simplefin.org/", "HERMES_SIMPLEFIN"),
     "ins_hf_plaid": ("Plaid", "https://plaid.com/", "HERMES_PLAID"),
+    "ins_hf_enablebanking": ("Enable Banking", "https://enablebanking.com/", "HERMES_ENABLEBANKING"),
 }
+# European banks (Enable Banking's directory). Their logos come from one place only, resized there: most are a symbol
+# beside a word, and square_logo keeps the symbol, so they are asked for wide enough to leave it sharp.
+BRANDS = ("enablebanking.com", "/brands/")
+BRAND_RESIZE = "-/format/png/-/resize/416x/"
+BANK_PREFIX = "ins_eb_"
+WIDE = 1.6             # wider than this can't be read in a round icon: only its symbol is kept (square_logo)
+MAX_CUT_PX = 416 * 416  # the largest picture square_logo takes apart
 _VENDOR_LOCK = threading.Lock()
 _VENDOR_RUNNING: set[str] = set()
 INSTITUTION_ID = re.compile(r"ins_[A-Za-z0-9_]{1,40}")
@@ -104,6 +112,14 @@ def _https(url: Any) -> bool:
             and parts.password is None)
 
 
+def _is_brand(url: Any) -> bool:
+    """Is this an address in Enable Banking's bank logo folder, and nothing cleverer?"""
+    if not _https(url) or not url.isascii() or re.search(r"[\s\\?#]|%2e|%2f|%5c|/\.\.?(/|$)", url, re.I):
+        return False
+    parts = urlsplit(url)
+    return parts.netloc.lower() == BRANDS[0] and parts.path.startswith(BRANDS[1]) and len(url) <= 500
+
+
 class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     max_redirections = 4
 
@@ -113,12 +129,20 @@ class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class BrandRedirect(HttpsOnlyRedirect):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_brand(newurl):
+            raise LogoError("refused a redirect off the bank logo folder")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 _OPENER = urllib.request.build_opener(HttpsOnlyRedirect)
+_BRAND_OPENER = urllib.request.build_opener(BrandRedirect)
 
 
 def _open(req: urllib.request.Request, timeout: float):
     """The one place that touches the network."""
-    return _OPENER.open(req, timeout=timeout)
+    return (_BRAND_OPENER if _is_brand(req.full_url) else _OPENER).open(req, timeout=timeout)
 
 
 def http_get(url: str, timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES) -> Response:
@@ -237,18 +261,27 @@ def image_size(kind: str, body: bytes) -> tuple[int, int]:
     return w, h
 
 
-def png_blank(body: bytes) -> bool:
-    """True when every pixel is the same colour (or fully transparent). Images this checker can't decode
-    (interlaced, 16-bit) count as not blank."""
-    pos, idat, head, palette = 8, [], None, None
+def _png_open(body: bytes):
+    """(width, height, depth, colour type, bytes per pixel, palette, its alphas, the rows unfiltered one by one), or None
+    for a PNG this reader can't decode (interlaced, 16-bit). LogoError when this image itself is over MAX_PX: an .ico can
+    claim another size for it, and a second IHDR could too, so the header has to be first and the only one."""
+    pos, idat, head, palette, alphas = 8, [], None, None, b""
     while pos + 8 <= len(body):
         n = struct.unpack(">I", body[pos:pos + 4])[0]
         kind, data = body[pos + 4:pos + 8], body[pos + 8:pos + 8 + n]
+        if (kind == b"IHDR") != (pos == 8) or (pos == 8 and len(data) != 13):
+            raise LogoError("not a readable PNG")
         pos += 12 + n
         if kind == b"IHDR":
-            head = struct.unpack(">IIBBBBB", data[:13])
+            head = struct.unpack(">IIBBBBB", data)
+            if not min(head[:2]):
+                raise LogoError("not a readable PNG")
+            if max(head[:2]) > MAX_PX:
+                raise LogoError(f"too large for a logo ({head[0]}x{head[1]})")
         elif kind == b"PLTE":
             palette = data
+        elif kind == b"tRNS":
+            alphas = data
         elif kind == b"IDAT":
             idat.append(data)
         elif kind == b"IEND":
@@ -258,7 +291,7 @@ def png_blank(body: bytes) -> bool:
     width, height, depth, ctype, _, _, interlace = head
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if channels is None or interlace or depth not in (1, 2, 4, 8):
-        return False
+        return None
     bits = depth * channels
     stride = (width * bits + 7) // 8
     bpp = max(1, bits // 8)
@@ -268,7 +301,10 @@ def png_blank(body: bytes) -> bool:
         raise LogoError("not a readable PNG") from None
     if len(raw) < height * (stride + 1):
         raise LogoError("not a readable PNG")
-    seen = set()
+    return width, height, depth, ctype, bpp, palette, alphas, _png_rows(raw, height, stride, bpp)
+
+
+def _png_rows(raw: bytes, height: int, stride: int, bpp: int):
     prev = bytearray(stride)
     for y in range(height):
         f = raw[y * (stride + 1)]
@@ -288,6 +324,19 @@ def png_blank(body: bytes) -> bool:
                     p = a + b - c
                     pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                     line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        yield line
+        prev = line
+
+
+def png_blank(body: bytes) -> bool:
+    """True when every pixel is the same colour (or fully transparent). Images this checker can't decode count as not
+    blank."""
+    png = _png_open(body)
+    if png is None:
+        return False
+    _, _, depth, ctype, bpp, palette, alphas, lines = png
+    seen = set()
+    for line in lines:
         if depth < 8:  # several pixels per byte: every byte (but the padded last one) the same, one value in it
             mask = (1 << depth) - 1
             for v in set(line[:-1]) or {line[-1]}:
@@ -295,18 +344,111 @@ def png_blank(body: bytes) -> bool:
                 if len({(v >> sh) & mask for sh in range(0, 8, depth)}) > 1:
                     return False
         elif ctype in (4, 6):
-            for i in range(0, stride, bpp):
+            for i in range(0, len(line), bpp):
                 px = bytes(line[i:i + bpp])
                 seen.add(b"T" if px[-1] == 0 else px)
         elif ctype == 3 and palette:
-            seen.update(palette[3 * v:3 * v + 3] for v in set(line))
+            # one ink on a clear ground is one colour with two alphas (SEB's logo), and that isn't blank
+            seen.update(b"T" if alphas[v:v + 1] == b"\0" else palette[3 * v:3 * v + 3] for v in set(line))
         else:
-            for i in range(0, stride, bpp):
+            for i in range(0, len(line), bpp):
                 seen.add(bytes(line[i:i + bpp]))
         if len(seen) > 1:
             return False
-        prev = line
     return True
+
+
+def _bounds(points) -> tuple[int, int, int, int]:
+    xs, ys = zip(*points)
+    return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+
+
+def _joined(ink: list[list[bool]], x: int) -> set[tuple[int, int]]:
+    """Every inked (x, y) that touches the ink in column x: one letter, also where the next one reaches over it."""
+    todo = [(x, y) for y, row in enumerate(ink) if row[x]]
+    seen = set(todo)
+    while todo:
+        x, y = todo.pop()
+        for at in ((x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+            if at not in seen and 0 <= at[1] < len(ink) and 0 <= at[0] < len(ink[0]) and ink[at[1]][at[0]]:
+                seen.add(at)
+                todo.append(at)
+    return seen
+
+
+def _mark(ink: list[list[bool]]) -> set[tuple[int, int]]:
+    """The inked (x, y) of a wide logo's symbol: the piece at either end that stands apart from the word. A logo that is
+    only a word gives its first letter. Empty: nothing here fits a round icon."""
+    height = len(ink)
+    runs, start = [], None      # the stretches of columns that hold ink
+    for x, on in enumerate([any(col) for col in zip(*ink)] + [False]):
+        if on and start is None:
+            start = x
+        elif not on and start is not None:
+            runs.append((start, x))
+            start = None
+    if not runs:
+        return set()
+    gaps = [b[0] - a[1] for a, b in zip(runs, runs[1:])]
+
+    def piece(first: int, last: int) -> set[tuple[int, int]]:
+        return {(x, y) for y, row in enumerate(ink) for x in range(runs[first][0], runs[last][1]) if row[x]}
+
+    def fits(points: set[tuple[int, int]], low: float, tall: float) -> bool:
+        x0, y0, x1, y1 = _bounds(points)
+        return low <= (x1 - x0) / (y1 - y0) <= WIDE and y1 - y0 >= tall * height
+
+    found = []
+    for i, gap in enumerate(gaps):      # a symbol stands further from the word than the word's letters from each other
+        for first, last, rest in ((0, i, gaps[i + 1:]), (i + 1, len(runs) - 1, gaps[:i])):
+            usual = max(1, sorted(rest)[len(rest) // 2]) if rest else 1
+            if (gap >= .12 * height and (gap >= 1.8 * usual or gap >= 1.25 * max(rest))
+                    and runs[last][1] - runs[first][0] <= WIDE * height and fits(points := piece(first, last), .6, .85)):
+                found.append((gap / usual, -i, points))
+    if found:
+        return max(found, key=lambda f: f[:2])[2]
+    for letter in (piece(0, 0), _joined(ink, runs[0][0])):
+        if fits(letter, .3, .5):
+            return letter
+    return set()
+
+
+def square_logo(body: bytes) -> bytes:
+    """A European bank's logo as every bank's round icon needs it. Most are a symbol beside a word, too wide to read in a
+    circle: those become the symbol alone. LogoError when there's nothing to cut out: the page then draws initials."""
+    kind = sniff(body) or ""
+    width, height = image_size(kind, body)
+    if width <= WIDE * height:
+        return body
+    png = _png_open(body) if kind == "image/png" and width * height <= MAX_CUT_PX else None
+    if png is None or png[2] != 8 or png[3] not in (2, 3, 6):
+        raise LogoError(f"too wide for a round icon ({width}x{height})")
+    _, _, _, ctype, _, palette, alphas, lines = png
+    if ctype == 6:
+        rows = [bytes(line) for line in lines]
+    elif ctype == 2:
+        rows = [b"".join(bytes(line[i:i + 3]) + b"\xff" for i in range(0, len(line), 3)) for line in lines]
+    else:
+        table = [(palette or b"")[3 * v:3 * v + 3] + (alphas[v:v + 1] or b"\xff") for v in range(256)]
+        table = [px if len(px) == 4 else bytes(4) for px in table]
+        rows = [b"".join(map(table.__getitem__, line)) for line in lines]
+    ink = [[row[i + 3] > 40 and min(row[i:i + 3]) < 236 for i in range(0, 4 * width, 4)] for row in rows]
+    mark = _mark(ink)
+    if not mark:
+        raise LogoError(f"too wide for a round icon ({width}x{height})")
+    x0, y0, x1, y1 = _bounds(mark)
+    raw = b"".join(b"\0" + b"".join(bytes(4) if ink[y][x] and (x, y) not in mark else rows[y][4 * x:4 * x + 4]
+                                    for x in range(x0, x1)) for y in range(y0, y1))
+    cut = _png(x1 - x0, y1 - y0, raw)
+    check_image("image/png", cut)          # a sliver or a plain block is no logo either
+    return cut
+
+
+def _png(width: int, height: int, raw: bytes) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (MAGIC["image/png"][0] + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 def check_image(content_type: str, body: bytes) -> str:
@@ -482,7 +624,7 @@ def refresh_institutions(conn: sqlite3.Connection, client: PlaidClient, fetch: F
     rows = conn.execute(
         """SELECT i.institution_id, MIN(i.created_at) AS first, n.logo_png IS NOT NULL AS has_logo, n.fetched_at
            FROM items i LEFT JOIN institutions n USING (institution_id)
-           WHERE i.removed_at IS NULL AND i.institution_id IS NOT NULL GROUP BY i.institution_id ORDER BY first""")
+           WHERE i.removed_at IS NULL AND i.provider = 'plaid' AND i.institution_id IS NOT NULL GROUP BY i.institution_id ORDER BY first""")
     today = utc_today()
     ids = [r["institution_id"] for r in rows
            if not missing_only or (not r["has_logo"] and retry_due(r["fetched_at"], INSTITUTION_RETRY_DAYS, today))]
@@ -520,7 +662,68 @@ def institution_logo(conn: sqlite3.Connection, institution_id: str) -> tuple[str
     return (kind, r[0]) if kind else None
 
 
-# --- the two chooser vendors ---------------------------------------------------------------------------
+# --- European banks -------------------------------------------------------------------------------------
+
+def brand_url(url: Any) -> str | None:
+    """The small version of a bank's logo address from the directory, or None for any other address. The finished address
+    is the one that is checked, so _open always takes the opener that stays in the bank logo folder."""
+    if not isinstance(url, str):
+        return None
+    url = url.strip()
+    if re.search(r"[?#\\\x00-\x1f]", url):      # quote() would turn these into a harmless-looking path
+        return None
+    url = quote(url, safe=":/%-._~!$&'()*+,;=@")
+    small = url.rstrip("/") + "/" + BRAND_RESIZE
+    return small if _is_brand(url) and "/-/" not in url and _is_brand(small) else None
+
+
+def bank_logo(url: Any, fetch: Fetch | None = None) -> bytes:
+    """One European bank's logo, ready for the round icon. LogoError: another host, no usable image, or Enable Banking is
+    switched off."""
+    small = brand_url(url)
+    if small is None:
+        raise LogoError("not in the bank logo folder")
+    if _vendor_off("HERMES_ENABLEBANKING"):
+        raise LogoError("Enable Banking is off")
+    r = (fetch or http_get)(small)
+    if not _is_brand(r.url):
+        raise LogoError("ended up outside the bank logo folder")
+    if r.status != 200:
+        raise LogoError(f"HTTP {r.status}")
+    return square_logo(usable(r.content_type, r.body))
+
+
+def save_bank_logo(conn: sqlite3.Connection, institution_id: str, name: str, url: Any, body: bytes | None) -> None:
+    """Keep a connected bank's logo. With none, the row remembers its address for the next day's try, and a logo stored
+    before stays."""
+    with conn:
+        conn.execute(
+            """INSERT INTO institutions (institution_id, name, logo_png, logo_source, primary_color, url, fetched_at)
+               VALUES (?,?,?,?,NULL,?,?)
+               ON CONFLICT(institution_id) DO UPDATE SET name=excluded.name, url=COALESCE(excluded.url, url),
+                   logo_png=COALESCE(excluded.logo_png, logo_png), fetched_at=excluded.fetched_at,
+                   logo_source=CASE WHEN excluded.logo_png IS NULL THEN logo_source ELSE excluded.logo_source END""",
+            (institution_id, name, body, "site" if body else "none", url if brand_url(url) else None, now()))
+
+
+def retry_bank_logos(conn: sqlite3.Connection, fetch: Fetch | None = None, today: date | None = None) -> None:
+    """The daily sync's second try for a connected European bank that is still drawn with initials."""
+    if _vendor_off("HERMES_ENABLEBANKING"):
+        return
+    today = today or utc_today()
+    for r in conn.execute("""SELECT DISTINCT n.institution_id, n.name, n.url, n.fetched_at FROM institutions n
+                             JOIN items i USING (institution_id) WHERE i.provider = 'enablebanking'
+                             AND i.removed_at IS NULL AND n.logo_png IS NULL AND n.url IS NOT NULL""").fetchall():
+        if retry_due(r["fetched_at"], INSTITUTION_RETRY_DAYS, today):
+            try:
+                body = bank_logo(r["url"], fetch)
+            except LogoError as e:
+                log.info("no logo for %s: %s", r["institution_id"], e)
+                body = None
+            save_bank_logo(conn, r["institution_id"], r["name"], r["url"], body)
+
+
+# --- the chooser's vendors -----------------------------------------------------------------------------
 
 def _vendor_off(switch: str) -> bool:
     return (os.environ.get(switch) or "").strip().lower() == "off"
@@ -575,9 +778,9 @@ def _vendor_worker(db_path, ids: list[str]) -> None:
 
 def ensure_vendor_logos(conn: sqlite3.Connection, fetch: Fetch | None = None, today: date | None = None,
                         background: bool = False, db_path=None, force: bool = False) -> list[dict[str, Any]]:
-    """Make sure both chooser logos have a cache row. Missing (or a miss at least a day old) is fetched; with
+    """Make sure every chooser logo has a cache row. Missing (or a miss at least a day old) is fetched; with
     `background`, a daemon thread does it on its own connection so a page request never waits on a site. The switches
-    are the same ones their provider uses (HERMES_SIMPLEFIN / HERMES_PLAID=off): a test never touches a vendor."""
+    are the same ones their provider uses (VENDOR_LOGOS names them; =off): a test never touches a vendor."""
     today = today or utc_today()
     todo = [iid for iid in VENDOR_LOGOS
             if not _vendor_off(VENDOR_LOGOS[iid][2]) and (force or _vendor_due(conn, iid, today))]

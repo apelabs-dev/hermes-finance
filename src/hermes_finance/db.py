@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 31  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 32  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -73,6 +73,9 @@ SCHEMA_VERSION = 31  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      # 30 (Enable Banking): ais_balance_state, the day each stored balance was true
                      # 31 (synced loan, issue #67): manual_accounts.linked_account_id (_v31_synced_loan), the synced
                      #    loan a car or home is financed by. NULL on every existing row: the upgrade links nothing.
+                     # 32 (Enable Banking, issue #61): ais_sessions, one row per bank consent with the session id that
+                     #    closes it. A consent from before this version gets a row with no id (_v32_ais_sessions).
+                     #    And ais_connections, how often a connection was disconnected or brought back.
 
 # link_attempts.outcome (documented here, never inside the stored CREATE text: a fresh and an upgraded database must
 # have byte-identical sqlite_master rows — tests/test_schema_v25_pdf.py compares them):
@@ -1072,6 +1075,28 @@ def _v31_synced_loan(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE manual_accounts ADD COLUMN linked_account_id TEXT")
 
 
+def _v32_ais_sessions(conn: sqlite3.Connection) -> None:
+    """v31 -> v32 (issue #61): one row per Enable Banking consent. A renewal adds a row and keeps the old one, because
+    the old consent may still be open at the bank. session_id is a secret (HIDDEN_COLUMNS; backup.py removes it).
+
+    A connection made before this version has no stored id. It gets one row with a NULL id, so Disconnect knows there is
+    a consent it can't close. The NOT EXISTS guard makes a rerun change nothing.
+
+    ais_connections counts how often a connection was disconnected or brought back, so a trip to the bank can tell that
+    the owner decided something since it started. No row means zero, so the upgrade adds none."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS ais_connections (
+        item_id TEXT PRIMARY KEY REFERENCES items(item_id), switches INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS ais_sessions (
+        id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(item_id),
+        session_id TEXT, country TEXT, valid_until TEXT NOT NULL, created_at TEXT NOT NULL, closed_at TEXT)""")
+    rows = conn.execute("""SELECT a.item_id, s.valid_until, MAX(julianday(s.valid_until))
+                           FROM ais_accounts s JOIN accounts a USING(account_id)
+                           WHERE NOT EXISTS (SELECT 1 FROM ais_sessions x WHERE x.item_id = a.item_id)
+                           GROUP BY a.item_id""").fetchall()
+    conn.executemany("INSERT INTO ais_sessions(item_id, valid_until, created_at) VALUES(?,?,?)",
+                     [(item, until, now()) for item, until, _ in rows])
+
+
 def ais_balance_state(conn: sqlite3.Connection) -> dict:
     """Non-secret observation metadata shared by dashboard, forecasts and read-only tools."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1155,6 +1180,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         if before < 30:
             _v30_ais_balances(conn)
         _v31_synced_loan(conn)   # idempotent
+        _v32_ais_sessions(conn)  # idempotent
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -1729,7 +1755,7 @@ HIDDEN_COLUMNS = frozenset({("items", "access_token"), ("auth_users", "password_
                             ("auth_recovery_codes", "code_hash"), ("auth_sessions", "token_hash"),
                             ("auth_sessions", "csrf"), ("mcp_tokens", "token_hash"),
                             ("rule_deletions", "receipt_hash"),
-                            ("ais_accounts", "uid"),
+                            ("ais_accounts", "uid"), ("ais_sessions", "session_id"),
                             # v27: the bounded account labels a pending comparison needs, and the question's binding
                             # material (never the token itself), are not the owner's to query
                             ("link_attempts", "accounts"), ("link_attempts", "owner"),

@@ -38,7 +38,8 @@ SHARED = {"OFFLINE_SWITCHES", "VENDOR_SWITCHES"}
 # (path, scope) -> (the switches deliberately absent there, why)
 ALLOWLIST = {
     ("tests/test_doctor.py", "base_env"): (
-        {"HERMES_PLAID"}, "`finance doctor` makes no call; its 'ok' (not 'off') plaid status needs the switch unset"),
+        {"HERMES_PLAID", "HERMES_ENABLEBANKING"},
+        "`finance doctor` makes no call; its 'ok' or 'missing' (not 'off') status needs the switch unset"),
 }
 
 
@@ -157,6 +158,7 @@ def test_the_allowlist_has_no_stale_entry():
 BAD = {
     "dict display": 'import subprocess\nsubprocess.run([], env={"PATH": "/bin", "HERMES_ENV_FILE": "x", "HERMES_ALPACA": "off"})\n',
     "only plaid": 'def f():\n    return {"HERMES_PLAID": "off", "HERMES_ALPACA": "off"}\n',
+    "no enable banking": 'x = {"HERMES_PLAID": "off", "HERMES_SIMPLEFIN": "off", "HERMES_ENV_FILE": "y"}\n',
     "dict()": 'env = dict(PATH="/bin", HERMES_PLAID="off")\n',
     "os.environ.update": 'import os\nos.environ.update({"HERMES_PLAID": "off", "HERMES_ALPACA": "off"})\n',
     "env.update keywords": 'def f(env):\n    env.update(HERMES_PLAID="off", HERMES_SIMPLEFIN="off", HERMES_ENV_FILE="x") or env.update(HERMES_ALPACA="off")\n',
@@ -164,12 +166,12 @@ BAD = {
     "spread of something else": 'def f(x):\n    return {**x, "HERMES_ENV_FILE": "y", "HERMES_PLAID": "off"}\n',
 }
 GOOD = {
-    "both keys": 'x = {"HERMES_PLAID": "off", "HERMES_SIMPLEFIN": "off", "HERMES_ENV_FILE": "y"}\n',
+    "every key": 'x = {"HERMES_PLAID": "off", "HERMES_SIMPLEFIN": "off", "HERMES_ENABLEBANKING": "off", "HERMES_ENV_FILE": "y"}\n',
     "shared constant": 'from offline_env import OFFLINE_SWITCHES\nx = {"PATH": "/bin", **OFFLINE_SWITCHES, "HERMES_ENV_FILE": "y"}\n',
     "inherits environ": 'import os\nx = {**os.environ, "HERMES_ENV_FILE": "y"}\ny = dict(os.environ, HERMES_ENV_FILE="y")\n',
     "inherits safe_env": 'x = {**check.safe_env(), "HERMES_ENV_FILE": "y"}\n',
     "update with constant": 'import os\nos.environ.update(OFFLINE_SWITCHES)\nos.environ.update(HERMES_ENV_FILE="y", **VENDOR_SWITCHES)\n',
-    "os.environ block with both": 'import os\nos.environ["HERMES_PLAID"] = "off"\nos.environ["HERMES_SIMPLEFIN"] = "off"\n',
+    "os.environ block with all": 'import os\nos.environ["HERMES_PLAID"] = "off"\nos.environ["HERMES_SIMPLEFIN"] = "off"\nos.environ["HERMES_ENABLEBANKING"] = "off"\n',
     "no marker": 'x = {"PATH": "/bin", "FINANCE_DATA_DIR": "d"}\nimport os\nos.environ["TZ"] = "UTC"\n',
 }
 

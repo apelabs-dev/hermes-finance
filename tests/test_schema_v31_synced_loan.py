@@ -52,7 +52,7 @@ def test_the_upgrade_keeps_every_row_and_links_nothing(tmp_path, version):
     raw.close()
 
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 31
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 32
     assert _rows(conn, cols) == before                       # every pre-existing table, row and value
     info = [tuple(r)[1:5] for r in conn.execute("PRAGMA table_info(manual_accounts)")]
     assert info[-1] == ("linked_account_id", "TEXT", 0, None)
@@ -83,7 +83,7 @@ def test_a_rerun_and_an_interrupted_run_change_nothing_and_keep_the_link(tmp_pat
         conn.execute("PRAGMA user_version = 30")             # as if it stopped before the version was written
     conn.close()
     conn = db.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 32
     assert _master(conn) == master and _rows(conn, _cols(conn)) == rows
     conn.close()
 

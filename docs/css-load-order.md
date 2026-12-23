@@ -22,15 +22,16 @@ The app page (`web.render_page`):
 12. `txfilter.css`
 13. `wherewent.css`
 14. `simplefin.css`
-15. `settingsskel.css`
-16. `reports.css`
-17. `forecasthover.css`
-18. `pdfimport.css`
-19. `accounttotals.css`
-20. `budgets.css`
-21. `settings.css`
-22. `light.css`
-23. `tap.css`
+15. `enablebanking.css`
+16. `settingsskel.css`
+17. `reports.css`
+18. `forecasthover.css`
+19. `pdfimport.css`
+20. `accounttotals.css`
+21. `budgets.css`
+22. `settings.css`
+23. `light.css`
+24. `tap.css`
 
 Sheets 2 to 20 are the feature sheets, in `web.FEATURE_FILES` order. Each entry there also loads its `.js`, so a
 feature sheet always comes with a script of the same name.

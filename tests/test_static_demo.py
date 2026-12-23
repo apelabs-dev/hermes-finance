@@ -34,13 +34,13 @@ def built(tmp_path_factory):
 
 
 def test_the_built_demo_carries_no_vendor_logo(built):
-    """Owner rule: no Plaid or SimpleFIN logo file anywhere. The app fetches both vendors' icons from their sites into
-    `institutions` (logos.VENDOR_LOGOS, source 'site') unless HERMES_PLAID / HERMES_SIMPLEFIN are off: a build that left a
+    """Owner rule: no Plaid, SimpleFIN or Enable Banking logo file anywhere. The app fetches the vendors' icons from their sites into
+    `institutions` (logos.VENDOR_LOGOS, source 'site') unless each one's switch is off: a build that left a
     switch out could ship those bytes as api/institutions/<id>/logo. The demo's own logos are the invented ones."""
     from hermes_finance import logos
     _, dist = built
     vendor_ids = set(logos.VENDOR_LOGOS)
-    assert vendor_ids == {'ins_hf_plaid', 'ins_hf_simplefin'}
+    assert vendor_ids == {'ins_hf_plaid', 'ins_hf_simplefin', 'ins_hf_enablebanking'}
     served = {p.parent.name for p in (dist / 'api/institutions').glob('*/logo')}
     assert served and not served & vendor_ids
     invented = {p.read_bytes() for p in (ROOT / 'demo/logos').glob('*.png')}

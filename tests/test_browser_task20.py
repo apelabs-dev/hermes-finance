@@ -108,13 +108,13 @@ def test_enable_banking_connection_rows(browser, tmp_path, monkeypatch):
     try:
         goto(browser, site, "accounts", 360)
         rows = browser.js("""[...document.querySelectorAll('.conn')].filter(r => r.textContent.includes('Fixture'))
-            .map(r => [r.textContent, r.querySelector('button')?.textContent || null])""")
-        assert any("Fixture AISEnable Banking" in text and "Partial sync" in text and action == "Update"
+            .map(r => [r.textContent, r.querySelector(':scope > button')?.textContent || null])""")
+        assert any("Fixture AISPartial sync" in text and action == "Update"
                    for text, action in rows)
-        assert any("Fixture expiredEnable Banking" in text and "Renew consent" in text and action is None
+        assert any("Fixture expiredConsent ended" in text and action == "Renew"
                    for text, action in rows)
         browser.js("""[...document.querySelectorAll('.conn')].find(r => r.textContent.includes('Fixture AIS'))
-            .querySelector('button').click()""")
+            .querySelector(':scope > button').click()""")
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if browser.js("document.querySelector('#syncp-title')?.textContent") == "Partial bank sync":
