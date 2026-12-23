@@ -195,7 +195,8 @@ The plugin's reads open the database read-only. Its write tools ask for your app
    it, copy it again first.
 
 `finance doctor --json` shows the version of your database (`schema_version`) and the one the code needs
-(`code_schema_version`). The read commands and the agent tools never upgrade a database. On an older one they stop with
+(`code_schema_version`). `finance status` upgrades the database too. The [read commands](guide.md#agent-read-commands)
+and the agent tools never do. On an older one they stop with
 "run `finance sync` once to upgrade it".
 
 ### From 0.8.1 to 0.9
@@ -218,7 +219,8 @@ The database goes from schema 28 to 32. What you may notice:
   has been tested with synthetic data only.
 
 **Going back to 0.8.1.** Downgrading the database isn't supported, so go back with the copy from step 2: stop the app,
-check out `v0.8.1`, run `uv sync` with your extras, and put the `data/` copy back. A backup file made before the upgrade
+check out `v0.8.1`, run `uv sync` with your extras except `enablebanking` (0.8.1 doesn't have it), and put the `data/`
+copy back. A backup file made before the upgrade
 works too, with `finance restore --force PATH`. 0.8.1 refuses to restore a backup made by 0.9.
 
 0.8.1 does open a database that 0.9 has upgraded, but it doesn't know that the ID of a European bank consent is private.

@@ -809,8 +809,9 @@ do, and for the first few checks after that the page says so, for example "Forec
 
 **When it isn't sure.** If a deposit near payday is much smaller than usual, larger than usual, or one of two that both fit,
 Forecast asks you to check that payday and leaves it out. If the paycheck is still due, use **Add planned inflow** to include
-it. A single check a little under your usual pay gets no warning. If two schedules fit about equally well, the page shows both
-dates and says which one it uses. With only three to five checks so far, twice-a-month pay can be read as every two weeks.
+it. A single check on payday that is up to about a third under your usual pay gets no warning. If two schedules fit about
+equally well, the page shows both dates and says which one it uses. With only three to five checks so far, twice-a-month
+pay can be read as every two weeks.
 
 **What it can't read.** Two separate deposits on every payday, tips that change every week, or a date like the fourth Friday
 of the month, which is read as a day of the month. Add those as planned inflows.
