@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import ai, api, classify, config, db, enablebanking, insights, logos, manual, photos, reads, redact, report, reports, simplefin, simplefin_sync, syncnow, usage, valuation, visibility
 from .plaid import PlaidClient
-from .sync import sync_all
+from .sync import PENDING_VERIFICATION, sync_all
 
 log = logging.getLogger("hermes_finance")
 
@@ -118,10 +118,11 @@ def cmd_serve(args) -> int:
 
 
 def cmd_sync(args) -> int:
+    no_keys = ""
     try:
         client = _client()
-    except config.ConfigError:
-        client = None                     # SimpleFIN alone needs no Plaid keys
+    except config.ConfigError as e:
+        client, no_keys = None, str(e)    # SimpleFIN alone needs no Plaid keys
     conn = db.connect()
     _load_known_tokens(conn)
     # The same journal sweep the dashboard's Sync now runs (syncnow.begin -> link.sweep_journals): it repairs a
@@ -153,7 +154,15 @@ def cmd_sync(args) -> int:
                 log.exception("SimpleFIN sync failed")
                 sf = {"ok": False, "connected": True, "state": "error",
                       "message": f"SimpleFIN sync failed ({type(e).__name__}). Nothing changed."}
+    skipped = 0   # Plaid connections with no keys to sync them: said, and counted as failed
+    if no_keys and provider in (None, "plaid"):
+        skipped = conn.execute("SELECT COUNT(*) FROM items WHERE removed_at IS NULL AND provider = 'plaid' AND status <> ?"
+                               " AND item_id = COALESCE(?, item_id)", (PENDING_VERIFICATION, args.item)).fetchone()[0]
+    if skipped:
+        emit(f"{skipped} Plaid connection{'' if skipped == 1 else 's'} not synced: {no_keys}")
     if not results and not ais and not (sf and sf.get("connected")):
+        if skipped:
+            return 1
         emit("No active Items to sync. Connect a bank with `finance serve`.")
         return 0
     if any(r.ok for r in results) and client is not None:
@@ -176,7 +185,7 @@ def cmd_sync(args) -> int:
         emit(r.summary(labels.get(r.item_id)))
     if sf and sf.get("connected"):
         emit(simplefin_sync.summary_text(sf))
-    total = len(results) + len(ais) + (1 if sf and sf.get("connected") else 0)
+    total = len(results) + len(ais) + skipped + (1 if sf and sf.get("connected") else 0)
     ok = sum(r.ok for r in results) + sum(r["ok"] for r in ais) + (1 if sf and sf.get("connected") and sf.get("ok") else 0)
     emit(f"synced {ok}/{total} item(s)")
     c = syncnow.changes(before, syncnow.balances(conn), results, insights.excluded_accounts(conn),

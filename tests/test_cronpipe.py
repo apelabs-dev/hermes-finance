@@ -261,7 +261,10 @@ import hermes_runtime as hr  # noqa: E402
 
 RUN_SCRIPT = r"""
 import json, sys
-from cron.scheduler import _run_job_script
+try:
+    from cron.scheduler_script import _run_job_script
+except ImportError:   # Hermes before it moved
+    from cron.scheduler import _run_job_script
 ok, out = _run_job_script(sys.argv[1], sys.argv[2])
 print(json.dumps({"ok": ok, "out": out}))
 """

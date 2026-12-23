@@ -15,6 +15,7 @@ import json
 
 import pytest
 
+from conftest import TOKEN_B, add_item
 from hermes_finance import cli, config, secretstore, simplefin, simplefin_sync
 from test_simplefin_sync import ACCESS, PUBLIC, TODAY, Bridge, account_set, card, confirmed, tx
 
@@ -83,3 +84,24 @@ def test_the_scheduled_cli_sync_makes_the_simplefin_request_in_hermes_mode(conn,
     status = simplefin_sync.status(conn)
     assert status["connected"] is True and status["state"] == "connected"
     assert conn.execute("SELECT COUNT(*) FROM transactions WHERE source = 'simplefin'").fetchone()[0] == 1
+
+    # A Plaid bank beside it has no keys to sync with: SimpleFIN still runs, and the run says so and fails
+    add_item(conn)
+    assert cli.main(["sync"]) == 1
+    out = capsys.readouterr().out
+    assert "1 Plaid connection not synced: Plaid not configured in Hermes" in out and "synced 1/2 item(s)" in out, out
+
+
+def test_a_plaid_bank_without_keys_fails_the_sync_and_says_why(conn, data_dir, monkeypatch, capsys):
+    hermes_mode(monkeypatch)
+    for name in ("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli.main(["sync"]) == 0 and "No active Items to sync." in capsys.readouterr().out   # nothing connected
+    add_item(conn, removed=True)
+    assert cli.main(["sync"]) == 0 and "No active Items to sync." in capsys.readouterr().out   # nor any more
+
+    add_item(conn, "item_b", token=TOKEN_B)
+    for args in (["sync"], ["sync", "--scheduled"], ["sync", "--item", "item_b"]):
+        assert cli.main(args) == 1, args
+        out = capsys.readouterr().out
+        assert "1 Plaid connection not synced: Plaid not configured in Hermes" in out and "No active Items" not in out, out
