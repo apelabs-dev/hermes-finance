@@ -814,13 +814,17 @@ def _next_payday(last: date, cadence: str, anchor: int | None) -> date:
             else last + timedelta(days=insights.NOMINAL_DAYS[cadence]))
 
 
+def _banks_closed(day: date) -> bool:
+    return day.weekday() >= 5 or day in _bank_holidays(day.year)
+
+
 def _paycheck_posting_window(due: date) -> tuple[date, date]:
-    """One day each way, including intervening weekend days."""
+    """One business day each way, including the weekend days and bank holidays in between."""
     day = timedelta(days=1)
     first, end = due - day, due + day
-    while first.weekday() >= 5:
+    while _banks_closed(first):
         first -= day
-    while end.weekday() >= 5:
+    while _banks_closed(end):
         end += day
     return first, end
 
@@ -876,7 +880,7 @@ def _odd_twice_a_month(days: list[date]) -> int:
         listed, more = {day}, set()
         for step in (timedelta(days=-1), timedelta(days=1)):
             near, reach = day + step, listed
-            while (closed := near.weekday() >= 5 or near in _bank_holidays(near.year)) or reach is listed:
+            while (closed := _banks_closed(near)) or reach is listed:
                 if not closed:
                     reach = more
                 reach.add(near)
@@ -928,9 +932,9 @@ def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[
             fixed = fixed and off <= odd and (late or sum(n <= 5 for n in near) >= .85 * len(slots))
             unsure = late and odd <= off and slots[-1] != usual_slot
     # Twice-a-month paydays can be eleven days apart: Feb 22, then Mar 7 moved off a weekend to Mar 5. Checks closer than
-    # usual count only if each fits its own payday. Otherwise one of them could be an extra.
+    # usual count only if every one fits its own payday, with no unlisted day off. Otherwise one of them could be an extra.
     gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
-    apart = min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1 or odd < len(history)
+    apart = min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1 or odd == 0
     each = not fixed and apart and insights._stable([a for _, a in history])
     return each, (each or fixed) and unsure and len(regular) < len(history)
 
@@ -951,31 +955,51 @@ def _include_changed_paychecks(history: list[tuple[date, float]], core: list[tup
     for day, amount in history:
         by_day[day].append(amount)
     day_step = timedelta(days=1)
-    latest_due = history[-1][0] + 3 * day_step
+
+    def holiday_payday(before: date, posted: date) -> date | None:
+        """The payday a check was for, if a bank holiday moved it. Over Easter, the next payday can be the nearer one."""
+        due = before + (posted - before).days // step * step * day_step
+        for d in (due, due + step * day_step):
+            first, end = _paycheck_posting_window(d)
+            if d in _bank_holidays(d.year) and first <= posted <= end:
+                return d
+        return None
+
+    def agreed(payday: date) -> bool:
+        """Whether every usual check was for a payday on this weekday: on it, or moved off a bank holiday."""
+        return all(not (d - payday).days % step or holiday_payday(payday, d) for d in days)
+
     slot = None   # the payday `last` was for, on the weekday two checks in a row agreed on
     for previous, last, following in zip(days, days[1:], (*days[2:], None)):
-        # A shifted check alone doesn't establish a new weekday: the old one stands until another check lands on the new one.
-        if anchor is not None or not (last - previous).days % step:
+        # A shifted check alone doesn't establish a new weekday: the old one stands until another check lands on the new one,
+        # and two bank holidays in a row (Christmas and New Year's Day) can't establish one either. Twice-a-month pay has no
+        # weekday, so before two checks agree on one, a holiday explains a check only if the whole history fits.
+        moved = holiday_payday(slot or previous, last) if anchor is None and (slot or agreed(previous)) else None
+        if moved:
+            slot = moved
+        elif anchor is not None or not (last - previous).days % step:
             slot = last
         elif slot is not None:
             slot += round((last - slot).days / step) * step * day_step
         # Further off than a holiday or a weekend moves pay, it's unclear which payday the check was for.
-        if slot is None or not -(step // 3) <= (last - slot).days <= 3:
+        if slot is None or not (moved or -(step // 3) <= (last - slot).days <= 3):
             slot = None
             continue
         odd = None   # the payday before, if its only deposit was far from the usual pay
         due = _next_payday(slot, cadence, anchor)
-        while due <= latest_due and (following is None or due < following):
+        while (window := _paycheck_posting_window(due))[0] <= history[-1][0] and (following is None or due < following):
             # If the next regular check is too close for a separate cycle, don't count both credits.
             if following is not None and (following - due).days < min_gap:
                 break
-            posted, end = _paycheck_posting_window(due)
+            posted, end = window
             near = []
             while posted <= end:
                 near.extend((posted, a, due) for a in by_day.get(posted, ()))
                 posted += day_step
-            # Right after a shifted check, a changed amount counts only on the payday itself: a day off could be an extra.
-            plausible = [p for p in near if insights._stable([usual, usual, p[1]]) and (slot == last or p[0] == due)]
+            # Right after a shifted check, a changed amount counts only on the payday itself: a day off could be an extra,
+            # unless that payday was a bank holiday too.
+            on_time = slot == last or due in _bank_holidays(due.year)
+            plausible = [p for p in near if insights._stable([usual, usual, p[1]]) and (on_time or p[0] == due)]
             lone = near[0] if len(near) == 1 and near[0][1] >= .3 * usual else None
             if len(plausible) == 1:
                 kept.append(plausible[0])

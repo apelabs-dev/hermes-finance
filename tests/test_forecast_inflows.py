@@ -358,6 +358,75 @@ def test_an_extra_close_to_a_twice_a_month_check_is_not_a_paycheck(books, extra)
     assert _events(result, "paycheck") == [("2026-06-29", 1300), ("2026-07-13", 1300)]
 
 
+@pytest.mark.parametrize(("days", "extra", "today", "due"), [
+    # The 10th and 25th, then the 1st and 15th, or the business day before: the extra comes eight or nine days after the
+    # last check, and only days off that aren't on the list would give it a payday.
+    (["2026-01-23", "2026-02-10", "2026-02-25", "2026-03-10", "2026-03-25"], "2026-04-02", "2026-04-06",
+     ["2026-04-08", "2026-04-22"]),
+    (["2024-08-01", "2024-08-15", "2024-08-30", "2024-09-13", "2024-10-01"], "2024-10-10", "2024-10-12",
+     ["2024-10-15", "2024-10-29"]),
+])
+def test_an_extra_that_needs_unlisted_days_off_does_not_move_the_next_paycheck(books, days, extra, today, due):
+    key = _paid_on(books, days, [1300] * 5)
+    today = date.fromisoformat(today)
+    assert _events(reports.forecast(books, today, 30, paychecks={key: "add"}), "paycheck") == [(d, 1300) for d in due]
+    _txn(books, "extra", extra, -910, "Example Payroll", "wages")
+    assert _events(reports.forecast(books, today, 30, paychecks={key: "add"}), "paycheck") == [(d, 1300) for d in due]
+    assert reports.forecast(books, today, 7, paychecks={key: "add"})["expected"]["in"] == 1300
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+@pytest.mark.parametrize(("step", "first", "before", "moved", "then", "due"), [
+    # Every other Friday, and Dec 26 is Boxing Day: the first smaller check comes before both holidays.
+    (14, "2025-10-03", 6, ["2025-12-24"], ["2026-01-09"], ["2026-01-23", "2026-02-06"]),
+    (14, "2025-10-03", 6, ["2025-12-26"], ["2026-01-09"], ["2026-01-23", "2026-02-06"]),        # on time
+    (14, "2025-10-03", 6, ["2025-12-29"], ["2026-01-09"], ["2026-01-23", "2026-02-06"]),        # the business day after
+    # Fridays, and Good Friday pay on the Tuesday after Easter: nearer the next payday than its own.
+    (7, "2026-02-27", 5, ["2026-04-07"], ["2026-04-10"], ["2026-04-17", "2026-04-24", "2026-05-01", "2026-05-08"]),
+    # Thursdays, with Christmas in 2025 and New Year's Day both a day early: Wednesday isn't the new payday.
+    (7, "2025-12-04", 3, ["2025-12-24", "2025-12-31"], ["2026-01-08"], ["2026-01-15", "2026-01-22", "2026-01-29", "2026-02-05"]),
+    # The same, with the usual pay at Christmas.
+    (7, "2025-12-04", 3, ["2025-12-24:1300", "2025-12-31"], ["2026-01-08"],
+     ["2026-01-15", "2026-01-22", "2026-01-29", "2026-02-05"]),
+])
+def test_a_pay_change_counts_when_a_bank_holiday_moved_its_first_check(books, step, first, before, moved, then, due, by_hand):
+    usual = [(date.fromisoformat(first) + timedelta(days=step * i)).isoformat() for i in range(before)]
+    changed = [(d, float(a or 910)) for d, _, a in (m.partition(":") for m in moved)] + [(d, 910) for d in then]
+    key = _paid_on(books, [*usual, *(d for d, _ in changed)], [1300] * before + [a for _, a in changed])
+    if by_hand:
+        api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
+    result = reports.forecast(books, date.fromisoformat(then[-1]) + timedelta(days=1), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [(d, 910) for d in due]
+    assert _reviewed(result, key) is None
+
+
+def test_a_bank_holiday_does_not_explain_twice_a_month_checks_that_share_no_weekday(books):
+    """The 5th and 20th, or the next business day, with an extra right after the last check. Martin Luther King Day did move a
+    check, but no weekday fits all four, so the holiday mustn't pull the next payday earlier and add a third paycheck."""
+    key = _paid_on(books, ["2025-01-06", "2025-01-21", "2025-02-05", "2025-02-20", "2025-02-21"], [1300] * 4 + [910])
+    result = reports.forecast(books, date(2025, 3, 4), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2025-03-06", 1300), ("2025-03-20", 1300)]
+
+
+def test_two_credits_around_a_closed_payday_are_not_both_paychecks(books):
+    """Boxing Day pay with an extra the same week: neither one is taken as the new pay, and no payday is added."""
+    days = ["2025-10-03", "2025-10-17", "2025-10-31", "2025-11-14", "2025-11-28", "2025-12-12"]
+    key = _paid_on(books, [*days, "2025-12-24", "2025-12-29"], [1300] * 6 + [910] * 2)
+    result = reports.forecast(books, date(2025, 12, 30), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2026-01-09", 1300), ("2026-01-23", 1300)]
+    assert _reviewed(result, key) == "2025-12-26"
+
+
+@pytest.mark.parametrize(("due", "first", "end"), [
+    ("2026-11-10", "2026-11-09", "2026-11-12"),       # Veterans Day after it
+    ("2025-12-26", "2025-12-24", "2025-12-29"),       # Christmas before it, a weekend after it
+    ("2026-04-03", "2026-04-02", "2026-04-07"),       # Good Friday to Easter Monday
+    ("2026-10-22", "2026-10-21", "2026-10-23"),
+])
+def test_a_check_can_post_one_business_day_early_or_late(due, first, end):
+    assert reports._paycheck_posting_window(date.fromisoformat(due)) == (date.fromisoformat(first), date.fromisoformat(end))
+
+
 def test_bank_holidays():
     def closed(year):
         return {f"{d:%m-%d}" for d in reports._bank_holidays(year)}
@@ -432,8 +501,9 @@ def test_a_delayed_regular_paycheck_and_an_extra_do_not_fill_the_same_cycle(book
 
 
 @pytest.mark.parametrize(("posted", "today", "events", "total"), [
-    # Four days after the credit is too close for a separate weekly paycheck; six days fits the cadence.
-    ("2026-12-29", date(2026, 12, 30), [("2027-01-05", 1300), ("2027-01-12", 1300)], 2600),
+    # Four days after the credit is too close for a separate weekly paycheck; six days fits the cadence. The first one can be
+    # Christmas Day's pay on the next business day, so payday stays a Friday.
+    ("2026-12-29", date(2026, 12, 30), [("2027-01-01", 1300), ("2027-01-08", 1300)], 2600),
     ("2026-12-31", date(2027, 1, 1), [("2027-01-08", 910), ("2027-01-15", 910)], 1820),
 ])
 def test_changed_weekly_amounts_must_fit_separate_pay_cycles(books, posted, today, events, total):
