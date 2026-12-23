@@ -74,8 +74,9 @@ def test_pay_amount_changes_on_payday_keep_the_schedule(books, changed, amount, 
     assert _events(result, "paycheck") == [("2026-11-26", amount), ("2026-12-10", amount)]
     assert result["expected"]["in"] == total
     source = next(s for s in result["paychecks"]["detected"] if s["key"] == key)
+    # The last check it's sure of: never the deposit it asks about.
     assert (source["cadence"], source["last_date"], source.get("payday_needs_review")) == (
-        "biweekly", "2026-11-12", review)
+        "biweekly", "2026-10-29" if review else "2026-11-12", review)
     assert any("check whether" in warning and "Example Payroll" in warning for warning in result["warnings"]) == bool(review)
 
 
@@ -161,6 +162,17 @@ def _reviewed(result, key):
     return review
 
 
+def _could_be(result):
+    """The two dates in the "could be" warning, or None."""
+    said = [w.partition("the next paycheck could be ")[2] for w in result["warnings"] if "the next paycheck could be" in w]
+    if not said:
+        return None
+    (dates, _, used), = [s.partition(". Forecast uses ") for s in said]
+    first, other = dates.split(" or ")
+    assert used == f"{first}."
+    return first, other
+
+
 def test_competing_amount_changes_flag_the_payday_instead_of_paying_it_again(books):
     key = _payroll(books, [1300] * 11, first=date(2026, 7, 3))
     _txn(books, "early_credit", "2026-12-03", -910, "Example Payroll", "wages")
@@ -178,7 +190,7 @@ def test_competing_amount_changes_flag_the_payday_instead_of_paying_it_again(boo
     ([("2026-12-04", 650), ("2026-12-04", 650)], "2026-12-05", 2600, "2026-12-04"),     # paid in two halves
     ([("2026-12-03", 910), ("2026-12-03", 920)], "2026-12-03", 2600, "2026-12-04"),     # both a day early
     ([("2026-12-03", 40)], "2026-12-03", 3900, None),                           # a small extra; payday is tomorrow
-    ([("2026-12-03", 40)], "2026-12-04", 2600, "2026-12-04"),                   # payday is here: ask
+    ([("2026-12-03", 40)], "2026-12-04", 3900, None),                           # payday is here, and a refund isn't the check
     ([("2026-12-03", 40), ("2026-12-04", 1300)], "2026-12-05", 2600, None),     # the regular check settles it
     ([("2026-12-10", 800)], "2026-12-10", 2600, "2026-12-04"),                  # no check on payday, then this
     ([("2026-12-12", 800)], "2026-12-12", 3900, None),                          # more than a week late
@@ -189,7 +201,7 @@ def test_competing_amount_changes_flag_the_payday_instead_of_paying_it_again(boo
     ([("2026-11-29", 800)], "2026-12-05", 3900, None),                          # five days early
     ([("2026-12-18", 800)], "2026-12-18", 2600, "2026-12-18"),                  # nothing on December 4, then this
     ([("2026-12-18", 800)], "2026-12-20", 2600, "2026-12-18"),
-    ([("2026-12-04", 800), ("2027-01-01", 800)], "2027-01-01", 2600, "2027-01-01"),     # the payday between them was missed
+    ([("2026-12-04", 800), ("2027-01-01", 800)], "2027-01-01", 1600, None),     # one payday missed, and two agree: the new pay
 ])
 def test_a_deposit_near_payday_never_adds_a_second_paycheck(books, deposits, today, total, review):
     key = _payroll(books, [1300] * 11, first=date(2026, 7, 3))
@@ -198,6 +210,7 @@ def test_a_deposit_near_payday_never_adds_a_second_paycheck(books, deposits, tod
     result = reports.forecast(books, date.fromisoformat(today), paychecks={key: "add"})
     assert result["expected"]["in"] == total
     assert _reviewed(result, key) == review
+    assert any("Forecast now uses $800 a paycheck. It was $1,300." in w for w in result["warnings"]) == (total == 1600)
 
 
 WEEKLY = [date(2026, 11, 27) - timedelta(weeks=i) for i in range(8)]
@@ -228,10 +241,10 @@ def test_a_deposit_long_after_the_pay_stopped_doesnt_bring_it_back(books, amount
     assert _events(result, "paycheck") == [] and key not in {s["key"] for s in result["paychecks"]["detected"]}
 
 
-@pytest.mark.parametrize(("amount", "review"), [(1300, None), (800, "posted"), (2600, "2026-08-28")])
+@pytest.mark.parametrize(("amount", "review"), [(1300, None), (800, "2026-09-01"), (2600, "2026-09-01")])
 @pytest.mark.parametrize("posted", ["2026-09-01", "2026-09-02", "2026-09-03"])
 def test_twice_a_month_pay_is_not_paid_again_when_its_payday_drifts(books, amount, review, posted):
-    # Pay on the 1st and 15th reads as every two weeks, so after Friday, August 14 it expects August 28, not September 1.
+    # The 1st and 15th, or the business day before: after Friday, August 14 it's 18 days to September 1.
     days = ["2026-04-01", "2026-04-15", "2026-05-01", "2026-05-15", "2026-06-01", "2026-06-15", "2026-07-01", "2026-07-15",
             "2026-07-31", "2026-08-14"]
     for i, day in enumerate(days):
@@ -240,14 +253,14 @@ def test_twice_a_month_pay_is_not_paid_again_when_its_payday_drifts(books, amoun
     key = "acc_chk|USD|example payroll"
     result = reports.forecast(books, date.fromisoformat(posted), paychecks={key: "add"})
     paydays = _events(result, "paycheck")
-    assert paydays and paydays[0][0] >= "2026-09-11" and {pay for _, pay in paydays} == {1300}
-    assert _reviewed(result, key) == (posted if review == "posted" else review)
+    assert paydays and paydays[0][0] == "2026-09-15" and {pay for _, pay in paydays} == {1300}
+    assert _reviewed(result, key) == review
 
 
-# The 15th and the last business day: 13 to 18 days apart, so it reads as every two weeks but keeps to no weekday.
+# The 15th and the last day of the month, or the business day before: 13 to 18 days apart, on no fixed weekday.
 TWICE_A_MONTH = ["2026-01-15", "2026-01-30", "2026-02-13", "2026-02-27", "2026-03-13", "2026-03-31", "2026-04-15",
                  "2026-04-30", "2026-05-15", "2026-05-29", "2026-06-15", "2026-06-30", "2026-07-15", "2026-07-31",
-                 "2026-08-14", "2026-08-31", "2026-09-15", "2026-09-30", "2026-10-15", "2026-10-30"]
+                 "2026-08-14", "2026-08-31", "2026-09-15", "2026-09-30", "2026-10-15", "2026-10-30", "2026-11-13"]
 
 
 def _paid_on(books, days, amounts):
@@ -267,9 +280,10 @@ def test_twice_a_month_pay_changes_count_once_each(books, first, changed, pay):
     key = _paid_on(books, days, [1300] * first + changed)
     today = date.fromisoformat(days[-1]) + timedelta(days=1)
     result = reports.forecast(books, today, 30, paychecks={key: "add"})
-    due = date.fromisoformat(days[-1]) + timedelta(days=14)
-    assert _events(result, "paycheck") == [(due.isoformat(), pay), ((due + timedelta(days=14)).isoformat(), pay)]
-    assert result["expected"]["in"] == 2 * pay
+    end = (today + timedelta(days=29)).isoformat()
+    due = [d for d in TWICE_A_MONTH if days[-1] < d <= end]
+    assert due and _events(result, "paycheck") == [(d, pay) for d in due]
+    assert result["expected"]["in"] == len(due) * pay
     assert _reviewed(result, key) == (days[-1] if changed == [1690] else None)   # one larger check could be a bonus
 
 
@@ -293,26 +307,28 @@ def test_a_friday_check_posting_on_monday_keeps_the_friday_payday(books, before,
         api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
     result = reports.forecast(books, date(2026, 10, 8), 30, paychecks={key: "add"})
     assert _events(result, "paycheck") == [("2026-10-09", 1300), ("2026-10-23", 1300), ("2026-11-06", 1300)]
-    # With three checks before it, the 14th and 28th fit as well, if a holiday moved the one on Sep 11: a tie.
-    assert _reviewed(result, key) == ("2026-09-25" if before == 3 else None)
+    # With three checks before it, the 14th and 28th fit as well, if a holiday moved the one on Sep 11: that costs more.
+    assert _reviewed(result, key) is None and _could_be(result) is None
 
 
 @pytest.mark.parametrize("by_hand", [False, True])
 @pytest.mark.parametrize(("days", "changed", "today", "due", "pay"), [
     # The 1st and 15th, or the next business day: Sep 1 was a Sunday and Sep 2 Labor Day.
-    (["2024-09-03", "2024-09-16", "2024-10-01", "2024-10-15", "2024-11-01"], 2, "2024-11-12", ["2024-11-15", "2024-11-29"], 910),
-    # The 16th and the last day, or the business day before: Feb 16 was Presidents' Day.
-    (["2026-01-16", "2026-01-30", "2026-02-13", "2026-02-27", "2026-03-16"], 2, "2026-03-27", ["2026-03-30", "2026-04-13"], 910),
+    (["2024-09-03", "2024-09-16", "2024-10-01", "2024-10-15", "2024-11-01"], 2, "2024-11-12", ["2024-11-15", "2024-12-02"], 910),
+    # The 16th and the last day, or the business day before: Feb 16 was Presidents' Day. Every other Friday fits as well, with
+    # the last check on Monday, so Forecast uses the Fridays and warns.
+    (["2026-01-16", "2026-01-30", "2026-02-13", "2026-02-27", "2026-03-16"], 2, "2026-03-27",
+     ["2026-03-27", "2026-04-10", "2026-04-24"], 910),
     # The 5th and 19th in the euro area: Apr 5 was Easter Sunday.
-    (["2026-04-07", "2026-04-20", "2026-05-05", "2026-05-19", "2026-06-05"], 1, "2026-06-16", ["2026-06-19", "2026-07-03"], 1300),
+    (["2026-04-07", "2026-04-20", "2026-05-05", "2026-05-19", "2026-06-05"], 1, "2026-06-16", ["2026-06-19", "2026-07-06"], 1300),
     # The 5th and 20th in the UK: Apr 20 was Easter Sunday and May 5 a bank holiday.
-    (["2025-04-22", "2025-05-06", "2025-05-20", "2025-06-05", "2025-06-20"], 1, "2025-07-01", ["2025-07-04", "2025-07-18"], 1300),
+    (["2025-04-22", "2025-05-06", "2025-05-20", "2025-06-05", "2025-06-20"], 1, "2025-07-01", ["2025-07-07", "2025-07-21"], 1300),
     # The 3rd and 17th in Scotland, or the business day before: Aug 3 was a bank holiday there.
-    (["2026-06-17", "2026-07-03", "2026-07-17", "2026-07-31", "2026-08-17"], 2, "2026-08-28", ["2026-08-31", "2026-09-14"], 910),
+    (["2026-06-17", "2026-07-03", "2026-07-17", "2026-07-31", "2026-08-17"], 2, "2026-08-28", ["2026-09-03", "2026-09-17"], 910),
     # The 14th and 28th in Northern Ireland: Jul 14 was a bank holiday there.
-    (["2025-06-16", "2025-06-30", "2025-07-15", "2025-07-28", "2025-08-14"], 2, "2025-08-25", ["2025-08-28", "2025-09-11"], 910),
+    (["2025-06-16", "2025-06-30", "2025-07-15", "2025-07-28", "2025-08-14"], 2, "2025-08-25", ["2025-08-28", "2025-09-15"], 910),
     # The 1st and 15th in Ireland, or the business day before: Jun 1 was a holiday there that isn't on the list.
-    (["2026-04-15", "2026-05-01", "2026-05-15", "2026-05-29", "2026-06-15"], 2, "2026-06-16", ["2026-06-29", "2026-07-13"], 910),
+    (["2026-04-15", "2026-05-01", "2026-05-15", "2026-05-29", "2026-06-15"], 2, "2026-06-16", ["2026-07-01", "2026-07-15"], 910),
 ])
 def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days, changed, today, due, pay, by_hand):
     key = _paid_on(books, days, [1300] * (5 - changed) + [910] * changed)
@@ -320,19 +336,21 @@ def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days,
         api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
     result = reports.forecast(books, date.fromisoformat(today), 30, paychecks={key: "add"})
     assert _events(result, "paycheck") == [(d, pay) for d in due]
+    if len(due) == 3:   # the other date it shows is April 1, a day after this payer's March 31, so only the first is checked
+        assert _could_be(result)[0] == due[0]
 
 
 @pytest.mark.parametrize("by_hand", [False, True])
 @pytest.mark.parametrize(("days", "changed", "today", "due", "pay"), [
     # The 3rd and 17th in Northern Ireland, or the business day before: Mar 17 was St Patrick's Day, so pay came 11 days
     # after Mar 3.
-    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-04", ["2025-04-17", "2025-05-01"], 910),
-    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-15", ["2025-04-17", "2025-05-01"], 910),
+    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-04", ["2025-04-17", "2025-05-02"], 910),
+    (["2025-02-03", "2025-02-17", "2025-03-03", "2025-03-14", "2025-04-03"], 2, "2025-04-15", ["2025-04-17", "2025-05-02"], 910),
     # No holiday, only weekends: the 15th and the last day (Feb 15, then Feb 26), and the 7th and 22nd (Feb 22, then Mar 5).
     (["2026-12-15", "2026-12-31", "2027-01-15", "2027-01-29", "2027-02-15", "2027-02-26", "2027-03-15"], 1, "2027-03-25",
-     ["2027-03-29", "2027-04-12"], 1300),
+     ["2027-03-31", "2027-04-15"], 1300),
     (["2026-12-22", "2027-01-07", "2027-01-22", "2027-02-05", "2027-02-22", "2027-03-05", "2027-03-22"], 2, "2027-04-01",
-     ["2027-04-05", "2027-04-19"], 910),
+     ["2027-04-07", "2027-04-22"], 910),
 ])
 def test_twice_a_month_paydays_eleven_days_apart_are_both_paychecks(books, days, changed, today, due, pay, by_hand):
     key = _paid_on(books, days, [1300] * (len(days) - changed) + [910] * changed)
@@ -343,10 +361,11 @@ def test_twice_a_month_paydays_eleven_days_apart_are_both_paychecks(books, days,
 
 
 def test_twice_a_month_checks_that_share_a_weekday_by_chance_keep_two_checks(books):
-    """The 2nd and 17th, or the next business day, when Presidents' Day moved one: all five within two days of a Monday."""
+    """The 2nd and 17th, or the next business day, when Presidents' Day moved one: all five within two days of a Monday. The
+    15th fits these checks exactly as well (Feb 15 and Mar 15 were Saturdays), and of two exact fits it's the more common payday."""
     key = _paid_on(books, ["2025-02-03", "2025-02-18", "2025-03-03", "2025-03-17", "2025-04-02"], [1300] * 3 + [910] * 2)
     result = reports.forecast(books, date(2025, 4, 13), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2025-04-16", 910), ("2025-04-30", 910)]
+    assert _events(result, "paycheck") == [("2025-04-15", 910), ("2025-05-02", 910)]
 
 
 @pytest.mark.parametrize("extra", ["2026-06-16", "2026-06-17", "2026-06-23", "2026-06-24"])
@@ -355,16 +374,16 @@ def test_an_extra_close_to_a_twice_a_month_check_is_not_a_paycheck(books, extra)
     days = ["2026-04-01", "2026-04-15", "2026-05-01", "2026-05-15", "2026-06-01", "2026-06-15"]
     key = _paid_on(books, [*days, extra], [1300] * 6 + [910])
     result = reports.forecast(books, date.fromisoformat(extra) + timedelta(days=1), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2026-06-29", 1300), ("2026-07-13", 1300)]
+    assert _events(result, "paycheck") == [("2026-07-01", 1300), ("2026-07-15", 1300)]
 
 
 @pytest.mark.parametrize(("days", "extra", "today", "due"), [
     # The 10th and 25th, then the 1st and 15th, or the business day before: the extra comes eight or nine days after the
     # last check, and only days off that aren't on the list would give it a payday.
     (["2026-01-23", "2026-02-10", "2026-02-25", "2026-03-10", "2026-03-25"], "2026-04-02", "2026-04-06",
-     ["2026-04-08", "2026-04-22"]),
+     ["2026-04-10", "2026-04-24"]),
     (["2024-08-01", "2024-08-15", "2024-08-30", "2024-09-13", "2024-10-01"], "2024-10-10", "2024-10-12",
-     ["2024-10-15", "2024-10-29"]),
+     ["2024-10-15", "2024-11-01"]),
 ])
 def test_an_extra_that_needs_unlisted_days_off_does_not_move_the_next_paycheck(books, days, extra, today, due):
     key = _paid_on(books, days, [1300] * 5)
@@ -405,7 +424,46 @@ def test_a_bank_holiday_does_not_explain_twice_a_month_checks_that_share_no_week
     check, but no weekday fits all four, so the holiday mustn't pull the next payday earlier and add a third paycheck."""
     key = _paid_on(books, ["2025-01-06", "2025-01-21", "2025-02-05", "2025-02-20", "2025-02-21"], [1300] * 4 + [910])
     result = reports.forecast(books, date(2025, 3, 4), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2025-03-06", 1300), ("2025-03-20", 1300)]
+    assert _events(result, "paycheck") == [("2025-03-05", 1300), ("2025-03-20", 1300)]
+
+
+@pytest.mark.parametrize("cut", [910, 1690])
+@pytest.mark.parametrize(("usual", "changed", "today", "due"), [
+    # Fridays, both checks at the new pay on time, and an extra from the same payer on the Tuesday between them.
+    (["2025-03-07", "2025-03-14", "2025-03-21", "2025-03-28", "2025-04-04", "2025-04-11", "2025-04-18", "2025-04-25"],
+     ["2025-05-02", "2025-05-06", "2025-05-09"], "2025-05-10", ["2025-05-16", "2025-05-23", "2025-05-30", "2025-06-06"]),
+    # Every other Friday, the first check at the new pay two business days late, after New Year's Day.
+    (["2025-11-07", "2025-11-21", "2025-12-05", "2025-12-19"], ["2026-01-06", "2026-01-16"], "2026-01-17",
+     ["2026-01-30", "2026-02-13"]),
+    # The same without a holiday near it, late and early.
+    (["2025-08-01", "2025-08-15", "2025-08-29", "2025-09-12"], ["2025-09-30", "2025-10-10"], "2025-10-11",
+     ["2025-10-24", "2025-11-07"]),
+    (["2025-08-01", "2025-08-15", "2025-08-29", "2025-09-12"], ["2025-09-24", "2025-10-10"], "2025-10-11",
+     ["2025-10-24", "2025-11-07"]),
+])
+def test_a_pay_change_counts_whatever_day_its_checks_posted(books, usual, changed, today, due, cut):
+    key = _paid_on(books, [*usual, *changed], [1300] * len(usual) + [cut] * len(changed))
+    result = reports.forecast(books, date.fromisoformat(today), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [(d, cut) for d in due]
+
+
+@pytest.mark.parametrize(("changed", "note"), [
+    ([], None),
+    ([910], None),                                    # one odd check changes nothing yet
+    ([910] * 2, "Forecast now uses $910 a paycheck. It was $1,300."),
+    ([910] * 4, "Forecast now uses $910 a paycheck. It was $1,300."),
+    ([910] * 5, None),                                # no longer news
+    ([1690.5] * 2, "Forecast now uses $1,690.50 a paycheck. It was $1,300."),
+    ([1350] * 3, None),                               # a small raise
+    ([1000, 1400, 1150, 1500, 950, 1250], None),      # pay that varies
+])
+@pytest.mark.parametrize("step", [7, 14])
+def test_forecast_says_when_it_moved_to_a_new_pay(books, step, changed, note):
+    key = _payroll(books, [1300] * 8 + changed, first=TODAY - timedelta(days=1 + step * (7 + len(changed))), step=step)
+    result = reports.forecast(books, TODAY, paychecks={key: "add"})
+    said = [w.partition(": ")[2] for w in result["warnings"] if "Forecast now uses" in w]
+    assert said == ([note] if note else [])
+    assert [w for w in reports.forecast(books, TODAY)["warnings"] if "Forecast now uses" in w] == []   # not added, not in the line
 
 
 def test_two_credits_around_a_closed_payday_are_not_both_paychecks(books):
@@ -423,8 +481,15 @@ def test_two_credits_around_a_closed_payday_are_not_both_paychecks(books):
     ("2026-04-03", "2026-04-02", "2026-04-07"),       # Good Friday to Easter Monday
     ("2026-10-22", "2026-10-21", "2026-10-23"),
 ])
-def test_a_check_can_post_one_business_day_early_or_late(due, first, end):
-    assert reports._paycheck_posting_window(date.fromisoformat(due)) == (date.fromisoformat(first), date.fromisoformat(end))
+@pytest.mark.parametrize("late", [False, True])
+def test_a_check_can_post_one_business_day_early_or_late(books, due, first, end, late):
+    payday, posted = date.fromisoformat(due), end if late else first
+    key = _payroll(books, [1300] * 8, first=payday - timedelta(weeks=16))
+    _txn(books, "this_check", posted, -1300, "Example Payroll", "wages")
+    result = reports.forecast(books, date.fromisoformat(posted), 35, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [((payday + timedelta(weeks=w)).isoformat(), 1300) for w in (2, 4)]
+    source = next(s for s in result["paychecks"]["detected"] if s["key"] == key)
+    assert source["last_date"] == posted and _reviewed(result, key) is None
 
 
 def test_bank_holidays():
@@ -438,15 +503,15 @@ def test_bank_holidays():
     assert {"12-27", "12-28", "07-05", "01-04"} <= closed(2027)              # Christmas and Jan 2 on a weekend, July 4 on a Sunday
 
 
-@pytest.mark.parametrize(("amounts", "pay", "flagged"), [
-    ([1300] * 3 + [910] * 2, 910, True), ([1300] * 4 + [910], 1300, True), ([1300] * 5, 1300, False)])
-def test_a_changed_check_whose_date_fits_two_schedules_is_flagged(books, amounts, pay, flagged):
-    """The 15th and the last day of the month, or every second Friday with the last check posted on Monday."""
+@pytest.mark.parametrize(("amounts", "pay"), [([1300] * 3 + [910] * 2, 910), ([1300] * 4 + [910], 1300), ([1300] * 5, 1300)])
+def test_a_changed_check_whose_date_fits_two_schedules_is_flagged(books, amounts, pay):
+    """The 15th and the last day of the month, or every second Friday with the last check posted on Monday. Forecast uses the
+    Fridays, shows both dates, and holds no payday back."""
     days = ["2025-01-31", "2025-02-14", "2025-02-28", "2025-03-14", "2025-03-31"]
     key = _paid_on(books, days, amounts)
     result = reports.forecast(books, date(2025, 4, 10), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2025-04-14", pay), ("2025-04-28", pay)]
-    assert _reviewed(result, key) == (days[-1] if flagged else None)
+    assert _events(result, "paycheck") == [("2025-04-11", pay), ("2025-04-25", pay), ("2025-05-09", pay)]
+    assert _could_be(result) == ("2025-04-11", "2025-04-15") and _reviewed(result, key) is None
 
 
 @pytest.mark.parametrize("amounts", [[1300, 910, 910], [1300, 1690, 1690], [1300] * 3])
@@ -463,19 +528,19 @@ def test_a_source_added_by_hand_needs_no_more_history_than_a_suggested_one(books
 def test_steady_twice_a_month_pay_never_adds_an_extra_paycheck(books):
     key = _paid_on(books, TWICE_A_MONTH[:11], [1300] * 11)
     result = reports.forecast(books, date(2026, 6, 25), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2026-06-29", 1300), ("2026-07-13", 1300)]
+    assert _events(result, "paycheck") == [("2026-06-30", 1300), ("2026-07-15", 1300)]
 
 
 def test_a_very_short_twice_a_month_check_is_flagged(books):
     key = _paid_on(books, TWICE_A_MONTH[:15], [1300] * 14 + [780])
     result = reports.forecast(books, date(2026, 8, 15), 30, paychecks={key: "add"})
-    assert result["expected"]["in"] == 2600 and _reviewed(result, key) == "2026-08-14"
+    assert _events(result, "paycheck") == [("2026-08-31", 1300)] and _reviewed(result, key) == "2026-08-14"
 
 
 def test_an_extra_between_twice_a_month_checks_is_left_out(books):
     key = _paid_on(books, [*TWICE_A_MONTH[:14], "2026-08-06"], [1300] * 14 + [910])
     result = reports.forecast(books, date(2026, 8, 7), 30, paychecks={key: "add"})
-    assert _events(result, "paycheck") == [("2026-08-14", 1300), ("2026-08-28", 1300)]
+    assert _events(result, "paycheck") == [("2026-08-14", 1300), ("2026-08-31", 1300)]
 
 
 @pytest.mark.parametrize(("changed", "after", "pay"), [
@@ -553,8 +618,8 @@ def test_a_changed_bimonthly_paycheck_keeps_the_established_month_end_anchor(boo
     key = "acc_chk|USD|example payroll"
     result = reports.forecast(books, date(2026, 6, 30), 62, paychecks={key: "add"})
     source = next(s for s in result["paychecks"]["detected"] if s["key"] == key)
-    assert source["last_date"] == "2026-06-30"
-    assert (source["anchor_day"], source["next_expected"]) == (31, "2026-08-31")
+    assert (source["last_date"], source["next_expected"]) == ("2026-04-30", "2026-08-31")
+    assert _reviewed(result, key) == "2026-06-30"   # one larger check: not the last one it's sure of
     assert result["expected"]["in"] == 0
 
 
@@ -566,10 +631,10 @@ def test_credits_on_one_shifted_monthly_payday_do_not_confirm_a_new_anchor(books
     key = "acc_chk|USD|example payroll"
     result = reports.forecast(books, date(2026, 10, 28), paychecks={key: "add"})
     source = next(s for s in result["paychecks"]["detected"] if s["key"] == key)
-    assert (source["last_date"], source["next_expected"]) == ("2026-09-28", "2026-11-28")   # not a new anchor
+    assert (source["last_date"], source["next_expected"]) == ("2026-09-28", "2026-11-30")   # still the month end
     assert _events(result, "paycheck") == []
     assert result["expected"]["in"] == 0
-    assert _reviewed(result, key) == "2026-10-28"
+    assert _reviewed(result, key) == "2026-10-31"
 
 
 @pytest.mark.parametrize(("posted", "forecast_day", "events"), [

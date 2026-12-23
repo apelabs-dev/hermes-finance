@@ -38,7 +38,7 @@ from datetime import date, timedelta
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
-from . import billcal, insights, money, visibility
+from . import billcal, insights, money, payfit, visibility
 from .db import ais_balance_state, account_policy_sql, display_currency, now
 
 # The everyday-spending band: a lower and a higher scenario around the typical daily rate. Not a confidence
@@ -55,6 +55,7 @@ STALE_DAYS = 3
 # Detected paychecks: income deposits from this many months back, at a weekly / fortnightly / monthly cadence.
 PAYCHECK_LOOKBACK_MONTHS = 6
 PAYCHECK_CADENCES = ("weekly", "biweekly", "monthly", "bimonthly")
+PAYCHECK_LABELS = {"semimonthly": "twice a month", "fourweekly": "every 4 weeks"}   # pay schedules bills don't have
 # One answer per paycheck source: {source key: "add" | "omit"}, a JSON object under this settings key. Nothing here
 # writes it: the Reports pages save the owner's answer (no write tools in this card). The reader is bounded so a
 # malformed or enormous row can never stall the forecast (security t_cb6c3189).
@@ -804,41 +805,8 @@ def clean_planned_inflows(conn: sqlite3.Connection, rows: Any, today: date) -> l
     return clean
 
 
-def _paycheck_cadence(history: list[tuple[date, float]]) -> str | None:
-    gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:]) if b[0] > a[0]]
-    return insights._cadence(statistics.median(gaps)) if gaps else None
-
-
-def _next_payday(last: date, cadence: str, anchor: int | None) -> date:
-    return (billcal._cycle(last, cadence, 1, anchor) if anchor is not None
-            else last + timedelta(days=insights.NOMINAL_DAYS[cadence]))
-
-
 def _banks_closed(day: date) -> bool:
     return day.weekday() >= 5 or day in _bank_holidays(day.year)
-
-
-def _paycheck_posting_window(due: date) -> tuple[date, date]:
-    """One business day each way, including the weekend days and bank holidays in between."""
-    day = timedelta(days=1)
-    first, end = due - day, due + day
-    while _banks_closed(first):
-        first -= day
-    while _banks_closed(end):
-        end += day
-    return first, end
-
-
-def _may_be_pay(due: date, day: date, amount: float, usual: float, step: int, today: date) -> bool:
-    """Whether a deposit that isn't clearly the regular check could still be the pay due on `due`: one in the posting window,
-    or from two days before payday to a week after (four days after for weekly pay). Pay on the 15th and the last day of the
-    month reads as every two weeks, so its expected payday can come days before the real one. Up to four days before (a
-    holiday), and on any day before a payday still to come, only one of at least half the usual pay: a smaller one is an extra."""
-    first, end = _paycheck_posting_window(due)
-    off = (day - due).days
-    if first <= day <= end or -2 <= off <= min(step // 2 + 1, 7):
-        return due <= today or amount >= usual / 2
-    return step >= 14 and -4 <= off < 0 and amount >= usual / 2
 
 
 @functools.cache
@@ -871,147 +839,31 @@ def _bank_holidays(year: int) -> frozenset[date]:
     return frozenset(closed | {easter - 2 * day, easter + day, nth(11, 3, 4)} | {nth(m, 0, week) for m, week in mondays})
 
 
-def _odd_twice_a_month(days: list[date]) -> int:
-    """How many checks don't fit the best two days of the month, one check for each payday, moved off weekends and bank
-    holidays either way. Each of those must be explained by one more day off, since the list can't cover every place; if none
-    can, all count as odd."""
-    could = []
-    for day in days:
-        listed, more = {day}, set()
-        for step in (timedelta(days=-1), timedelta(days=1)):
-            near, reach = day + step, listed
-            while (closed := _banks_closed(near)) or reach is listed:
-                if not closed:
-                    reach = more
-                reach.add(near)
-                near += step
-        could.append((sorted(listed), sorted(more)))
-
-    def on(due: date, pair: tuple[int, int]) -> bool:   # a short month's last day also stands for the 29th, 30th and 31st
-        return due.day in pair or (due + timedelta(days=1)).day == 1 and pair[1] > due.day
-
-    fits = []
-    for gap in range(13, 18):
-        for first in range(1, 32 - gap):
-            pair, last, odd = (first, first + gap), date.min, 0
-            for listed, more in could:
-                due = next((d for d in listed if d > last and on(d, pair)), None)
-                if due is None:
-                    odd += 1
-                    due = next((d for d in more if d > last and on(d, pair)), None)
-                if due is None:
-                    break
-                last = due
-            else:
-                fits.append(odd)
-    return min(fits, default=len(days))
+def _fitted_paycheck(found: tuple) -> dict[str, Any]:
+    """The pay schedule that best explains all the deposits (payfit.py), in the page's words."""
+    best, amount, review, previous, other = found
+    sure = next(d for d, _, payday, _ in reversed(best.checks) if payday != review or payday == best.checks[0][2])
+    return {"amount": amount, "cadence": best.cadence, "last_date": sure.isoformat(), "next_expected": best.nxt.isoformat(),
+            "paydays": [d.isoformat() for d in best.future], "count": len(best.checks),
+            **({"payday_needs_review": review.isoformat()} if review else {}),
+            **({"previous_amount": previous} if previous else {}),
+            **({"other_next": other[1].isoformat()} if other else {})}
 
 
-def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[date, float]],
-                         cadence: str) -> tuple[bool, bool]:
-    """Pay on no fixed schedule (twice a month, or a day of the month that weekends move) with one deposit each time, so
-    there's no extra to leave out and no expected payday to hold a changed check against: every check counts. Also
-    whether the dates could be pay every two weeks with the last check late, which would make the next payday sooner."""
-    unsure, odd = False, len(history)
-    if cadence in billcal.STEP_MONTHS:
-        fixed = insights._month_anchor([d for d, _ in regular]) is not None
-    else:
-        step = insights.NOMINAL_DAYS[cadence]
-        slots = [d.toordinal() % step for d, _ in history]
-        usual_slot = max(slots, key=slots.count)
-        off = sum(s != usual_slot for s in slots)
-        fixed = len(slots) - off >= insights.CORE_MIN_SHARE * len(slots)
-        if cadence == "biweekly" and off:
-            # In a short history, most twice-a-month checks can share a weekday by chance, and Friday pay that posts on
-            # Monday looks the same. The schedule that leaves fewer checks to explain wins: off their weekday, or off their
-            # days of the month. On a tie, it's the weekday. Checks paid every two weeks nearly all come within three days
-            # before it to two after: a holiday or a weekend moves pay no further, and only a late check takes three.
-            near = [(s - usual_slot + 3) % step for s in slots]
-            late = max(near) <= 6
-            odd = _odd_twice_a_month([d for d, _ in history])
-            fixed = fixed and off <= odd and (late or sum(n <= 5 for n in near) >= .85 * len(slots))
-            unsure = late and odd <= off and slots[-1] != usual_slot
-    # Twice-a-month paydays can be eleven days apart: Feb 22, then Mar 7 moved off a weekend to Mar 5. Checks closer than
-    # usual count only if every one fits its own payday, with no unlisted day off. Otherwise one of them could be an extra.
-    gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
-    apart = min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1 or odd == 0
-    each = not fixed and apart and insights._stable([a for _, a in history])
-    return each, (each or fixed) and unsure and len(regular) < len(history)
-
-
-def _include_changed_paychecks(history: list[tuple[date, float]], core: list[tuple[date, float]],
-                               cadence: str, anchor: int | None) -> list[tuple[date, float, date]]:
-    """Return (posted date, amount, scheduled payday) for accepted checks."""
-    kept = [(day, amount, day) for day, amount in core]
-    if len(history) == len(core):
-        return kept
-    days = sorted({d for d, _ in core})  # multiple credits on one date still describe a single payday
-    if cadence in billcal.STEP_MONTHS and (anchor is None or anchor != insights._month_anchor(days)):
-        return kept
-    usual = statistics.median(a for _, a in core[-3:])
-    step = insights.NOMINAL_DAYS[cadence]
-    min_gap = insights.CADENCE_RANGE[cadence][0]
-    by_day: dict[date, list[float]] = defaultdict(list)
-    for day, amount in history:
-        by_day[day].append(amount)
-    day_step = timedelta(days=1)
-
-    def holiday_payday(before: date, posted: date) -> date | None:
-        """The payday a check was for, if a bank holiday moved it. Over Easter, the next payday can be the nearer one."""
-        due = before + (posted - before).days // step * step * day_step
-        for d in (due, due + step * day_step):
-            first, end = _paycheck_posting_window(d)
-            if d in _bank_holidays(d.year) and first <= posted <= end:
-                return d
+def _plain_paycheck(history: list[tuple[date, float]], today: date, steady: bool) -> dict[str, Any] | None:
+    """Every deposit is a check: the usual gap between them sets the schedule. `steady` asks for amounts that are about the same."""
+    days = [d for d, _ in history]
+    gaps = [(b - a).days for a, b in zip(days, days[1:]) if b > a]
+    cadence = insights._cadence(statistics.median(gaps)) if gaps else None
+    if cadence not in PAYCHECK_CADENCES or steady and not insights._stable([a for _, a in history]):
         return None
-
-    def agreed(payday: date) -> bool:
-        """Whether every usual check was for a payday on this weekday: on it, or moved off a bank holiday."""
-        return all(not (d - payday).days % step or holiday_payday(payday, d) for d in days)
-
-    slot = None   # the payday `last` was for, on the weekday two checks in a row agreed on
-    for previous, last, following in zip(days, days[1:], (*days[2:], None)):
-        # A shifted check alone doesn't establish a new weekday: the old one stands until another check lands on the new one,
-        # and two bank holidays in a row (Christmas and New Year's Day) can't establish one either. Twice-a-month pay has no
-        # weekday, so before two checks agree on one, a holiday explains a check only if the whole history fits.
-        moved = holiday_payday(slot or previous, last) if anchor is None and (slot or agreed(previous)) else None
-        if moved:
-            slot = moved
-        elif anchor is not None or not (last - previous).days % step:
-            slot = last
-        elif slot is not None:
-            slot += round((last - slot).days / step) * step * day_step
-        # Further off than a holiday or a weekend moves pay, it's unclear which payday the check was for.
-        if slot is None or not (moved or -(step // 3) <= (last - slot).days <= 3):
-            slot = None
-            continue
-        odd = None   # the payday before, if its only deposit was far from the usual pay
-        due = _next_payday(slot, cadence, anchor)
-        while (window := _paycheck_posting_window(due))[0] <= history[-1][0] and (following is None or due < following):
-            # If the next regular check is too close for a separate cycle, don't count both credits.
-            if following is not None and (following - due).days < min_gap:
-                break
-            posted, end = window
-            near = []
-            while posted <= end:
-                near.extend((posted, a, due) for a in by_day.get(posted, ()))
-                posted += day_step
-            # Right after a shifted check, a changed amount counts only on the payday itself: a day off could be an extra,
-            # unless that payday was a bank holiday too.
-            on_time = slot == last or due in _bank_holidays(due.year)
-            plausible = [p for p in near if insights._stable([usual, usual, p[1]]) and (on_time or p[0] == due)]
-            lone = near[0] if len(near) == 1 and near[0][1] >= .3 * usual else None
-            if len(plausible) == 1:
-                kept.append(plausible[0])
-                lone = None
-            elif lone and odd and max(lone[1], odd[1]) <= 1.1 * min(lone[1], odd[1]):
-                # Two paydays in a row with one deposit each, about the same size: the pay itself changed.
-                kept.extend(p for p in (odd, lone) if p not in kept)
-            odd = lone
-            due = _next_payday(due, cadence, anchor)
-    if slot is not None:   # the check that shifted doesn't move the next payday either
-        kept = [(day, amount, slot if day == due == days[-1] else due) for day, amount, due in kept]
-    return sorted(kept)
+    step = insights.NOMINAL_DAYS[cadence]
+    anchor = insights._month_anchor(days) if cadence in billcal.STEP_MONTHS else None
+    nxt = billcal._cycle(days[-1], cadence, 1, anchor) if anchor is not None else days[-1] + timedelta(days=step)
+    if (today - nxt).days > step:   # missed a whole extra cycle: it stopped
+        return None
+    return {"amount": _r(statistics.median(a for _, a in history[-3:])), "cadence": cadence, "last_date": days[-1].isoformat(),
+            "next_expected": nxt.isoformat(), "count": len(history), **({"anchor_day": anchor} if anchor is not None else {})}
 
 
 def detected_paychecks(conn: sqlite3.Connection, today: date,
@@ -1050,66 +902,18 @@ def detected_paychecks(conn: sqlite3.Connection, today: date,
         history = [(date.fromisoformat(d["date"]), _r(-d["amount"])) for d in deposits]
         if any(a <= 0 for _, a in history):
             continue
-        regular = history
-        cadence = _paycheck_cadence(history)
-        if mode is not False:
-            # Leaving out outliers never needs more history than the suggested paycheck does.
-            needs_core = cadence not in PAYCHECK_CADENCES or not insights._stable([a for _, a in history])
-            # Use the regular checks to find the schedule; an amount change alone need not change the schedule.
-            core = insights._detect(history, min_core=3)
-            if (core and core[0] in PAYCHECK_CADENCES and (needs_core or len(core[2]) < len(history))
-                    and insights._regular(core[2], core[0])):
-                cadence, _, regular = core
-            elif needs_core:
-                continue
-        if cadence not in PAYCHECK_CADENCES:
+        # Leaving out outliers is the default; without it, or when no calendar explains the deposits, read them as they come.
+        found = payfit.fit(history, today, _banks_closed) if mode is not False else None
+        if found is payfit.STOPPED:
             continue
-        # Don't re-infer the monthly anchor from restored checks: short months can hide the true anchor day.
-        anchor = insights._month_anchor([d for d, _ in regular]) if cadence in billcal.STEP_MONTHS else None
-        each, unsure = _one_check_per_cycle(history, regular, cadence) if mode is not False else (False, False)
-        if each:
-            kept = [(d, a, d) for d, a in history]
-            anchor = insights._month_anchor([d for d, _ in history]) if cadence in billcal.STEP_MONTHS else None
-        else:
-            kept = _include_changed_paychecks(history, regular, cadence, anchor)
-        last, received, payday = kept[-1]
-        amount = _r(statistics.median(a for _, a, _ in kept[-3:]))
-        unplaced = [(d, a) for d, a in history if d > last]   # deposits not accepted as a check
-        step = insights.NOMINAL_DAYS[cadence]
-        nxt = _next_payday(payday, cadence, anchor)
-        review = None
-        upper = max(a for _, a in regular)
-        # A restored high outlier is ambiguous until another payday lifts the estimate above regular pay.
-        # So is a check far from the estimate when every check counts: it could be an extra, with the pay still to come.
-        # And so is a changed check whose date fits two schedules.
-        if received > upper >= amount or unsure or each and not insights._stable([amount, amount, received]):
-            review = payday.isoformat()
-        # shortcut: any deposit near payday could be the paycheck (a bonus paid with it, a short check, two that both
-        # fit), so that payday is flagged, not counted again as overdue; add per-cycle confirmation if users need to
-        # resolve this in place. A payday missed before a flagged one is dropped with it, as a regular check would do;
-        # after two in a row with nothing, a later deposit doesn't bring the pay back.
-        due, missed = nxt, 0
-        while unplaced and missed < 2 and due <= unplaced[-1][0] + timedelta(days=4):
-            after = billcal._cycle(due, cadence, 1, anchor or due.day)
-            if any(_may_be_pay(due, d, a, amount, step, today) for d, a in unplaced):
-                review, nxt, missed = due.isoformat(), after, 0
-            else:
-                missed += 1
-            due = after
-        if (today - nxt).days > step:   # missed a whole extra cycle: it stopped
+        read = _fitted_paycheck(found) if found else _plain_paycheck(history, today, steady=mode is not False)
+        if read is None:
             continue
         choice["detected"] = True
         sources.append({
-            "key": source_key,
-            "key_label": key,
-            "label": label,
-            "amount": amount,
-            "cadence": cadence, "cadence_label": insights.CADENCE_LABELS[cadence],
-            "last_date": last.isoformat(), "next_expected": nxt.isoformat(),
-            **({"anchor_day": anchor} if anchor is not None else {}),
-            **({"payday_needs_review": review} if review else {}),
-            "days_until": (nxt - today).days, "count": len(kept),
-            "account_id": account_id,
+            "key": source_key, "key_label": key, "label": label, **read,
+            "cadence_label": PAYCHECK_LABELS.get(read["cadence"]) or insights.CADENCE_LABELS[read["cadence"]],
+            "days_until": (date.fromisoformat(read["next_expected"]) - today).days, "account_id": account_id,
             "answer": "add" if source_key in overrides else answers.get(source_key),
         })
     for key, mode in overrides.items():
@@ -1207,6 +1011,8 @@ def _in_window(item: dict[str, Any], start: date, end: date, today: date) -> lis
     it). An item whose expected date is before the window is late: it is charged once, today, and its later cycles
     are projected from the window start — its missed cycles before today are history, not one charge per cycle
     landing on day one."""
+    if "paydays" in item:   # a paycheck's own dates: a late one once, then those in the window
+        return [{"date": d} for i, d in enumerate(item["paydays"]) if d <= end.isoformat() and (i == 0 or d >= start.isoformat())]
     occs = billcal.occurrences(item, start, end, today)
     nxt = date.fromisoformat(item["next_expected"])
     if nxt < start:
@@ -1272,8 +1078,13 @@ def forecast(conn: sqlite3.Connection, today: date, days: int = FORECAST_DAYS,
         if review := src.get("payday_needs_review"):
             warnings.append(f"{src['label']}: check whether the deposit near {review} included your paycheck. "
                             "That payday is not projected. If the paycheck is still due, add it as a planned inflow.")
+        if other := src.get("other_next"):
+            warnings.append(f"{src['label']}: the next paycheck could be {src['next_expected']} or {other}. Forecast uses {src['next_expected']}.")
+        if src.get("previous_amount"):
+            now_pays, before = (money.money(src[k], currency=display) for k in ("amount", "previous_amount"))
+            warnings.append(f"{src['label']}: Forecast now uses {now_pays} a paycheck. It was {before}.")
         item = {"last_date": src["last_date"], "next_expected": src["next_expected"], "cadence": src["cadence"],
-                "status": "ok", **({"anchor_day": src["anchor_day"]} if "anchor_day" in src else {})}
+                "status": "ok", **{k: src[k] for k in ("anchor_day", "paydays") if k in src}}
         for occ in _in_window(item, start, end, today):
             when = date.fromisoformat(occ["date"])
             events.append({"date": max(when, start).isoformat(), "label": src["label"], "kind": "paycheck",
