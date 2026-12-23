@@ -738,7 +738,28 @@ The Reports pages are drawn from one module, `src/hermes_finance/reports.py`, on
   detection (`insights.recurring`), and is only listed until the owner answers it — one answer per source, `add` /
   `omit`, kept in the `reports_paychecks` setting under a key bound to its account and currency
   (`account_id|currency|description`), so an Add never follows a same-named source on another account — and only
-  `add` puts it in the line. Everyday spending is
+  `add` puts it in the line. A regular series can still be suggested when an unusually large payment shares its
+  merchant. Under **Manage inflows**, select a merchant and account to use it as a paycheck, and leave **Exclude
+  outliers** on to estimate regular pay without exceptional deposits. The forecast still needs enough history to
+  infer a cadence; choosing a merchant does not change any transaction. A single plausible deposit on a regular payday
+  or up to one business day early or late can count as a paycheck without moving future paydays. Forecast estimates
+  the amount from the median of the last three checks, so an isolated short check need not lower future pay and a
+  sustained change can update it. A much larger or smaller amount counts as your new pay once two paydays in a row bring
+  about the same. When your paydays keep to no fixed weekday or day of the month, as with most twice-a-month pay, and each
+  one brings a single deposit, every check counts, and Forecast flags the latest one if it's far from the usual. A deposit from that merchant close to payday that isn't clearly the regular check (much
+  larger, much smaller, or two that both fit) might be a bonus or your pay. Close means from two days before payday to a
+  week after, or four days after for weekly pay. Unless you're paid weekly, one of at least half the usual pay also
+  counts as close up to four days before. Forecast flags that payday instead of adding another paycheck, and keeps the
+  regular schedule. Before payday, a deposit under half the usual pay is ignored: the paycheck is still to come. A payday
+  with nothing near it is added as late, until a later deposit is counted or flagged as pay. If the flagged paycheck is
+  still due, use **Add planned inflow** to include it. Hiding an account, or leaving it out of Spending, takes its
+  paycheck sources and planned inflows off the page; they return when the account counts again. Use the same control for
+  any one-off deposit: enter its label, date, positive amount and cash account. It counts once, if the account is
+  selected and the date is in the window. When the deposit posts, use **Match to deposit** and confirm a transaction in
+  the same account and currency. The plan stays visible with the expected and actual deposit, but stops contributing to
+  the forecast. A deposit can fulfill only one plan. Choose **Unmatch** to undo a link; the bank transaction is never
+  changed. If an imported deposit disappears after a correction, the link is flagged for review rather than silently
+  putting the plan back in the forecast. Everyday spending is
   one daily rate from the last three complete months, leaving out fixed bill categories and recurring bills (they are
   drawn as their own events); it is drawn three ways: **Expected**, **Lower everyday spending** and **Higher
   everyday spending**, each a daily path with its end balance. They are scenarios, never a confidence interval; no
