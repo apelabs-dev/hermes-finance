@@ -839,7 +839,8 @@ def _may_be_pay(due: date, day: date, amount: float, usual: float, step: int, to
 
 @functools.cache
 def _bank_holidays(year: int) -> frozenset[date]:
-    """Weekdays when banks close in the US, the euro area or the UK: one list, since a feed doesn't say where pay comes from."""
+    """Weekdays when banks close in the US, the euro area or any part of the UK: one list, since a feed doesn't say where pay
+    comes from."""
     day = timedelta(days=1)
 
     def nth(month: int, weekday: int, week: int) -> date:   # week 0 is the last one of the month before
@@ -847,9 +848,11 @@ def _bank_holidays(year: int) -> frozenset[date]:
         return first + ((weekday - first.weekday()) % 7 + 7 * (week - 1)) * day
 
     closed: set[date] = set()
-    for month, dom in ((1, 1), (5, 1), (6, 19), (7, 4), (11, 11), (12, 25), (12, 26)):
+    us = ((6, 19), (7, 4), (11, 11))
+    scotland, northern_ireland = ((1, 2), (11, 30)), ((3, 17), (7, 12))   # and Scotland's first Monday in August, below
+    for month, dom in ((1, 1), *scotland, *northern_ireland, *us, (5, 1), (12, 25), (12, 26)):
         due = date(year, month, dom)
-        if due.weekday() == 5 and month in (6, 7, 11):   # US banks don't make up a Saturday holiday
+        if due.weekday() == 5 and (month, dom) in us:   # US banks don't make up a Saturday holiday
             continue
         while due.weekday() >= 5 or due in closed:
             due += day
@@ -860,24 +863,34 @@ def _bank_holidays(year: int) -> frozenset[date]:
     k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
     n = h + k - 7 * ((a + 11 * h + 22 * k) // 451) + 114
     easter = date(year, n // 31, n % 31 + 1)
-    mondays = ((1, 3), (2, 3), (5, 1), (6, 0), (9, 0), (9, 1), (10, 2))
+    mondays = ((1, 3), (2, 3), (5, 1), (6, 0), (8, 1), (9, 0), (9, 1), (10, 2))
     return frozenset(closed | {easter - 2 * day, easter + day, nth(11, 3, 4)} | {nth(m, 0, week) for m, week in mondays})
 
 
-def _fits_twice_a_month(days: list[date]) -> bool:
-    """Whether two days of the month, moved off weekends and bank holidays either way, explain every check."""
+def _odd_twice_a_month(days: list[date]) -> int:
+    """How many checks don't fit the best two days of the month, moved off weekends and bank holidays either way. Each of
+    those must be explained by one more day off, since the list can't cover every place; if none can, all count as odd."""
     could = []
     for day in days:
-        due = [day]
+        listed, more = {day}, set()
         for step in (timedelta(days=-1), timedelta(days=1)):
-            near = day + step
-            while near.weekday() >= 5 or near in _bank_holidays(near.year):
-                due.append(near)
+            near, reach = day + step, listed
+            while (closed := near.weekday() >= 5 or near in _bank_holidays(near.year)) or reach is listed:
+                if not closed:
+                    reach = more
+                reach.add(near)
                 near += step
         # The last day of a short month also stands for the 29th, 30th and 31st.
-        could.append({n for d in due for n in ([d.day] if (d + timedelta(days=1)).day > 1 else range(d.day, 32))})
-    return any(all(first in c or first + gap in c for c in could)
-               for gap in range(13, 18) for first in range(1, 32 - gap))
+        could.append([{n for d in due for n in ([d.day] if (d + timedelta(days=1)).day > 1 else range(d.day, 32))}
+                      for due in (listed, more)])
+    fits = []
+    for gap in range(13, 18):
+        for first in range(1, 32 - gap):
+            pair = {first, first + gap}
+            odd = [more for listed, more in could if not pair & listed]
+            if all(pair & more for more in odd):
+                fits.append(len(odd))
+    return min(fits, default=len(days))
 
 
 def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[date, float]],
@@ -898,14 +911,16 @@ def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[
         if cadence == "biweekly":
             near = [(s - usual_slot + 3) % step for s in slots]
             if fixed and sum(n <= 5 for n in near) < .85 * len(slots):
-                # Friday pay can post on Monday. Twice-a-month pay can look like that, but keeps its days of the month.
-                late = max(near) <= 6
-                fixed = late and not _fits_twice_a_month([d for d, _ in history])
-                unsure = late and not fixed and slots[-1] != usual_slot
+                # Friday pay can post on Monday, and twice-a-month pay can look like that. The schedule that leaves fewer
+                # checks to explain wins: off their weekday, or off their days of the month. On a tie, it's the weekday.
+                late, off = max(near) <= 6, sum(s != usual_slot for s in slots)
+                odd = _odd_twice_a_month([d for d, _ in history]) if late else 0
+                fixed = late and off <= odd
+                unsure = late and odd <= off and slots[-1] != usual_slot
     gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
     each = (not fixed and min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1
             and insights._stable([a for _, a in history]))
-    return each, each and unsure and len(regular) < len(history)
+    return each, (each or fixed) and unsure and len(regular) < len(history)
 
 
 def _include_changed_paychecks(history: list[tuple[date, float]], core: list[tuple[date, float]],

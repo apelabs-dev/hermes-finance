@@ -293,6 +293,8 @@ def test_a_friday_check_posting_on_monday_keeps_the_friday_payday(books, before,
         api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
     result = reports.forecast(books, date(2026, 10, 8), 30, paychecks={key: "add"})
     assert _events(result, "paycheck") == [("2026-10-09", 1300), ("2026-10-23", 1300), ("2026-11-06", 1300)]
+    # With three checks before it, the 14th and 28th fit as well, if a holiday moved the one on Sep 11: a tie.
+    assert _reviewed(result, key) == ("2026-09-25" if before == 3 else None)
 
 
 @pytest.mark.parametrize("by_hand", [False, True])
@@ -305,6 +307,12 @@ def test_a_friday_check_posting_on_monday_keeps_the_friday_payday(books, before,
     (["2026-04-07", "2026-04-20", "2026-05-05", "2026-05-19", "2026-06-05"], 1, "2026-06-16", ["2026-06-19", "2026-07-03"], 1300),
     # The 5th and 20th in the UK: Apr 20 was Easter Sunday and May 5 a bank holiday.
     (["2025-04-22", "2025-05-06", "2025-05-20", "2025-06-05", "2025-06-20"], 1, "2025-07-01", ["2025-07-04", "2025-07-18"], 1300),
+    # The 3rd and 17th in Scotland, or the business day before: Aug 3 was a bank holiday there.
+    (["2026-06-17", "2026-07-03", "2026-07-17", "2026-07-31", "2026-08-17"], 2, "2026-08-28", ["2026-08-31", "2026-09-14"], 910),
+    # The 14th and 28th in Northern Ireland: Jul 14 was a bank holiday there.
+    (["2025-06-16", "2025-06-30", "2025-07-15", "2025-07-28", "2025-08-14"], 2, "2025-08-25", ["2025-08-28", "2025-09-11"], 910),
+    # The 1st and 15th in Ireland, or the business day before: Jun 1 was a holiday there that isn't on the list.
+    (["2026-04-15", "2026-05-01", "2026-05-15", "2026-05-29", "2026-06-15"], 2, "2026-06-16", ["2026-06-29", "2026-07-13"], 910),
 ])
 def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days, changed, today, due, pay, by_hand):
     key = _paid_on(books, days, [1300] * (5 - changed) + [910] * changed)
@@ -317,11 +325,12 @@ def test_twice_a_month_pay_moved_by_a_bank_holiday_keeps_two_checks(books, days,
 def test_bank_holidays():
     def closed(year):
         return {f"{d:%m-%d}" for d in reports._bank_holidays(year)}
-    # Good Friday and Easter Monday, the US and UK Mondays, Thanksgiving. July 4 was a Saturday, which US banks don't make up.
-    assert closed(2026) == {"01-01", "01-19", "02-16", "04-03", "04-06", "05-01", "05-04", "05-25", "06-19", "08-31", "09-07",
-                            "10-12", "11-11", "11-26", "12-25", "12-28"}
-    assert {"11-23", "04-14", "04-17"} <= closed(2028) and "11-30" not in closed(2028)   # November begins on a Wednesday
-    assert {"12-27", "12-28", "07-05"} <= closed(2027)                                   # Christmas on a weekend, July 4 on a Sunday
+    # Good Friday and Easter Monday, the US and UK Mondays (Aug 3 is Scotland's), Thanksgiving. July 4 was a Saturday, which US
+    # banks don't make up; July 12 was a Sunday, which Northern Ireland does.
+    assert closed(2026) == {"01-01", "01-02", "01-19", "02-16", "03-17", "04-03", "04-06", "05-01", "05-04", "05-25", "06-19",
+                            "07-13", "08-03", "08-31", "09-07", "10-12", "11-11", "11-26", "11-30", "12-25", "12-28"}
+    assert {"11-23", "04-14", "04-17"} <= closed(2028)                       # November begins on a Wednesday
+    assert {"12-27", "12-28", "07-05", "01-04"} <= closed(2027)              # Christmas and Jan 2 on a weekend, July 4 on a Sunday
 
 
 @pytest.mark.parametrize(("amounts", "pay", "flagged"), [
