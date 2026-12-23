@@ -836,9 +836,24 @@ def _may_be_pay(due: date, day: date, amount: float, usual: float, step: int, to
     return step >= 14 and -4 <= off < 0 and amount >= usual / 2
 
 
-def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[date, float]], cadence: str) -> bool:
+def _fits_twice_a_month(days: list[date]) -> bool:
+    """Whether two days of the month, moved off weekends either way, explain every check."""
+    could = []
+    for day in days:
+        weekend = {4: (1, 2), 0: (-2, -1)}.get(day.weekday(), ())
+        due = [day, *(day + timedelta(days=n) for n in weekend)]
+        # The last day of a short month also stands for the 29th, 30th and 31st.
+        could.append({n for d in due for n in ([d.day] if (d + timedelta(days=1)).day > 1 else range(d.day, 32))})
+    return any(all(first in c or first + gap in c for c in could)
+               for gap in range(13, 18) for first in range(1, 32 - gap))
+
+
+def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[date, float]],
+                         cadence: str) -> tuple[bool, bool]:
     """Pay on no fixed schedule (twice a month, or a day of the month that weekends move) with one deposit each time, so
-    there's no extra to leave out and no expected payday to hold a changed check against: every check counts."""
+    there's no extra to leave out and no expected payday to hold a changed check against: every check counts. Also
+    whether the dates could be pay every two weeks with the last check late, which would make the next payday sooner."""
+    unsure = False
     if cadence in billcal.STEP_MONTHS:
         fixed = insights._month_anchor([d for d, _ in regular]) is not None
     else:
@@ -849,10 +864,16 @@ def _one_check_per_cycle(history: list[tuple[date, float]], regular: list[tuple[
         # In a short history, most twice-a-month checks can share a weekday by chance. Checks paid every two weeks nearly
         # all come within three days before it to two after: a holiday or a weekend moves pay no further.
         if cadence == "biweekly":
-            fixed = fixed and sum((s - usual_slot + 3) % step <= 5 for s in slots) >= .85 * len(slots)
+            near = [(s - usual_slot + 3) % step for s in slots]
+            if fixed and sum(n <= 5 for n in near) < .85 * len(slots):
+                # Friday pay can post on Monday. Twice-a-month pay can look like that, but keeps its days of the month.
+                late = max(near) <= 6
+                fixed = late and not _fits_twice_a_month([d for d, _ in history])
+                unsure = late and not fixed and slots[-1] != usual_slot
     gaps = [(b[0] - a[0]).days for a, b in zip(history, history[1:])]
-    return (not fixed and min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1
+    each = (not fixed and min(gaps) >= insights.CADENCE_RANGE[cadence][0] - 1
             and insights._stable([a for _, a in history]))
+    return each, each and unsure and len(regular) < len(history)
 
 
 def _include_changed_paychecks(history: list[tuple[date, float]], core: list[tuple[date, float]],
@@ -962,7 +983,7 @@ def detected_paychecks(conn: sqlite3.Connection, today: date,
             continue
         # Don't re-infer the monthly anchor from restored checks: short months can hide the true anchor day.
         anchor = insights._month_anchor([d for d, _ in regular]) if cadence in billcal.STEP_MONTHS else None
-        each = mode is not False and _one_check_per_cycle(history, regular, cadence)
+        each, unsure = _one_check_per_cycle(history, regular, cadence) if mode is not False else (False, False)
         if each:
             kept = [(d, a, d) for d, a in history]
             anchor = insights._month_anchor([d for d, _ in history]) if cadence in billcal.STEP_MONTHS else None
@@ -977,7 +998,8 @@ def detected_paychecks(conn: sqlite3.Connection, today: date,
         upper = max(a for _, a in regular)
         # A restored high outlier is ambiguous until another payday lifts the estimate above regular pay.
         # So is a check far from the estimate when every check counts: it could be an extra, with the pay still to come.
-        if received > upper >= amount or each and not insights._stable([amount, amount, received]):
+        # And so is a changed check whose date fits two schedules.
+        if received > upper >= amount or unsure or each and not insights._stable([amount, amount, received]):
             review = payday.isoformat()
         # shortcut: any deposit near payday could be the paycheck (a bonus paid with it, a short check, two that both
         # fit), so that payday is flagged, not counted again as overdue; add per-cycle confirmation if users need to

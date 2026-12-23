@@ -284,6 +284,28 @@ def test_twice_a_month_pay_changes_count_with_only_a_few_checks(books, first, be
     assert [a for _, a in _events(result, "paycheck")] == [pay] * 2 and result["expected"]["in"] == 2 * pay
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+@pytest.mark.parametrize("before", [3, 4, 5])
+def test_a_friday_check_posting_on_monday_keeps_the_friday_payday(books, before, by_hand):
+    fridays = ["2026-07-17", "2026-07-31", "2026-08-14", "2026-08-28", "2026-09-11"][-before:]
+    key = _paid_on(books, [*fridays, "2026-09-28"], [1300] * before + [910])
+    if by_hand:
+        api.save_settings(books, {"reports_paycheck_overrides": {key: True}})
+    result = reports.forecast(books, date(2026, 10, 8), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2026-10-09", 1300), ("2026-10-23", 1300), ("2026-11-06", 1300)]
+
+
+@pytest.mark.parametrize(("amounts", "pay", "flagged"), [
+    ([1300] * 3 + [910] * 2, 910, True), ([1300] * 4 + [910], 1300, True), ([1300] * 5, 1300, False)])
+def test_a_changed_check_whose_date_fits_two_schedules_is_flagged(books, amounts, pay, flagged):
+    """The 15th and the last day of the month, or every second Friday with the last check posted on Monday."""
+    days = ["2025-01-31", "2025-02-14", "2025-02-28", "2025-03-14", "2025-03-31"]
+    key = _paid_on(books, days, amounts)
+    result = reports.forecast(books, date(2025, 4, 10), 30, paychecks={key: "add"})
+    assert _events(result, "paycheck") == [("2025-04-14", pay), ("2025-04-28", pay)]
+    assert _reviewed(result, key) == (days[-1] if flagged else None)
+
+
 @pytest.mark.parametrize("amounts", [[1300, 910, 910], [1300, 1690, 1690], [1300] * 3])
 def test_a_source_added_by_hand_needs_no_more_history_than_a_suggested_one(books, amounts):
     key = _payroll(books, amounts, first=date(2026, 10, 16))
