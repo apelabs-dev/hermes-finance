@@ -14,6 +14,7 @@ import tempfile
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -39,6 +40,9 @@ DESTINATION = "discord:100000000000000001"      # synthetic
 OTHER_DESTINATION = "discord:100000000000000002"
 
 SCRIPTS = Path("scripts") / "hermes-finance"   # the plugin's entry scripts, under the profile's scripts dir
+
+# The locks Hermes takes on its own install at startup (hermes_cli/runtime_state.py, install_lock_paths)
+HERMES_LOCKS = re.compile(r"installs/[^/]+/(\.install\.lock|locks|locks/install\.lock)")
 
 
 def skip_reason() -> str | None:
@@ -252,11 +256,14 @@ class Profile:
         return json.loads(path.read_text()).get("crons") if path.exists() else None
 
     def snapshot(self, *, skip_logs: bool = True) -> dict[str, str]:
-        """relative path -> sha256 (or 'dir' / 'link -> target') of everything under the profile's .hermes."""
+        """relative path -> sha256 (or 'dir' / 'link -> target') of everything under the profile's .hermes, except the lock
+        files Hermes itself makes when it starts."""
         out: dict[str, str] = {}
         for p in sorted(self.hermes_home.rglob("*")):
             rel = p.relative_to(self.hermes_home).as_posix()
             if skip_logs and (rel == "logs" or rel.startswith("logs/")):
+                continue
+            if HERMES_LOCKS.fullmatch(rel):
                 continue
             if p.is_symlink():
                 out[rel] = f"link -> {os.readlink(p)}"
