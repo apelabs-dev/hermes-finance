@@ -22,20 +22,37 @@ FINANCE_DATA_DIR=/tmp/hf-demo uv run finance serve --port 8799      # http://127
 
 ## Does it work outside the US?
 
-Plaid Link is opened for US institutions only (`country_codes: ["US"]`). Totals count only accounts in the display
-currency (Settings → Region); accounts in another currency are listed apart. Nothing is converted.
+Yes. For European banks there is [Enable Banking](enablebanking.md), tested with synthetic data only so far. Plaid Link
+is opened for US institutions only (`country_codes: ["US"]`). Accounts from anywhere can be added by hand or imported
+from a file. Totals count only accounts in the display currency (Settings → Region); accounts in another currency are
+listed apart. Nothing is converted.
 
 ## I pay for Plaid. Do I still get only 10 connections?
 
-Yes, today. The limit is fixed in the code (`config.SLOT_LIMIT = 10`, the Trial plan's) and counts every connection in
-the database, whatever the plan. The *Plaid plan* setting only changes the refresh rules.
+Yes, today. The limit is fixed in the code (`config.SLOT_LIMIT = 10`, the Trial plan's) and counts every Plaid
+connection in the database, whatever the plan. The *Plaid plan* setting only changes the refresh rules. SimpleFIN and
+Enable Banking connections don't count toward it.
 
 ## How do I disconnect a bank?
 
-The app has no remove for a connection you keep, and it never calls Plaid's `/item/remove`. A re-link that overlaps
-an existing login is refused *before* the exchange (a second, *different* login at one bank is fine and becomes its
-own connection); the page then offers Connect anyway or Reconnect. A bank that stops syncing needs
-**Reconnect**, never a second link of the same login. See [Plaid setup](plaid.md#reconnect).
+It depends on how it's connected. In every case the history stays.
+
+- **SimpleFIN**: Settings → Connections → SimpleFIN → **Remove**. This removes it on this computer only, so remove the
+  app at SimpleFIN Bridge too ([details](simplefin.md#disconnect-and-reconnect)).
+- **A European bank**: Accounts, the dots after the bank's name, **Disconnect**. The app also asks Enable Banking to close
+  its access, and tells you when that isn't confirmed
+  ([details](enablebanking.md#connect-renew-and-disconnect-in-the-dashboard)).
+- **Plaid**: there is no remove for a connection you keep, and the app never calls Plaid's `/item/remove`. A bank that
+  stops syncing needs **Reconnect**, never a second link of the same login
+  ([details](plaid.md#reconnect)).
+
+To keep a bank connected but stop counting an account, hide it: the next question.
+
+## Can I leave an account out of my totals?
+
+Yes. **Settings → Accounts in totals**, or `finance accounts hide ACCOUNT`, takes it out of every total, report and agent
+answer. You can also leave it out of only some sections, such as Budgets. It keeps syncing and nothing is deleted. See
+[Accounts in totals](guide.md#accounts-in-totals).
 
 ## Why isn't a transfer or my paycheck in "spending"?
 
@@ -47,7 +64,7 @@ category. Money out is positive and money in is negative, following Plaid's sign
 Only with your approval. MCP clients are read-only unless you allow writes, and even then each change waits in
 Settings → Connect other agents. The Hermes plugin asks before each write, and refuses writes where nobody can
 answer (scheduled jobs, unattended platforms). The Ask panel shows an approval card. `finance_sync` is the exception:
-it pulls new data from Plaid without asking, but never changes anything you entered.
+it pulls new data from your connected banks without asking, but never changes anything you entered.
 
 ## Is my data sent anywhere?
 

@@ -2,8 +2,8 @@
 # Pin mkdocs<2: MkDocs 2.0 drops the plugin and theme systems this site (Material, the hook below) relies on.
 site_name: hermes-finance
 site_description: >-
-  A self-hosted personal-finance dashboard on Plaid and a local SQLite database, with native tools for Hermes and an
-  MCP server for other agents.
+  A self-hosted personal-finance dashboard on a local SQLite database, fed by Plaid, SimpleFIN or Enable Banking, with
+  native tools for Hermes and an MCP server for other agents.
 docs_dir: docs
 site_dir: site
 strict: true

@@ -51,6 +51,7 @@ missing Plaid key reads "Plaid not configured in Hermes
 | `HERMES_CHROME_DEVTOOLS` | `127.0.0.1:9222` | the local Chrome Carfax runs through (`host:port`), or `off` |
 | `FINANCE_CONTACT` | none | an email or URL put in the User-Agent of Wikimedia Commons requests (they ask for one) |
 | `HERMES_PLAID=off` | on | kill switch: no Plaid request at all (the tests set it) |
+| `HERMES_SIMPLEFIN=off` | on | kill switch: no SimpleFIN request at all (the tests set it) |
 | `HERMES_ENABLEBANKING=off` | on | kill switch: no Enable Banking request at all (the tests set it) |
 | `HERMES_ALPACA=off` | on | kill switch: no Alpaca request |
 
@@ -126,7 +127,7 @@ ok <name>
      "optional": false, "fix": "README.md#integration-plaid-banks"}
   ],
   "files": {"env_file": "...", "secrets_file": "...", "data_dir": "...", "db_path": "...",
-            "schema_version": null, "code_schema_version": 25}
+            "schema_version": null, "code_schema_version": 32}
 }
 ```
 

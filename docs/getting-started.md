@@ -12,7 +12,13 @@ Both start with the same steps.
 
 - **Python 3.12** and **[uv](https://docs.astral.sh/uv/)**. The project pins 3.12 (`.python-version`,
   `requires-python = ">=3.12"`) and is built and locked with uv (`uv.lock`).
-- **A Plaid account.** Sandbox keys are enough to try it with fake banks. Production keys connect real banks.
+- **A way to connect a bank**, any of these:
+    - a **Plaid** account. Sandbox keys are enough to try it with fake banks. Production keys connect real banks.
+    - a **SimpleFIN Bridge** setup token, with no Plaid keys: [SimpleFIN setup](simplefin.md).
+    - an **Enable Banking** application, for European banks: [European bank setup](enablebanking.md). It has been tested
+      with synthetic data only.
+
+    You can also start with none of them, and add accounts by hand or import files.
 - Optional: **Hermes**, for the plugin mode.
 - Optional: **Google Chrome with remote debugging on port 9222**, only if you want car values from Carfax (they are
   off by default).
@@ -20,7 +26,7 @@ Both start with the same steps.
 ## Install
 
 ```sh
-git clone <repo-url> hermes-finance
+git clone https://github.com/apelabs-dev/hermes-finance.git
 cd hermes-finance
 uv sync                      # creates .venv on Python 3.12
 uv run finance serve         # http://127.0.0.1:8765/
@@ -42,12 +48,17 @@ Optional extras:
 |---|---|
 | `uv sync --extra mcp` | The MCP server (`finance mcp`, `/mcp`). Without it `/mcp` answers 501 and every other command works. The dev dependency group, which a plain `uv sync` installs, includes it too. |
 | `uv sync --extra photos` | Background removal for car photos (rembg's `birefnet-general` model, about 973 MB, downloaded once). Without it a photo is shown as it is. |
+| `uv sync --extra pdf` | [PDF statement import](pdf-import.md). Without it CSV, OFX and QFX still import. The dev group includes it too. |
+| `uv sync --extra enablebanking` | Signs the requests to [Enable Banking](enablebanking.md), for European banks. |
+
+`uv sync` removes the extras you don't name, so put all of yours in one command:
+`uv sync --extra photos --extra enablebanking`.
 
 ## First run: the setup wizard
 
 Open <http://127.0.0.1:8765/>. A new install opens on the setup page (`#/setup`) and shows it until you have Plaid keys,
-a bank, or an account added by hand, or until you finish or skip it. It has six steps. Every step except the keys can be skipped and done later in
-Settings.
+a bank, or an account added by hand, or until you finish or skip it. It has six steps. You can skip the Plaid keys too,
+and add them later in Settings.
 
 1. **Welcome.** Paste your Plaid client ID and secret, and choose how AI should work: Hermes (preselected when
    `~/.hermes` exists), an API key, or none.
@@ -56,7 +67,7 @@ Settings.
 3. **Try demo or connect real banks.** *Try demo* uses Plaid Sandbox and fake data. *Connect real banks* uses
    Production.
 4. **Alpaca** (real banks only, optional). A read-only key for an Alpaca brokerage account.
-5. **Connect the first bank** with Plaid Link, or add an account by hand.
+5. **Connect the first bank** with Plaid Link, or add an account by hand. Without Plaid keys it offers SimpleFIN instead.
 6. **Suggested budgets** from the last 60 days. Tap *Use* on a row to save it as that category's monthly cap.
 
 The keys are written to the secrets file (`~/.config/hermes-finance/secrets.env`, mode 0600 in a 0700 directory) and
@@ -118,7 +129,7 @@ The app doesn't schedule anything itself. Something has to run `finance sync` re
 - **With Hermes:** `hermes finance crons` sets up a daily job (sync, payment matching, valuations, the classification
   queue, alerts) and a weekly summary. See [Scheduled reports](plugin-crons.md).
 - **Without Hermes:** run `uv run --project /path/to/hermes-finance finance sync` from your own scheduler (cron,
-  launchd, systemd). Add `finance match-payments` after it if you track manual loans or cards by a match pattern. `finance sync` exits 1 when any bank failed, so run the next command with `;`, not `&&`.
+  launchd, systemd). Add `finance match-payments` after it if you track manual loans or cards by a match pattern. `finance sync` exits 1 when any bank failed, also when the others synced, so run the next command with `;`, not `&&`.
 
 You can also tap **Sync now** in the dashboard header at any time.
 
@@ -163,20 +174,55 @@ package into Hermes's environment isn't supported. Point the plugin at the check
 5. **Scheduled reports** (optional): `hermes finance crons status`, then `plan`, then `apply`. See
    [Scheduled reports](plugin-crons.md).
 
-The plugin's reads open the database read-only. Its four write tools ask for your approval in Hermes first. See
+The plugin's reads open the database read-only. Its write tools ask for your approval in Hermes first. See
 [AI modes](ai-modes.md#hermes-plugin).
 
 ## Upgrading
 
-```sh
-git pull
-uv sync
-```
+1. Stop `finance serve`, and anything else that uses the database (a scheduled sync, `finance mcp`).
+2. Back up. Copy the whole `data/` directory: only that copy keeps your bank connections. `finance backup --out PATH`
+   and **Settings → Data → Download backup** take the bank tokens, the login and the MCP tokens out, so after restoring
+   one of those you [connect each bank again](backup-restore.md#restoring).
+3. Update the code. Name every [optional extra](#install) you use, because `uv sync` removes the ones you don't:
 
-The database upgrades itself on the next `finance serve` or `finance sync`. `db.connect` applies the schema when the
-database's `PRAGMA user_version` is behind, and keeps every row. Read-only commands and the agent tools never upgrade a
-database. On an older one they stop with "run `finance sync` once to upgrade it".
+    ```sh
+    git pull
+    uv sync                      # for example: uv sync --extra photos --extra enablebanking
+    ```
 
-Before an upgrade, stop `finance serve` and copy the `data/` directory. **Settings → Data → Download backup** takes
-the bank tokens, the login and the MCP tokens out of its copy, so it can't restore your connections. After restoring
-from it, you reconnect each bank.
+4. Run `uv run finance sync`, or start `uv run finance serve`. Either one upgrades the database and keeps every row.
+5. With the Hermes plugin: restart Hermes so it loads the new version. If you copied `hermes_plugin/` instead of linking
+   it, copy it again first.
+
+`finance doctor --json` shows the version of your database (`schema_version`) and the one the code needs
+(`code_schema_version`). `finance status` upgrades the database too. The [read commands](guide.md#agent-read-commands)
+and the agent tools never do. On an older one they stop with
+"run `finance sync` once to upgrade it".
+
+### From 0.8.1 to 0.9
+
+The database goes from schema 28 to 32. What you may notice:
+
+- **Accounts you had left out** with `finance account-policy` stay out, so your totals don't move. They are now listed
+  under **Settings → Accounts in totals**, as hidden everywhere or as a duplicate copy. New there: leaving an account out
+  of only some sections ([Accounts in totals](guide.md#accounts-in-totals)).
+- **SimpleFIN accounts** that were all listed under one bank called *SimpleFIN* move to their own banks at the next sync,
+  if your provider names the bank on each account. Their history, categories and settings stay.
+- **A Plaid login with an account that has no last-4 digits** (PayPal's balance, for example) now connects, when it's
+  your only login at that bank ([Duplicates](plaid.md#duplicates)).
+- **A synced loan or mortgage** can be linked to a car or a home, to show its equity
+  ([the car / property page](guide.md#the-car-property-page)).
+- **Forecast** has **Manage inflows**: choose which paychecks count, and add money you expect
+  ([Manage inflows](guide.md#manage-inflows)). Paychecks are also read in a new way, so expected paydays can move, mostly
+  for twice-a-month pay. If your pay changed lately or Forecast isn't sure about a deposit, the page says so.
+- **European banks** can be connected through [Enable Banking](enablebanking.md). It needs the `enablebanking` extra and
+  has been tested with synthetic data only.
+
+**Going back to 0.8.1.** Downgrading the database isn't supported, so go back with the copy from step 2: stop the app,
+check out `v0.8.1`, run `uv sync` with your extras except `enablebanking` (0.8.1 doesn't have it), and put the `data/`
+copy back. A backup file made before the upgrade
+works too, with `finance restore --force PATH`. 0.8.1 refuses to restore a backup made by 0.9.
+
+0.8.1 does open a database that 0.9 has upgraded, but it doesn't know that the ID of a European bank consent is private.
+It doesn't remove that ID from a backup, and `finance query` can show it. If you had connected a European bank, don't
+share a backup that 0.8.1 made from the upgraded database.

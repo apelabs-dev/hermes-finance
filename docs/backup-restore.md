@@ -15,7 +15,8 @@ or Settings → Data → **Download backup** (`GET /api/backup`). The two produc
 
 - **A consistent copy**, made with SQLite's online backup API: safe while `finance serve` is running (what's still in
   its WAL is included), nothing has to stop.
-- **Without any credential**: the bank access tokens are replaced by `removed-from-backup`, the bounded account labels
+- **Without any credential**: the bank access tokens are replaced by `removed-from-backup`, the session IDs of European
+  bank consents and their account IDs are cleared, the bounded account labels
   a pending duplicate check keeps (`link_attempts.accounts`) and that question's binding material and completion key
   are cleared (the attempt rows stay, so the slot history is intact), and the built-in login (user, password hash, 2FA
   key, recovery codes, sessions, lockouts) and the MCP tokens are deleted. The file is then vacuumed with
@@ -57,7 +58,9 @@ In order, changing nothing until every check has passed:
 
 Then it prints what to redo:
 
-- **Reconnect each bank** it lists (Accounts → Reconnect): their access tokens weren't in the backup.
+- **Reconnect each bank** it lists (Accounts → **Reconnect**, or **Renew** for a European bank): their access tokens
+  weren't in the backup. For a European bank the app can no longer close the consent from before the restore. End that one
+  on the bank's website or app if you don't want it to stay open until it expires.
 - **Set the built-in login up again** (Settings → Access & security), when the access mode is "Built-in login" (or
   `finance access mode local` to go back to "This computer only").
 - **New MCP tokens** for other agents that used them.

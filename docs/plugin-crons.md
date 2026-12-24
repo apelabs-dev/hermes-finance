@@ -101,8 +101,8 @@ webhooks) or a single-query `hermes chat -q` run. With `approvals.cron_mode`, `u
 set to `approve`, Hermes would treat the finance write tools' approval request as a yes. So the plugin blocks them
 there instead of asking:
 
-- in a scheduled job: the four write tools and `finance_sync` (the job already ran its own sync);
-- on an unattended platform or in a single-query run: the four write tools and a billed `finance_sync` refresh, also
+- in a scheduled job: every write tool and `finance_sync` (the job already ran its own sync);
+- on an unattended platform or in a single-query run: every write tool and a billed `finance_sync` refresh, also
   when the plugin can't read the database to describe the change.
 
 The read tools answer as usual everywhere. The daily job classifies with `finance ai-apply`, the app's validated
