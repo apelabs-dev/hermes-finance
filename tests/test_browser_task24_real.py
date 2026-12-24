@@ -169,6 +169,25 @@ def test_real_edit_refiles_rows_but_never_a_hand_filed_one(chrome, scene, width)
     clean(chrome)
 
 
+def test_a_rules_date_is_the_local_one(chrome, scene):
+    """9 PM on Aug 5 in Los Angeles is already Aug 6 in UTC. Settings' other short dates (password, token) read the same way."""
+    srv, _, path = scene
+    nf = rid(path, "Netflix")
+    conn = db.connect(path)
+    with conn:
+        conn.execute("UPDATE rules SET created_at = '2026-08-06T04:00:00Z' WHERE id = ?", (nf,))
+    conn.close()
+    chrome.call("Emulation.setTimezoneOverride", timezoneId="America/Los_Angeles")
+    try:
+        open_card(chrome, srv.url, 1440)
+        row_action(chrome, nf, "Edit", 1440)
+        chrome.js(until("#sheet.rsheet .hint"))
+        assert chrome.js(T + "T(document.querySelector('#sheet .hint'))").startswith("Made by you · Aug 5")
+    finally:
+        chrome.call("Emulation.setTimezoneOverride", timezoneId="")
+    clean(chrome)
+
+
 def test_real_user_rule_pattern_edit(chrome, scene):
     srv, ids, path = scene
     nf = rid(path, "Netflix")

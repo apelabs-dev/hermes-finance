@@ -23,6 +23,8 @@ import pytest
 import gate_dbs
 from cdp import Chrome, Server, find_chrome
 from hermes_finance import catops, db, goals, insights, simplefin
+from test_browser_multi_login import EFFECTIVE_COLOURS
+from test_budget_editor_sheet import contrast
 
 pytestmark = pytest.mark.skipif(find_chrome() is None, reason="Chrome is not installed")
 # A fixed day, never date.today(): the page opens on the browser's month, and the demo data stops at "today". Run in the
@@ -532,6 +534,23 @@ def test_the_cli_card_fits_a_phone(chrome, tmp_path, base, stub, monkeypatch, st
 # B2: popovers close when the page moves under them (static/popclose.js), and focus goes back to the trigger.
 
 SETTLE_FRAMES = "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))"
+
+
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_form_error_is_readable(chrome, site, width, theme):
+    """The 0.9 smoke test: on the light theme a form's error (.formerr) kept its dark-theme pink, 1.35:1 on the page, so
+    a wrong password showed an empty-looking box. Here: the built-in login's two passwords differ."""
+    go(chrome, site, width, theme, page="settings")
+    chrome.js("[...document.querySelectorAll('.choice')].find((e) => e.textContent.startsWith('Built-in login')).click()")
+    wait_for(chrome, "document.querySelectorAll('.lsetup input[type=password]').length === 2", "no login set-up")
+    chrome.js("""(() => { const [a, b] = document.querySelectorAll('.lsetup input[type=password]');
+      a.value = 'a long enough phrase'; b.value = 'another phrase'; return 1; })()""")
+    press(chrome, ".lsetup", "Continue")
+    wait_for(chrome, "Boolean(document.querySelector('.lsetup .formerr').textContent)", "no error")
+    c = chrome.js(EFFECTIVE_COLOURS.replace("'#msg'", "'.lsetup .formerr'"))
+    assert c["shown"] and contrast(c["fg"], c["bg"]) >= 4.5, (theme, c)
+    assert chrome.problems() == []
 
 
 def pick_trigger(b, selector: str) -> None:

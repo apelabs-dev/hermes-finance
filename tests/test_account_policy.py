@@ -350,6 +350,31 @@ def test_R1_an_excluded_source_account_never_moves_net_worth_through_transit(con
     assert nw["in_transit"] == []
 
 
+def test_R1_leaving_a_card_out_never_moves_its_payment_to_another_card_at_the_bank(conn):
+    """The 0.9 smoke test: with ••1234 left out, one Chase card was left, so the payment to ••1234 came off ••1111 and
+    net worth was too high by it. The payment is matched among every connected card first, whichever one is left out."""
+    today = date(2026, 9, 28)
+    transfer_scene(conn)
+    acct(conn, "acc_cc2", "item_chase", "SAPPHIRE", type_="credit", subtype="credit card", current=2000.0,
+         limit=9000.0, mask="1111")
+    name = lambda text: conn.execute("UPDATE transactions SET name = ? WHERE transaction_id = 'chk-pay'", (text,))  # noqa: E731
+    name("CHASE CREDIT CRD 1234")
+    assert [e["card_id"] for e in transit.entries(conn, today)] == ["acc_cc"]
+
+    insights.save_excluded_accounts(conn, ["acc_cc"])
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["assets"], nw["debts"], nw["net"], nw["in_transit"]) == (1200.0, 2000.0, -800.0, [])
+    overview = api.overview(conn, {}, today)
+    assert overview["debt"]["total"] == 2000.0 and overview["debt"]["in_transit"] == []
+
+    insights.save_excluded_accounts(conn, ["acc_cc2"])         # the other card left out: the payment stays with its own
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["debts"], nw["net"], [e["card_id"] for e in nw["in_transit"]]) == (0.0, 1200.0, ["acc_cc"])
+
+    name("CHASE CREDIT CRD AUTOPAY")                           # no card number: never guessed, so leaving one out can't settle it
+    assert [transit.entries(conn, today, out) for out in ((), {"acc_cc"}, {"acc_cc2"})] == [[], [], []]
+
+
 def investment_universe(conn):
     bank(conn, "item_a", "Chase")
     acct(conn, "acc_a", "item_a", "Brokerage A", type_="investment", subtype="brokerage", current=1000.0, mask="1111")

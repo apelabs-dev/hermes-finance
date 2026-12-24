@@ -1190,11 +1190,11 @@ def summary_text(result: dict[str, Any]) -> str:
 
 
 def as_of(conn: sqlite3.Connection) -> str | None:
-    """The date the stored SimpleFIN balances are from (the last sync that delivered accounts)."""
+    """The local date the stored SimpleFIN balances are from (the last sync that delivered accounts)."""
     row = conn.execute(
         """SELECT MAX(a.updated_at) FROM accounts a JOIN items i ON i.item_id = a.item_id
            WHERE i.provider = ? AND i.removed_at IS NULL""", (PROVIDER,)).fetchone()
-    return row[0][:10] if row and row[0] else None
+    return insights.local_day(row[0])
 
 
 # --- status, disconnect, duplicate source pick ----------------------------------------------------------

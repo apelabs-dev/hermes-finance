@@ -75,12 +75,13 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
     institution, label, line}. `excluded` is the account policy's id set: an excluded source transaction, candidate
     card, own-account transfer or posted inflow never contributes to the adjustment."""
     skip = set(excluded)
-    card_clause, card_args = _not_excluded("a", skip)
+    # Every connected card, the excluded ones too: a payment is matched to its card first and skipped after, so leaving a
+    # card out never moves its payment to another card at the same bank.
     cards = conn.execute(
-        f"""SELECT a.account_id, a.name, a.mask, a.current_balance, i.institution_name FROM accounts a
-           JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'{card_clause}
-           ORDER BY i.created_at, a.account_id""", card_args).fetchall()
-    if not cards:
+        """SELECT a.account_id, a.name, a.mask, a.current_balance, i.institution_name FROM accounts a
+           JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'
+           ORDER BY i.created_at, a.account_id""").fetchall()
+    if all(c["account_id"] in skip for c in cards):
         return []
     since = (today - timedelta(days=DAYS)).isoformat()
     source_clause, source_args = _not_excluded("t", skip)
@@ -98,7 +99,7 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
     inflow_clause, inflow_args = _not_excluded("transactions", skip)
     for t in rows:
         card = _card(f"{t['name'] or ''} {t['merchant_name'] or ''}".casefold(), cards)
-        if card is None:
+        if card is None or card["account_id"] in skip:
             continue
         # a transfer to another of your own bank accounts, not a card payment
         if conn.execute(

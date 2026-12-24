@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import audit_numbers  # noqa: E402
 from conftest import account, add_item
 from hermes_finance import api, cli, db, enablebanking, insights, manual, portfolio, sync, tooldefs, valuation, visibility
+from test_insights import pacific  # noqa: F401
 from test_tools_task17 import READ_CALLS
 
 TODAY = date(2026, 11, 2)
@@ -401,6 +402,15 @@ def consent_state(aisp):
     with closing(db.connect_readonly(aisp.path())) as reader:
         return [aisp.shown()["equity"] == 200000, not valuation.linked_loan(reader, row, aisp.today)["retained_booked"],
                 aisp.loan not in audit_numbers.bank_consents(aisp.path())[1]]
+
+
+@pytest.mark.parametrize("stored, day", [("2026-08-06T04:00:00Z", "2026-08-05"), ("2026-08-05", "2026-08-05"), (None, None)])
+def test_the_numbers_audit_reads_the_day_the_pages_show(aisp, pacific, stored, day):  # noqa: F811
+    """A time is read as the local date, 9 PM in California here. A plain date, from an older database, stays as it is."""
+    aisp.deadline(EXPIRED)
+    with aisp.conn:
+        aisp.conn.execute("UPDATE ais_balance_state SET booked_as_of = ?", (stored,))
+    assert audit_numbers.bank_consents(aisp.path())[1][aisp.loan] == day
 
 
 @pytest.mark.parametrize("until", ["", "soon", "2099-13-45T00:00:00Z", "2099-01-01", "2099-01-01T00:00:00"])

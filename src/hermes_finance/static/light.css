@@ -90,6 +90,8 @@
 :root[data-theme=light] select.cat.review { background-color: rgba(245, 180, 84, .2); color: #7d4a00; border-color: rgba(148, 87, 0, .35); }
 :root[data-theme=light] select.cat.done { background-color: rgba(11, 122, 85, .1); color: #08653f; }
 :root[data-theme=light] #msg.error { color: #8f1d1d; }
+/* :where keeps this as weak as .formerr itself, so a sheet's own text colour (.sheet > p) still wins where it did */
+:where(:root[data-theme=light]) .formerr { color: #8f1d1d; }
 :root[data-theme=light] .modal { background: rgba(15, 20, 30, .42); }
 :root[data-theme=light] .sheet { background: #fff; box-shadow: 0 30px 80px rgba(15, 20, 30, .22); }
 :root[data-theme=light] .opt:hover:not(:disabled) { background: rgba(12, 14, 19, .03); }

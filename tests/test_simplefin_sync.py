@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from hermes_finance import config, db, secretstore, simplefin, simplefin_sync
+from test_insights import pacific  # noqa: F401
 
 TODAY = date(2026, 11, 15)
 ACCESS = "https://bridge-user:bridge-pass@bridge.example/simplefin"
@@ -841,6 +842,14 @@ def test_402_and_403_keep_the_last_balances_and_never_write_zeros(conn, status, 
     assert conn.execute("SELECT last_sync_at FROM items WHERE item_id = 'simplefin:CON-1'").fetchone()[0] == sync_before
     assert conn.execute("SELECT COUNT(*) FROM v_transactions WHERE source = 'simplefin' AND amount = 0").fetchone()[0] == 0
     assert simplefin_sync.status(conn)["as_of"] == before["updated_at"][:10]
+
+
+def test_the_balance_date_is_the_local_one(conn, pacific):  # noqa: F811
+    """9 PM on Nov 2 in California is already Nov 3 in UTC: Settings and the CLI say the balances are from Nov 2."""
+    confirmed(conn, Bridge(account_set([card(balance="1234.56", txs=[tx("T1", date(2026, 11, 2), "-25.00", "Store")])])))
+    with conn:
+        conn.execute("UPDATE accounts SET updated_at = '2026-11-03T05:00:00Z'")
+    assert simplefin_sync.status(conn)["as_of"] == "2026-11-02"
 
 
 def test_bridge_errors_reach_status_and_clear_on_a_clean_sync(conn):
