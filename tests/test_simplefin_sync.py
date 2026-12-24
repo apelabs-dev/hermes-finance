@@ -689,6 +689,35 @@ def test_use_plaid_and_not_a_duplicate_are_explicit_too(conn):
     assert simplefin_sync.status(conn)["duplicates"] == []
 
 
+@pytest.mark.parametrize("text", ["CHASE CREDIT CRD AUTOPAY", "CHASE CREDIT CRD 1234"])
+@pytest.mark.parametrize("picked", [None, "plaid", "simplefin"])
+def test_a_card_connected_twice_is_one_card_for_its_payment_in_transit(conn, data_dir, picked, text):
+    """Plaid's and SimpleFIN's rows of one card aren't two cards at the bank: its payment on the way still counts once."""
+    from hermes_finance import insights, visibility
+    from test_account_policy import acct, transfer_scene
+    today, copy = date(2026, 9, 28), "simplefin:CON-1:ACT-1"
+    transfer_scene(conn)
+    conn.execute("UPDATE transactions SET name = ? WHERE transaction_id = 'chk-pay'", (text,))
+    row = card(name="Chase Rewards (1234)", balance="-450.00", available="4550.00") | {"balance-date": epoch(today)}
+    bridge = Bridge(account_set([row], connections=[{"conn_id": "CON-1", "name": "Chase Bank", "org_name": "Chase"}]))
+    assert claimed(conn, bridge, today=today)["accounts"][0]["plaid"]["account_id"] == "acc_cc"
+    simplefin_sync.confirm(conn, {"CON-1:ACT-1": {"type": "credit"}}, transport=bridge, resolve=PUBLIC, today=today,
+                           sleep=lambda s: None, jitter=0)
+    if picked:
+        simplefin_sync.pick_duplicate_source(conn, copy, "acc_cc", picked)
+    counts = copy if picked == "simplefin" else "acc_cc"
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["assets"], nw["debts"], nw["net"]) == (1200.0, 0.0, 1200.0)
+    assert [e["card_id"] for e in nw["in_transit"]] == [counts]
+
+    # hidden, both copies are out, and the payment doesn't move to the other card at the bank
+    acct(conn, "acc_cc2", "item_chase", "SAPPHIRE", type_="credit", subtype="credit card", current=2000.0, limit=9000.0,
+         mask="1111")
+    visibility.change(conn, hide=[counts])
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["assets"], nw["debts"], nw["net"], nw["in_transit"]) == (1200.0, 2000.0, -800.0, [])
+
+
 def policy(conn) -> set[str]:
     row = conn.execute("SELECT value FROM settings WHERE key = 'excluded_accounts'").fetchone()
     return set(json.loads(row[0])) if row else set()

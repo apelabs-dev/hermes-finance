@@ -25,7 +25,7 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Any, Iterable
 
-from . import manual
+from . import manual, visibility
 from .money import money
 from .db import display_currency
 
@@ -81,6 +81,9 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
         """SELECT a.account_id, a.name, a.mask, a.current_balance, i.institution_name FROM accounts a
            JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'
            ORDER BY i.created_at, a.account_id""").fetchall()
+    # SimpleFIN's second copy of a card (or the Plaid one, when SimpleFIN's counts) is that card, not another at the bank.
+    copies = {x for x, state in visibility.state(conn).items() if state == "duplicate"}
+    cards = [c for c in cards if c["account_id"] not in copies]
     if all(c["account_id"] in skip for c in cards):
         return []
     since = (today - timedelta(days=DAYS)).isoformat()
