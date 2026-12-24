@@ -12,7 +12,8 @@ An entry is a posted outflow on a connected depository account that
   * isn't a transfer to another of your own bank accounts (a same-amount inflow on one within DAYS days);
   * names exactly one connected credit card: its bank (or the issuer's other names, manual.ISSUER_ALIASES) is a word in
     the transaction's name and, when that bank has several connected cards, the card's last 4 digits too. Otherwise
-    there's no entry: the card is never guessed;
+    there's no entry: the card is never guessed. Leaving a card out never moves its payment to another card at the bank
+    (_for_a_left_out_card);
   * pairs with no payment on a connected card yet (manual.card_pair), and the named card has no inflow of the same amount
     (±$0.01) within DAYS days of it (one inflow answers one payment);
   * and the card still owes at least that much, so a card whose balance already took the payment gets no entry.
@@ -25,9 +26,10 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Any, Iterable
 
-from . import manual
+from . import manual, visibility
 from .money import money
 from .db import display_currency
+from .insights import currency_is_sql
 
 DAYS = 5            # an entry lasts this many days after the payment left (and a card's inflow this close answers it)
 CENTS = 0.01        # a card's inflow within a cent of the payment answers it
@@ -49,12 +51,43 @@ def _hints(institution: str | None) -> list[re.Pattern]:
     return [_word(h) for h in sorted(hints)]
 
 
+def _at_bank(text: str, cards: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    return [c for c in cards if any(h.search(text) for h in _hints(c["institution_name"]))]
+
+
+def _numbered(text: str, card: sqlite3.Row) -> bool:
+    return bool(card["mask"] and re.search(rf"(?<!\d){re.escape(card['mask'])}(?!\d)", text))
+
+
 def _card(text: str, cards: list[sqlite3.Row]) -> sqlite3.Row | None:
     """The one connected card a payment's text names, else None."""
-    named = [c for c in cards if any(h.search(text) for h in _hints(c["institution_name"]))]
+    named = _at_bank(text, cards)
     if len(named) > 1:
-        named = [c for c in named if c["mask"] and re.search(rf"(?<!\d){re.escape(c['mask'])}(?!\d)", text)]
+        named = [c for c in named if _numbered(text, c)]
     return named[0] if len(named) == 1 else None
+
+
+def _same_card(a: sqlite3.Row, b: sqlite3.Row) -> bool:
+    """Two rows of one card at one bank: the same last 4 digits, or two logins that show the same balance (a joint card can
+    have a number per holder, and a row can have none). One login's cards with the same balance are two cards."""
+    if a["mask"] and a["mask"] == b["mask"]:
+        return True
+    return a["item_id"] != b["item_id"] and all(a[k] == b[k] for k in ("own_currency", "current_balance"))
+
+
+def _for_a_left_out_card(conn: sqlite3.Connection, t: sqlite3.Row, text: str, card: sqlite3.Row,
+                         left_out: list[sqlite3.Row]) -> bool:
+    """Whether the payment matched to `card` may be for another card at that bank, one that's left out: the text has that
+    card's number, or it has neither's and that card took the payment already or still owes enough to."""
+    if _numbered(text, card):
+        return False
+    others = [c for c in _at_bank(text, left_out) if not _same_card(c, card)]
+    if any(_numbered(text, c) for c in others):
+        return True
+    return any((c["current_balance"] or 0.0) >= t["amount"] - CENTS or conn.execute(
+        """SELECT 1 FROM transactions WHERE account_id = ? AND removed = 0 AND ABS(-amount - ?) <= ?
+             AND ABS(julianday(date) - julianday(?)) <= ?""",
+        (c["account_id"], t["amount"], CENTS + 1e-9, t["date"], DAYS)).fetchone() for c in others if c["own_currency"])
 
 
 def _label(card: sqlite3.Row) -> str:
@@ -75,13 +108,17 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
     institution, label, line}. `excluded` is the account policy's id set: an excluded source transaction, candidate
     card, own-account transfer or posted inflow never contributes to the adjustment."""
     skip = set(excluded)
-    card_clause, card_args = _not_excluded("a", skip)
-    cards = conn.execute(
-        f"""SELECT a.account_id, a.name, a.mask, a.current_balance, i.institution_name FROM accounts a
-           JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'{card_clause}
-           ORDER BY i.created_at, a.account_id""", card_args).fetchall()
+    connected = conn.execute(
+        f"""SELECT a.account_id, a.item_id, a.name, a.mask, a.current_balance, i.institution_name,
+                   {currency_is_sql(display_currency(conn), "a.iso_currency")} AS own_currency
+            FROM accounts a JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'
+            ORDER BY i.created_at, a.account_id""").fetchall()
+    cards = [c for c in connected if c["account_id"] not in skip]
     if not cards:
         return []
+    # the left-out cards a payment may be for instead. The copy SimpleFIN and Plaid don't count is no card of its own
+    copies = {x for x, state in visibility.state(conn).items() if state == "duplicate"}
+    left_out = [c for c in connected if c["account_id"] in skip and c["account_id"] not in copies]
     since = (today - timedelta(days=DAYS)).isoformat()
     source_clause, source_args = _not_excluded("t", skip)
     rows = conn.execute(
@@ -97,8 +134,9 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
     transfer_clause, transfer_args = _not_excluded("u", skip)
     inflow_clause, inflow_args = _not_excluded("transactions", skip)
     for t in rows:
-        card = _card(f"{t['name'] or ''} {t['merchant_name'] or ''}".casefold(), cards)
-        if card is None:
+        text = f"{t['name'] or ''} {t['merchant_name'] or ''}".casefold()
+        card = _card(text, cards)
+        if card is None or _for_a_left_out_card(conn, t, text, card, left_out):
             continue
         # a transfer to another of your own bank accounts, not a card payment
         if conn.execute(

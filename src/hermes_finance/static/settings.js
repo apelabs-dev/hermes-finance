@@ -80,7 +80,7 @@
   const gh = (text) => h('div', {class: 'gh'}, text, h('span', {class: 'ln'}));
   const meter = (ratio, label, max, now) => h('span', {class: 'meter', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0',
     'aria-valuemax': String(max), 'aria-valuenow': String(now)}, h('i', {style: {width: pct(ratio)}}));
-  const whenShort = (ts) => (ts ? fmtDate(ts.slice(0, 10)) : '');
+  const whenShort = (ts) => (ts ? fmtDate(HF.localDay(ts)) : '');
 
   // A sheet that saves when it closes (×, Escape, a tap outside): `commit()` returns a promise, or null for "nothing
   // to save". Its result (or error) is a toast.

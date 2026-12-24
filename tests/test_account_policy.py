@@ -350,6 +350,77 @@ def test_R1_an_excluded_source_account_never_moves_net_worth_through_transit(con
     assert nw["in_transit"] == []
 
 
+@pytest.mark.parametrize("owes", [2000.0, 450.0])   # 450: what ••1234 owes too, and still another card
+def test_R1_leaving_a_card_out_never_moves_its_payment_to_another_card_at_the_bank(conn, owes):
+    """The 0.9 smoke test: with ••1234 left out, one Chase card was left, so the payment to ••1234 came off ••1111 and
+    net worth was too high by it."""
+    today = date(2026, 9, 28)
+    transfer_scene(conn)
+    acct(conn, "acc_cc2", "item_chase", "SAPPHIRE", type_="credit", subtype="credit card", current=owes,
+         limit=9000.0, mask="1111")
+    name = lambda text: conn.execute("UPDATE transactions SET name = ? WHERE transaction_id = 'chk-pay'", (text,))  # noqa: E731
+    name("CHASE CREDIT CRD 1234")
+    assert [e["card_id"] for e in transit.entries(conn, today)] == ["acc_cc"]
+
+    insights.save_excluded_accounts(conn, ["acc_cc"])
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["assets"], nw["debts"], nw["net"], nw["in_transit"]) == (1200.0, owes, 1200.0 - owes, [])
+    overview = api.overview(conn, {}, today)
+    assert overview["debt"]["total"] == owes and overview["debt"]["in_transit"] == []
+
+    insights.save_excluded_accounts(conn, ["acc_cc2"])         # the other card left out: the payment stays with its own
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["debts"], nw["net"], [e["card_id"] for e in nw["in_transit"]]) == (0.0, 1200.0, ["acc_cc"])
+
+    name("CHASE CREDIT CRD AUTOPAY")    # no card number: never guessed, so leaving one out can't settle it
+    assert [transit.entries(conn, today, out) for out in ((), {"acc_cc"}, {"acc_cc2"})] == [[], [], []]
+
+
+def test_R1_a_left_out_card_that_cant_be_the_one_paid_never_holds_a_payment_back(conn):
+    """With no card number in the text, the one card that counts keeps its payment, unless the left-out card could be the
+    one paid: it still owes enough, or it posted the payment."""
+    today = date(2026, 9, 28)
+    transfer_scene(conn)
+    conn.execute("UPDATE accounts SET current_balance = 500 WHERE account_id = 'acc_cc'")
+    acct(conn, "acc_old", "item_chase", "OLD CARD", type_="credit", subtype="credit card", current=0.0, mask="1111")
+    old = lambda **v: conn.execute(  # noqa: E731
+        f"UPDATE accounts SET {', '.join(f'{k} = ?' for k in v)} WHERE account_id = 'acc_old'", tuple(v.values()))
+    paid = lambda: [e["card_id"] for e in insights.net_worth(conn, today=today)["in_transit"]]  # noqa: E731
+    assert paid() == []                                        # both count: which one is never guessed
+    insights.save_excluded_accounts(conn, ["acc_old"])
+    assert paid() == ["acc_cc"]                                # it owes nothing
+
+    old(current_balance=449.0)
+    assert paid() == ["acc_cc"]
+    old(current_balance=450.0)
+    assert paid() == []                                        # it may be the one paid
+    old(iso_currency="MXN")
+    assert paid() == ["acc_cc"]                                # 450 of another currency says nothing about 450 USD
+    old(iso_currency="USD", current_balance=0.0)
+    tx(conn, "2026-09-28", -450.00, name="PAYMENT THANK YOU", cat="Card payment", account_id="acc_old", item_id="item_chase",
+       tid="old-in")
+    assert paid() == []                                        # it owes nothing because it took the payment
+
+
+@pytest.mark.parametrize("text", ["CHASE CREDIT CRD AUTOPAY", "CHASE CREDIT CRD 1234"])
+@pytest.mark.parametrize("digits,login", [("1234", "item_chase2"), (None, "item_chase2"), ("5678", "item_chase2"),
+                                          ("1234", "item_chase")])   # SimpleFIN can list two logins as one bank
+@pytest.mark.parametrize("hide", ["acc_cc", "acc_again"])
+def test_R1_hiding_one_copy_of_a_card_two_logins_show_keeps_its_payment(conn, hide, digits, login, text):
+    """docs/plaid.md: two logins at one bank can both show a card, and the owner hides one copy. It's still one card,
+    also when each holder of a joint card has their own number."""
+    today = date(2026, 9, 28)
+    transfer_scene(conn)
+    conn.execute("UPDATE transactions SET name = ? WHERE transaction_id = 'chk-pay'", (text,))
+    bank(conn, "item_chase2", "Chase")
+    acct(conn, "acc_again", login, "CREDIT CARD", type_="credit", subtype="credit card", current=450.0,
+         limit=5000.0, mask=digits)
+    insights.save_excluded_accounts(conn, [hide])
+    nw = insights.net_worth(conn, today=today)
+    assert (nw["debts"], nw["net"]) == (0.0, 1200.0)
+    assert [e["card_id"] for e in nw["in_transit"]] == [{"acc_cc": "acc_again", "acc_again": "acc_cc"}[hide]]
+
+
 def investment_universe(conn):
     bank(conn, "item_a", "Chase")
     acct(conn, "acc_a", "item_a", "Brokerage A", type_="investment", subtype="brokerage", current=1000.0, mask="1111")

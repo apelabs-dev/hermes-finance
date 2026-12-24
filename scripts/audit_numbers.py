@@ -1997,17 +1997,19 @@ def bank_consents(db: Path) -> tuple[set[str], dict[str, str | None]]:
         if version < 29:
             return set(), {}
         gone = {r[0] for r in conn.execute("SELECT account_id FROM ais_accounts WHERE uid IS NULL")}
-        old = conn.execute("SELECT s.account_id, s.booked_as_of FROM ais_balance_state s JOIN accounts a USING (account_id) "
+        # the local date, as the pages show it; a plain date (v30's backfill) has no time to convert
+        seen = "CASE WHEN length(s.booked_as_of) > 10 THEN date(s.booked_as_of, 'localtime') ELSE s.booked_as_of END"
+        old = conn.execute(f"SELECT s.account_id, {seen} FROM ais_balance_state s JOIN accounts a USING (account_id) "
                            "WHERE s.booked_observed = 0 AND a.current_balance IS NOT NULL" if version > 29 else
                            "SELECT s.account_id, NULL FROM ais_accounts s JOIN accounts a USING (account_id) "
                            "WHERE a.current_balance IS NOT NULL").fetchall()
         if version > 29:   # in v29 every stored balance is in there already
             old += conn.execute(
-                "SELECT x.account_id, s.booked_as_of FROM ais_accounts x JOIN accounts a USING (account_id) "
+                f"SELECT x.account_id, {seen} FROM ais_accounts x JOIN accounts a USING (account_id) "
                 "LEFT JOIN ais_balance_state s USING (account_id) WHERE a.current_balance IS NOT NULL AND NOT ("
                 "(x.valid_until GLOB '*Z' OR x.valid_until GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
                 "AND COALESCE(julianday(x.valid_until) > julianday('now'), 0))").fetchall()
-        return gone, {a: day and day[:10] for a, day in old if a not in gone}
+        return gone, {a: day for a, day in old if a not in gone}
     finally:
         conn.close()
 

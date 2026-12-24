@@ -121,7 +121,7 @@ def seed_connected(path: Path, revoked: bool = False) -> None:
             conn.execute("INSERT INTO accounts (account_id, item_id, name, mask, type, subtype, current_balance, "
                          "available_balance, iso_currency, updated_at, conn_id) VALUES ('simplefin:CON-1:ACT-1', "
                          "'simplefin:CON-1', 'Ally Savings', '8841', 'depository', 'savings', 1150.25, 1150.25, 'USD', "
-                         "?, 'CON-1')", ("2026-11-12T07:11:00Z" if revoked else "2026-11-15T07:11:00Z",))
+                         "?, 'CON-1')", ("2026-11-12T12:00:00Z" if revoked else "2026-11-15T07:11:00Z",))
             conn.execute("INSERT INTO transactions (transaction_id, account_id, item_id, date, name, merchant_name, "
                          "amount, pending, removed, first_seen_at, updated_at, source) VALUES ('simplefin:CON-1:T1', "
                          "'simplefin:CON-1:ACT-1', 'simplefin:CON-1', '2026-11-02', 'Grocery store', 'Grocery store', "

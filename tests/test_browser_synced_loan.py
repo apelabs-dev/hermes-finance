@@ -163,6 +163,25 @@ def test_a_carried_forward_balance_shows_no_equity_and_its_date(site, browser, w
 
 
 @pytest.mark.parametrize("width", [1440, 390])
+def test_the_observed_day_is_the_local_one(site, browser, width):
+    """9 PM on Aug 5 in Los Angeles is already Aug 6 in UTC: the card, the picker and the Accounts row all say Aug 5."""
+    ais(site, "shared-again", "2026-08-06T04:00:00Z")
+    browser.call("Emulation.setTimezoneOverride", timezoneId="America/Los_Angeles")
+    try:
+        open_asset(browser, site, "Condo", width)
+        assert browser.js(CARD)["carried"] == "Carried forward · observed Aug 5, 2026"
+        assert open_picker(browser, site, "Condo", width)["hint"] == \
+            "Its balance is carried forward from Aug 5, 2026. Equity shows once the balance syncs."
+        browser.goto(f"{site.url}/?t={time.time():.3f}#/accounts")
+        browser.until("Boolean(document.querySelector('[data-account=\"acc_nova_mtg\"]'))")
+        row = browser.js("document.querySelector('[data-account=\"acc_nova_mtg\"]').textContent")
+        assert "Carried forward · observed Aug 5, 2026" in row
+    finally:
+        browser.call("Emulation.setTimezoneOverride", timezoneId="")
+    assert browser.problems() == []
+
+
+@pytest.mark.parametrize("width", [1440, 390])
 def test_an_expired_consent_shows_the_balance_and_its_date_and_no_equity(site, browser, width):
     ais(site, "shared")
     sql(site, "UPDATE ais_balance_state SET booked_observed = 1 WHERE account_id = 'acc_nova_mtg'")

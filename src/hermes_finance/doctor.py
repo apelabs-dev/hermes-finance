@@ -150,7 +150,7 @@ def simplefin_check() -> Check:
 
 
 def ai(conn: sqlite3.Connection, values: dict[str, str]) -> Check:
-    from . import bridge, chat, clibrain, secretstore
+    from . import bridge, chat, clibrain, insights, secretstore
     b = chat.brain(conn)
     keys = ["ai.mode", "ai.base_url", "ai.model", secretstore.AI_KEY, bridge.BIN_ENV, "HERMES_HOME", "ai.cli",
             clibrain.OFF_ENV, clibrain.CLIS["claude"]["env"], clibrain.CLIS["codex"]["env"]]
@@ -170,8 +170,8 @@ def ai(conn: sqlite3.Connection, values: dict[str, str]) -> Check:
         _exe, why = clibrain.ready(conn, cli_id)
         if why:
             return Check("ai", "missing", clibrain.line(why, name=name), keys)
-        checked = (clibrain.check_state(conn).get(cli_id) or {}).get("at") or ""
-        return Check("ai", "ok", f"via {name} (checked {checked[:10]})", keys)
+        checked = insights.local_day((clibrain.check_state(conn).get(cli_id) or {}).get("at")) or ""
+        return Check("ai", "ok", f"via {name} (checked {checked})", keys)
     missing = [k for k, v in (("ai.base_url", b.get("url")), ("ai.model", b.get("model"))) if not v]
     if not values.get(secretstore.AI_KEY) and b.get("preset") != "local":
         missing.append(secretstore.AI_KEY)

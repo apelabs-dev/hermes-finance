@@ -282,6 +282,14 @@
   }
   const thisMonth = () => todayISO().slice(0, 7);
 
+  // A stored UTC timestamp as the local date it happened on, like insights.local_day: its first 10 characters are the
+  // UTC date, which is already tomorrow on a US evening. A plain date stays as it is.
+  function localDay(ts) {
+    const d = new Date(ts);
+    if (ts.length <= 10 || Number.isNaN(d.getTime())) return ts.slice(0, 10);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
   function addMonths(m, n) {
     const k = Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1 + n;
     return `${Math.floor(k / 12)}-${pad((k % 12) + 1)}`;
@@ -2652,7 +2660,7 @@
         fill(hint, "The app can't get this loan from its bank now, so there is no equity to show. The link works again if the loan comes back.");
       } else {
         const old = l && l.retained_booked && l.balance != null;   // carried forward: the card shows no equity from it either
-        fill(hint, old ? `Its balance is carried forward${l.booked_as_of ? ` from ${fmtDate(l.booked_as_of.slice(0, 10), true)}` : ''}. Equity shows once the balance syncs.`
+        fill(hint, old ? `Its balance is carried forward${l.booked_as_of ? ` from ${fmtDate(localDay(l.booked_as_of), true)}` : ''}. Equity shows once the balance syncs.`
           : 'Its balance comes off the value as your equity.',
           l && l.synced && !old ? ` It updates each time ${instShort(l.institution) || 'your bank'} syncs, so there is nothing to edit here.` : null,
           l && heldBy[l.key] ? ` Saving moves it here from ${heldBy[l.key]}.` : null);
@@ -4251,7 +4259,7 @@
     const used = credit && a.current && util != null ? Math.round(util * 100) : null;
     const facts = [...payments.map((e) => ({text: `${money2(e.amount)} payment on its way`, dataset: {transit: e.transaction_id}})),
       used != null && !payments.length ? `${used}% of ${money(a.limit)}` : null];
-    const rest = [a.booked_as_of ? `${a.retained_booked ? 'Carried forward · observed' : 'Booked balance observed'} ${fmtDate(a.booked_as_of.slice(0, 10), true)}` : a.retained_booked ? 'Carried forward · date unknown' : null,
+    const rest = [a.booked_as_of ? `${a.retained_booked ? 'Carried forward · observed' : 'Booked balance observed'} ${fmtDate(localDay(a.booked_as_of), true)}` : a.retained_booked ? 'Carried forward · date unknown' : null,
       used != null && payments.length ? `${used}% used` : null, a.mask ? `••${a.mask}` : null,
       credit ? a.current ? util != null ? null : 'Credit card' : 'No balance' : sub].filter(Boolean).join(' · ');
     const row = h('div', {class: 'li acct r2', dataset: {account: a.account_id}}, ia(inst, '', null, instId),
@@ -4543,7 +4551,7 @@
           h('span', {class: 'tag'}, a.currency)),
           h('span', {class: 'meta2'}, h('span', {class: 'mt'},
             [a.mask ? `••${a.mask}` : null, a.subtype, a.institution,
-              a.retained_booked ? `Carried forward · ${a.booked_as_of ? fmtDate(a.booked_as_of.slice(0, 10), true) : 'date unknown'}` : null].filter(Boolean).join(' · ')))),
+              a.retained_booked ? `Carried forward · ${a.booked_as_of ? fmtDate(localDay(a.booked_as_of), true) : 'date unknown'}` : null].filter(Boolean).join(' · ')))),
         h('span', {class: 'rt'}, h('span', {class: 'amt v'},
           a.balance == null ? '—' : moneyIn(a.currency, a.signed == null ? a.balance : a.signed, true))))));
       const sec = card({cls: 'acctgrp', title: 'Other currencies', icon: 'globe', rgb: '155,162,182',
@@ -4919,7 +4927,7 @@
     const owed = l.balance == null ? null
       : h('span', {}, h('i', {class: 'ln'}), 'Loan ', h('b', {class: 'v'}, moneyIn(l.currency, l.balance, true)));
     const carried = l.balance == null || !l.retained_booked ? null
-      : h('span', {class: 'vd-carried'}, l.booked_as_of ? `Carried forward · observed ${fmtDate(l.booked_as_of.slice(0, 10), true)}` : 'Carried forward · date unknown');
+      : h('span', {class: 'vd-carried'}, l.booked_as_of ? `Carried forward · observed ${fmtDate(localDay(l.booked_as_of), true)}` : 'Carried forward · date unknown');
     return card({cls: 'vd-eq', title, icon: 'wallet', rgb: RGB.ok,
       help: l.synced ? tag('Synced', 'sf', 'Its balance comes from your bank') : null},
       h('p', {class: 'sub'}, `${acctName(l.name)}${l.institution ? ` · ${instShort(l.institution)}` : ''}`),
@@ -5544,7 +5552,7 @@
   const HF = {$, h, add, fill, sv, icon, glyph, has, plural, clamp, sum, money, money2, moneyIn, signed, signedIn, splitMoney, bigMoney, kf, pct,
     CURRENCIES, currencyCode, currencyDigits, currencyPrefix, dayAmount,
     billAmt, usualText, billTag, CHART, catChart, chartBox, destroyCharts,
-    pctOf, pad, asDate, monthName, monthShort, monthLabel, monthYear, todayISO, thisMonth, addMonths, fmtDate, daysFrom, relDay,
+    pctOf, pad, asDate, monthName, monthShort, monthLabel, monthYear, todayISO, thisMonth, localDay, addMonths, fmtDate, daysFrom, relDay,
     daysAgo, ago, syncLabel, hue, CAT_GROUPS, PALETTE, CATI, CATG, catLabel, catColor, rgbOf, RGB, ACC, OK, WARN, BAD, SC, CUR, LOC, CINK, readInk,
     capStatus, avatar, ia, instShort, acctName, nameMask, ibadge, badge, gbadge, GROUP_ICON, ringOf, ring, ringPctOf, budgetRing, hairline, cal, pill, tag, track,
     api, post, show, PAGES, S, RENDER, BOARDS, HOOKS, TX, KIND, SUBTYPE, openSheet, closeModal, closeBtn, backBtn, modal, trapFocus,
