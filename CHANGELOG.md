@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.9.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.1...v0.9.0) (2026-12-24)
+
+
+### Features
+
+* **accounts:** hide an account from every total ([#72](https://github.com/apelabs-dev/hermes-finance/issues/72)) ([ce652d7](https://github.com/apelabs-dev/hermes-finance/commit/ce652d7360fbc7aab267914583b267e14743947a))
+* **accounts:** leave an account out of chosen sections ([#76](https://github.com/apelabs-dev/hermes-finance/issues/76)) ([44e8cb9](https://github.com/apelabs-dev/hermes-finance/commit/44e8cb94696dd19862113287419e557fb964d23d))
+* **accounts:** link a synced loan or mortgage to a car or home ([#71](https://github.com/apelabs-dev/hermes-finance/issues/71)) ([4f4ca8a](https://github.com/apelabs-dev/hermes-finance/commit/4f4ca8a8940fb628d7a255b1778e004366007e40))
+* add read-only Enable Banking account sync ([#59](https://github.com/apelabs-dev/hermes-finance/issues/59)) ([f051a90](https://github.com/apelabs-dev/hermes-finance/commit/f051a90bb1930972fb7258ff42296894c6ad844b)), closes [#58](https://github.com/apelabs-dev/hermes-finance/issues/58)
+* **doctor:** report Enable Banking setup and list it in the docs ([#63](https://github.com/apelabs-dev/hermes-finance/issues/63)) ([d37a8b1](https://github.com/apelabs-dev/hermes-finance/commit/d37a8b1384deb032023fba65a180c04c06bced1e))
+* **doctor:** report SimpleFIN setup ([#65](https://github.com/apelabs-dev/hermes-finance/issues/65)) ([479960e](https://github.com/apelabs-dev/hermes-finance/commit/479960ef1faf5f88ce6cc9a840580b2d6d3a4f10))
+* **enablebanking:** connect, renew and disconnect a European bank in the dashboard ([#77](https://github.com/apelabs-dev/hermes-finance/issues/77)) ([0f9062b](https://github.com/apelabs-dev/hermes-finance/commit/0f9062bf4ae6075bb309a478d4322102d8395bdc))
+* **reports:** steadier paycheck forecast and planned one-off deposits ([#78](https://github.com/apelabs-dev/hermes-finance/issues/78)) ([364324d](https://github.com/apelabs-dev/hermes-finance/commit/364324d301a163a3dd6937296fa252555a79db4a))
+* **simplefin:** group accounts by bank when the provider sends no connections ([#75](https://github.com/apelabs-dev/hermes-finance/issues/75)) ([ebbc83d](https://github.com/apelabs-dev/hermes-finance/commit/ebbc83dc32d5d78478ffe75f96d35c06bdd80f5f))
+
+
+### Bug Fixes
+
+* **charts:** redraw after a browser GPU restart; repair Nightly tests ([#69](https://github.com/apelabs-dev/hermes-finance/issues/69)) ([8f58038](https://github.com/apelabs-dev/hermes-finance/commit/8f58038f7664d3f5dfe766fa1be59c8ff7200859))
+* correct payments to hidden cards, evening dates and light-theme form errors ([#83](https://github.com/apelabs-dev/hermes-finance/issues/83)) ([7c79f2b](https://github.com/apelabs-dev/hermes-finance/commit/7c79f2b1e79a02984c2cbf0b685b0877b341b297))
+* **doctor:** match the Enable Banking settings sync actually uses ([#64](https://github.com/apelabs-dev/hermes-finance/issues/64)) ([1734b4c](https://github.com/apelabs-dev/hermes-finance/commit/1734b4c5221bd0ab941fa606981018726fc2a2b0))
+* **enablebanking:** connect without a DNS wait and keep the renewal date on one line ([#79](https://github.com/apelabs-dev/hermes-finance/issues/79)) ([2b57c2e](https://github.com/apelabs-dev/hermes-finance/commit/2b57c2e037f543c3604a0b94322efdc6975b216b))
+* **link:** connect a login that reports an account with no last-4 digits ([#70](https://github.com/apelabs-dev/hermes-finance/issues/70)) ([4a355ad](https://github.com/apelabs-dev/hermes-finance/commit/4a355ad4fd2150785038a139313fd36fea3e1d4d))
+* **sync:** fail and say so when a Plaid bank has no keys to sync with ([#80](https://github.com/apelabs-dev/hermes-finance/issues/80)) ([3899e7e](https://github.com/apelabs-dev/hermes-finance/commit/3899e7e1be7238fb0c24ab50ae7c0db79c24963a))
+* **valuation:** keep a hidden home's address out of the scheduled job's log ([#82](https://github.com/apelabs-dev/hermes-finance/issues/82)) ([86ec7ad](https://github.com/apelabs-dev/hermes-finance/commit/86ec7ad1d3fd6ee6785d19a53a5291be7fff463f))
+
 ## [0.8.1](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.0...v0.8.1) (2026-12-04)
 
 
