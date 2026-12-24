@@ -68,9 +68,11 @@ def _card(text: str, cards: list[sqlite3.Row]) -> sqlite3.Row | None:
 
 
 def _same_card(a: sqlite3.Row, b: sqlite3.Row) -> bool:
-    """Two rows of one card at one bank, as two logins there both show it: the same last 4 digits, or the same balance
-    (a joint card can have a number per holder, and a row can have none)."""
-    return bool(a["mask"] and a["mask"] == b["mask"]) or a["current_balance"] == b["current_balance"]
+    """Two rows of one card at one bank: the same last 4 digits, or two logins that show the same balance (a joint card can
+    have a number per holder, and a row can have none). One login's cards with the same balance are two cards."""
+    if a["mask"] and a["mask"] == b["mask"]:
+        return True
+    return a["item_id"] != b["item_id"] and all(a[k] == b[k] for k in ("own_currency", "current_balance"))
 
 
 def _for_a_left_out_card(conn: sqlite3.Connection, t: sqlite3.Row, text: str, card: sqlite3.Row,
@@ -107,7 +109,7 @@ def entries(conn: sqlite3.Connection, today: date, excluded: Iterable[str] = ())
     card, own-account transfer or posted inflow never contributes to the adjustment."""
     skip = set(excluded)
     connected = conn.execute(
-        f"""SELECT a.account_id, a.name, a.mask, a.current_balance, i.institution_name,
+        f"""SELECT a.account_id, a.item_id, a.name, a.mask, a.current_balance, i.institution_name,
                    {currency_is_sql(display_currency(conn), "a.iso_currency")} AS own_currency
             FROM accounts a JOIN items i ON i.item_id = a.item_id WHERE i.removed_at IS NULL AND a.type = 'credit'
             ORDER BY i.created_at, a.account_id""").fetchall()
