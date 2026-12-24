@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -18,6 +19,7 @@ import pytest
 
 import test_simplefin_sync as sf
 from agent_tools import TODAY, build, mcp_session, plugin_ctx, run_cli
+from conftest import NOT_AVAILABLE, Redfin
 from factory import acct, bank, basic, cap, tx
 from hermes_finance import (alpaca, api, bills, chat, cli, config, cronpipe, db, features, goals, insights, manual, mcp_server, mcp_state,
                             reads, reports_page, rulebook, simplefin_sync, tooldefs, transit, txmeta, valuation, visibility)
@@ -268,6 +270,24 @@ def test_a_scheduled_step_says_nothing_about_a_hidden_manual_account(pair, monke
     assert "Zqx" not in scheduled[0] and "Family car" in scheduled[0]
     assert json.loads(scheduled[1])["suggestions"] == [{"card_id": 1, "card": "Kept card", "transaction_id": ours}]
     assert "$" not in scheduled[2] and "alpaca-sync: saved" in scheduled[2]
+
+
+def test_a_failed_estimate_never_puts_a_hidden_homes_address_in_the_scheduled_output(pair, free_sources, fake_http,
+                                                                                     monkeypatch, capsys):
+    """The job's agent reads the log lines (stderr) as well as the printed rows."""
+    _, business = pair
+    monkeypatch.setenv("FINANCE_DATA_DIR", str(business.parent))
+    monkeypatch.setattr(cli, "_today", lambda: TODAY)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])     # (so the command logs to this test's stderr)
+    fake_http.on("redfin", Redfin(avm={"5555501": NOT_AVAILABLE}).http)
+    conn = db.connect(business)
+    home = manual.create(conn, {"kind": "property", "name": "Zqx Cabin", "address": "1420 Alder Ave, Santa Rosa, CA 95405",
+                                "balance": 500000}, TODAY)
+    visibility.change(conn, hide=[f"manual:{home['id']}"])
+    conn.close()
+    _, out, err = run_cli(["revalue", "--scheduled"], capsys)
+    assert "1 failed" in out and f"estimate for manual account #{home['id']}: " in err     # it was asked, and it failed
+    assert "Alder" not in out + err and "Zqx" not in out + err
 
 
 def test_an_agent_isnt_told_a_rule_only_a_hidden_account_uses(pair):

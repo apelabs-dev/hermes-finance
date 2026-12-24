@@ -980,7 +980,8 @@ def _one(conn: sqlite3.Connection, row: sqlite3.Row, today: date, trigger: str) 
     except Unavailable as e:
         return Outcome(False, provider, e.message, reason="unavailable")
     except ProviderError as e:
-        log.warning("estimate for manual account #%s: %s", row["id"], e.message)
+        # The kind, not the message, which can hold a home's address: the scheduled job's agent reads this line too.
+        log.warning("estimate for manual account #%s: %s", row["id"], e.kind)
         return Outcome(False, provider, e.message, called=True, reason=e.kind, blocked_until=e.blocked_until)
     with conn:
         conn.execute("INSERT INTO asset_valuations (account_id, value, source, miles, subject, fetched_at, raw_json, "
