@@ -930,7 +930,7 @@ def audit(base: str, db: Path | None = None, log=None) -> Audit:
     due_items = {s: items_of(s) for s in ("budgets", "spending")}
     if month == today.isoformat()[:7]:
         for r in due_items["budgets"]:
-            if r["cadence"] in PERIODIC and f"{month}-01" <= r["next_expected"] <= end and not r["paid_this_month"]:
+            if r["cadence"] in PERIODIC and f"{month}-01" <= r["next_expected"] <= end and not (r["paid_this_month"] or r["settled_on"]):
                 rec_due[r["category"]] = rec_due.get(r["category"], 0) + r["amount"]
     # polish P2E: a group with a budget of its own is ONE budget: its amount (read from the database), and every spending
     # category in it, capped or not, for what it spent and its bills still due. The caps inside it keep their rows, but
@@ -1247,7 +1247,7 @@ def audit(base: str, db: Path | None = None, log=None) -> Audit:
              sorted((r["merchant"], r["amount"], r["next_expected"]) for r in rec["items"]),
              sorted((r["merchant"], r["amount"], r["next_expected"]) for r in bills_without(db, skip["bills"])))
     due = sorted((r["merchant"], r["amount"]) for r in due_items["spending"] if r["cadence"] in PERIODIC
-                 and f"{month}-01" <= r["next_expected"] <= end and not r["paid_this_month"])
+                 and f"{month}-01" <= r["next_expected"] <= end and not (r["paid_this_month"] or r["settled_on"]))
     A.eq("bills due = Recurring items expected this month, late ones too, and not paid", sorted((x["merchant"], x["amount"]) for x in p["bills_due"]), due)
 
     # --- investments ---
@@ -1634,7 +1634,7 @@ def check_bills_task21(A: Audit, S: "Site", ov: dict, bp: dict, rec: dict, dom: 
     month_end = f"{ov['month']}-31"
     for r in items:  # a slower bill counts in still due only in the month it's expected
         if r["cadence"] in PERIODIC and r["cadence"] != "monthly":
-            due_here = ov["month"] == today.isoformat()[:7] and f"{ov['month']}-01" <= r["next_expected"] <= month_end and not r["paid_this_month"]
+            due_here = ov["month"] == today.isoformat()[:7] and f"{ov['month']}-01" <= r["next_expected"] <= month_end and not (r["paid_this_month"] or r["settled_on"])
             A.eq(f"{r['merchant']} ({r['cadence']}): in this month's bills still due only when expected this month",
                  any(x["merchant"] == r["merchant"] for x in ov["pace"]["bills_due"]), due_here)
     if db:

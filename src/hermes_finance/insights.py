@@ -451,11 +451,12 @@ def _one_offs(conn: sqlite3.Connection, month: str, periodic_keys: set[str],
 
 def _bills_due(periodic: list[dict[str, Any]], month: str, today: date) -> list[dict[str, Any]]:
     """Recurring items expected this month and not seen this month (current month only). A late one stays due until it's
-    charged or the month ends."""
+    charged, at whatever amount (settled_on), or the month ends."""
     if month != month_of(today):
         return []
     end = date(*parse_month(month), days_in_month(month)).isoformat()
-    return [r for r in periodic if f"{month}-01" <= r["next_expected"] <= end and not r["paid_this_month"]]
+    return [r for r in periodic if f"{month}-01" <= r["next_expected"] <= end
+            and not r["paid_this_month"] and not r["settled_on"]]
 
 
 def bills_due_by_category(conn: sqlite3.Connection, month: str, today: date | None = None,
@@ -892,7 +893,7 @@ def _next_charge(last_date: date, cadence: str, step: int, charges: list[tuple[d
 def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str, cadence: str, amount: float,
           variable: bool, step: int, charges: list[tuple[date, float]], today: date, txns: Sequence[Any],
           usual: dict[str, Any] | None, source: str, logo: str | None, icon: str | None,
-          currency: str | None = None) -> dict[str, Any]:
+          currency: str | None = None, seen: Sequence[tuple[date, float]] = ()) -> dict[str, Any]:
     last_date, last_amount = charges[-1]
     nxt = _next_charge(last_date, cadence, step, charges)
     anchor = _month_anchor([d for d, _ in charges[-3:]]) if cadence in MONTH_STEPS else None
@@ -916,6 +917,7 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
         "days_until": until,
         "status": status,
         "paid_this_month": month_of(last_date) == month_of(today),
+        "settled_on": _settled_on(seen, last_date, nxt, cadence, today),  # the next one came at an unusual amount, or None
         "monthly_amount": _r(amount * PER_MONTH[cadence]),
         "variable": variable,                      # TASK-21: the amount changes each time; amount is an estimate
         "estimate": amount if variable else None,
@@ -927,6 +929,15 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
         "logo_url": logo,
         "icon_url": icon,
     }
+
+
+def _settled_on(seen: Sequence[tuple[date, float]], last_date: date, nxt: date, cadence: str, today: date) -> str | None:
+    """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100): a charge that fits
+    the billing cycle, from the cadence's shortest interval until the bill would be late (_status). One from before
+    `nxt` may be an extra with the bill still to come, so it counts only once that day has passed."""
+    lo, hi = CADENCE_RANGE[cadence]
+    return next((d.isoformat() for d, _ in seen if lo <= (d - last_date).days <= hi + LATE_AFTER_DAYS
+                 and (d >= nxt or today > nxt)), None)
 
 
 def _logo(txns: Sequence[Any]) -> tuple[str | None, str | None]:
@@ -1092,7 +1103,7 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
             amount=statistics.median(amounts[-ESTIMATE_CHARGES:]) if variable else amounts[-1], variable=variable,
             step=step, charges=core, today=today, txns=txns, source="detected", logo=logo, icon=icon,
             usual=(_season(_per_day(txns), today) or _season(core, today)) if variable else None,
-            currency=_display(conn)))
+            currency=_display(conn), seen=_per_day(txns)))
     for key, t in active.items():  # tracked, with no charge in the last 25 months (its anchor may still be there)
         if key not in done and (item := _tracked_item(conn, t, [], [key], today, section)):
             items.append(item)

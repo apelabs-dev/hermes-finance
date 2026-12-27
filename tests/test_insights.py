@@ -342,6 +342,65 @@ def test_a_late_bill_drops_out_on_the_1st_of_the_next_month(c, days, expected):
     assert insights.pace_projection(c, "2026-09", sep)["projection"] == 0.0
 
 
+@pytest.mark.parametrize("usual,cat,cap_amount,charged,left", [
+    (100, "Rent & Utilities", 200, 155, 45),          # a summer electricity bill, on its usual day or later
+    (2000, "Rent & Utilities", 3000, 2700, 300)])
+@pytest.mark.parametrize("day", [8, 10, 11, 17])
+def test_a_bill_charged_at_another_amount_is_not_still_due(c, usual, cat, cap_amount, charged, left, day):
+    cap(c, cat, cap_amount)
+    _monthly(c, "City Power", usual, ("2026-05-10", "2026-06-10", "2026-07-10"), cat)
+    tx(c, f"2026-08-{day:02d}", charged, "City Power", cat=cat)
+    for today in (date(2026, 8, max(day, 11)), date(2026, 8, 31)):
+        r = _rec(c, today)["City Power"]              # the detector still goes by the usual amount
+        assert (r["next_expected"], r["paid_this_month"], r["last_amount"]) == ("2026-08-10", False, usual)
+        assert r["settled_on"] == f"2026-08-{day:02d}"
+        b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+        assert (b["total_spend"], b["total_due"], b["left"], p["projection"]) == (charged, 0.0, left, charged)
+
+
+@pytest.mark.parametrize("extra", ["2026-07-24", "2026-08-03", "2026-08-25"])
+def test_an_extra_charge_off_the_cycle_does_not_settle_the_bill(c, extra):
+    """14, 24 and 46 days after the last bill: too early or too late to be the one expected on Aug 10."""
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, extra, 20, "City Power", cat="Rent & Utilities")
+    today = date(2026, 8, 26)
+    assert _rec(c, today)["City Power"]["settled_on"] is None
+    b = insights.budgets(c, "2026-08", today)
+    spent = 20.0 if extra.startswith("2026-08") else 0.0
+    assert (b["total_spend"], b["total_due"], b["left"]) == (spent, 100.0, 100.0 - spent)
+
+
+def test_a_charge_before_the_expected_day_settles_the_bill_only_after_it(c):
+    """$155 on Aug 8, the bill expected on Aug 10: it may be an extra, so the $100 stays due through Aug 10."""
+    cap(c, "Rent & Utilities", 300)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-08", 155, "City Power", cat="Rent & Utilities")
+    due = [insights.budgets(c, "2026-08", date(2026, 8, day))["total_due"] for day in (8, 10, 11, 31)]
+    assert due == [100.0, 100.0, 0.0, 0.0]
+    tx(c, "2026-08-10", 100, "City Power", cat="Rent & Utilities")        # the bill itself: paid, both spent
+    b = insights.budgets(c, "2026-08", date(2026, 8, 10))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (255.0, 0.0, 45.0)
+
+
+def test_a_changed_bill_settles_on_its_day(c):
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-10", 155, "City Power", cat="Rent & Utilities")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 10))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (155.0, 0.0, 45.0)
+
+
+def test_an_extra_charge_does_not_hide_the_bill_that_came_after_it(c):
+    """$20 on Aug 3, then the changed bill on Aug 11: the bill is settled, both are spent once."""
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-04-10", "2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-03", 20, "City Power", cat="Rent & Utilities")
+    tx(c, "2026-08-11", 155, "City Power", cat="Rent & Utilities")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 12))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (175.0, 0.0, 25.0)
+
+
 def test_no_caps(c):
     tx(c, "2026-09-03", 50, "Chipotle", cat="Eating Out")
     b = insights.budgets(c, "2026-09", TODAY)
