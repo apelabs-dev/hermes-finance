@@ -1016,9 +1016,9 @@ date has already passed.
 
 JSON: {today, next_days, until, count,
        items: [{merchant, key, kind: bill|subscription, category, amount, cadence, cadence_label, interval_days, charges,
-                last_date, last_amount, next_expected, anchor_day?, days_until, status, paid_this_month, monthly_amount, variable,
-                estimate, amount_label, usual: {low, high, source: charges|you} | null, source: detected|tracked,
-                last_account: {name, mask, institution} | null, outlier: higher|lower|null}],
+                last_date, last_amount, next_expected, anchor_day?, days_until, status, paid_this_month, settled_on,
+                monthly_amount, variable, estimate, amount_label, usual: {low, high, source: charges|you} | null,
+                source: detected|tracked, last_account: {name, mask, institution} | null, outlier: higher|lower|null}],
        recurring_count, monthly_totals: {bill, subscription}}
   cadence: weekly | biweekly | monthly | bimonthly | quarterly | semiannual | yearly (cadence_label: "every 2 months" ...).
   anchor_day (monthly or longer, only when the charges keep one day of the month): that day, e.g. 31; a short month clamps it.
@@ -1028,7 +1028,8 @@ JSON: {today, next_days, until, count,
   half its bottom (lower). monthly_amount: amount x how often it comes a month (every 2 months: 0.5).
   status: upcoming | due_soon (expected within 3 days, or already passed) | late (more than the schedule's longest
   interval + 5 days since the last charge: monthly 40, every 2 months 75). paid_this_month: its last charge was this
-  calendar month. Sorted by next_expected.
+  calendar month. settled_on: the day the expected bill came at an unusual amount, so it's no longer still due, or null.
+  Sorted by next_expected.
 
   finance bills track MERCHANT [--every 2m] [--varies | --same] [--usually 100-150]   (writes)
   finance bills untrack MERCHANT                                                      (writes)
