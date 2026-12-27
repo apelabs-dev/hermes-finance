@@ -277,6 +277,71 @@ def test_budgets_count_bills_still_due_in_capped_categories(c):
     assert insights.budgets(c, "2026-08", SEPT_26)["total_due"] == 0.0
 
 
+def _rent(c, *days):
+    """$2,000 of rent under a $2,100 cap, so $100 is free from the day the month's rent is known."""
+    cap(c, "Rent & Utilities", 2100)
+    _monthly(c, "Rent Co", 2000, days, "Rent & Utilities")
+
+
+@pytest.mark.parametrize("day,per_day", [(1, 3.33), (2, 3.45), (6, 4.0), (22, 11.11), (31, 100.0)])
+def test_a_late_bill_stays_due_until_the_end_of_its_month(c, day, per_day):
+    """Rent expected on Saturday, Aug 1 and not charged: 0, 1, 5, 21 and 30 days late, the same $100 is left."""
+    _rent(c, "2026-05-01", "2026-06-01", "2026-07-01")
+    today = date(2026, 8, day)
+    assert _rec(c, today)["Rent Co"]["next_expected"] == "2026-08-01"
+    b = insights.budgets(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], b["left"], b["per_day"]) == (0.0, 2000.0, 100.0, per_day)
+    assert [x["merchant"] for x in b["bills_due"]] == ["Rent Co"]          # once
+    [r] = b["categories"]
+    assert (r["due"], r["left"], r["status"]) == (2000.0, 100.0, "warn")   # 2,000 of 2,100 is 95%
+    [alert] = [a for a in insights.alerts(c, "2026-08", today) if a["kind"] == "cap"]
+    assert (alert["level"], alert["due"]) == ("warn", 2000.0)
+    p = insights.pace_projection(c, "2026-08", today)
+    assert (p["mtd"], p["bills_due_total"], p["projection"]) == (0.0, 2000.0, 2000.0)
+    assert insights.category_pace(c, "2026-08", today)["Rent & Utilities"] == 2000.0
+
+
+def test_a_late_bill_is_never_counted_twice(c):
+    """The bank posts the Aug 1 rent on Monday, Aug 3: due the day before, spent from then on, $100 left throughout."""
+    _rent(c, "2026-05-01", "2026-06-01", "2026-07-01")
+    seen = []
+    for day in (1, 2, 3, 31):
+        if day == 3:
+            tx(c, "2026-08-03", 2000, "Rent Co", cat="Rent & Utilities")
+        today = date(2026, 8, day)
+        b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+        seen.append((b["total_spend"], b["total_due"], b["left"], p["projection"]))
+    assert seen == [(0.0, 2000.0, 100.0, 2000.0), (0.0, 2000.0, 100.0, 2000.0),
+                    (2000.0, 0.0, 100.0, 2000.0), (2000.0, 0.0, 100.0, 2000.0)]
+
+
+def test_a_paid_bill_expected_again_in_the_same_month_is_not_due(c):
+    """Charged every 30 days, the last time on Aug 1: the next one is Aug 31, but August's is paid."""
+    _rent(c, "2026-06-02", "2026-07-02", "2026-08-01")
+    for day in (2, 31):
+        today = date(2026, 8, day)
+        r = _rec(c, today)["Rent Co"]
+        assert (r["next_expected"], r["paid_this_month"]) == ("2026-08-31", True)
+        b = insights.budgets(c, "2026-08", today)
+        assert (b["total_spend"], b["total_due"], b["left"]) == (2000.0, 0.0, 100.0)
+
+
+@pytest.mark.parametrize("days,expected", [
+    (("2026-05-01", "2026-06-01", "2026-07-01"), "2026-08-01"),   # the first day of its month
+    (("2026-05-10", "2026-06-10", "2026-07-10"), "2026-08-10"),
+    (("2026-05-31", "2026-06-30", "2026-07-31"), "2026-08-31")])  # the last
+def test_a_late_bill_drops_out_on_the_1st_of_the_next_month(c, days, expected):
+    _rent(c, *days)
+    aug, sep = date(2026, 8, 31), date(2026, 9, 1)
+    b = insights.budgets(c, "2026-08", aug)
+    assert (b["total_due"], b["left"]) == (2000.0, 100.0)
+    r = _rec(c, sep)["Rent Co"]                                   # still listed and unpaid, but not September's bill
+    assert (r["next_expected"], r["paid_this_month"]) == (expected, False)
+    b = insights.budgets(c, "2026-09", sep)
+    assert (b["total_due"], b["left"], b["bills_due"]) == (0.0, 2100.0, [])
+    assert insights.pace_projection(c, "2026-09", sep)["projection"] == 0.0
+
+
 def test_no_caps(c):
     tx(c, "2026-09-03", 50, "Chipotle", cat="Eating Out")
     b = insights.budgets(c, "2026-09", TODAY)

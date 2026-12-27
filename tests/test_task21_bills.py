@@ -340,6 +340,18 @@ def test_an_every_2_months_bill_counts_in_left_to_spend_only_in_its_month(c):
     assert (status["totals"]["due"], status["totals"]["left"]) == (125.0, 2875.0)
 
 
+def test_a_late_tracked_bill_stays_due_until_its_month_ends(c):
+    cap(c, "Rent & Utilities", 3000)
+    ladwp(c)                                                             # Aug 30: next ~Oct 29
+    track(c, every="2m", varies=True, usually=[100, 150])
+    days = [date(2026, 10, 29), date(2026, 10, 30), date(2026, 10, 31), date(2026, 11, 1)]
+    got = [insights.budgets(c, insights.month_of(d), d) for d in days]
+    assert [(b["total_due"], b["left"]) for b in got] == [(125.0, 2875.0)] * 3 + [(0.0, 3000.0)]
+    ladwp(c, "2026-10-31", 140.0)                                        # charged two days late: spent, no longer due
+    paid = insights.budgets(c, "2026-10", days[2])
+    assert (paid["total_spend"], paid["total_due"], paid["left"]) == (140.0, 0.0, 2860.0)
+
+
 def test_weekly_and_every_2_weeks_are_paced_not_due():
     assert insights.PERIODIC == ("monthly", "bimonthly", "quarterly", "semiannual", "yearly")
 

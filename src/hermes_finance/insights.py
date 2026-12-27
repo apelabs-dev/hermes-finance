@@ -337,9 +337,9 @@ def pace_projection(conn: sqlite3.Connection, month: str, today: date | None = N
     discretionary_mtd leaves out fixed spend AND one-time purchases (_one_offs): those count once, at their amount.
 
     Fixed spend (not extrapolated) = the FIXED_CATEGORIES plus this month's charges from the PERIODIC recurring
-    merchants (monthly, every 2 / 3 / 6 months, yearly). Bills still due = those recurring items expected from today to
-    the end of this month that haven't been seen this month (current month only), at their amount (a bill whose amount
-    changes: its estimate). An every-2-months bill is due only in the month it's expected.
+    merchants (monthly, every 2 / 3 / 6 months, yearly). Bills still due = those recurring items expected this
+    month that haven't been seen this month (current month only), late ones included, at their amount (a bill whose
+    amount changes: its estimate). An every-2-months bill is due only in the month it's expected.
     `rec`: recurring() over the accounts Spending counts, like everything else here.
     """
     today = _today(today)
@@ -450,11 +450,12 @@ def _one_offs(conn: sqlite3.Connection, month: str, periodic_keys: set[str],
 
 
 def _bills_due(periodic: list[dict[str, Any]], month: str, today: date) -> list[dict[str, Any]]:
-    """Recurring items expected from today to the end of the month and not seen this month (current month only)."""
+    """Recurring items expected this month and not seen this month (current month only). A late one stays due until it's
+    charged or the month ends."""
     if month != month_of(today):
         return []
     end = date(*parse_month(month), days_in_month(month)).isoformat()
-    return [r for r in periodic if today.isoformat() <= r["next_expected"] <= end and not r["paid_this_month"]]
+    return [r for r in periodic if f"{month}-01" <= r["next_expected"] <= end and not r["paid_this_month"]]
 
 
 def bills_due_by_category(conn: sqlite3.Connection, month: str, today: date | None = None,
