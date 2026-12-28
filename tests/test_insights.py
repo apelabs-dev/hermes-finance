@@ -580,9 +580,99 @@ def test_a_monthly_bill_does_not_settle_a_quarterly_one_with_the_same_descriptio
     assert (items["valley property"]["cadence"], items["valley property"]["settled_on"]) == ("quarterly", None)
 
 
-@pytest.mark.parametrize("described", ["ACH WITHDRAWAL", "ONLINE PAYMENT BILLMATRIX", "PAYPAL 4471QX", "ACH WITHDRAWAL 88121"])
+@pytest.mark.parametrize("day,amount", [
+    ("2026-08-20", 75), ("2026-08-20", 3), ("2026-06-20", 75), ("2026-07-10", 75), ("2026-08-20", 999)])
+@pytest.mark.parametrize("track", [False, True])
+def test_a_small_fee_with_the_same_description_leaves_the_bill_paid(c, day, amount, track):
+    tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")
+    tracked = [_tracked("monthly")] if track else []
+    (bill,) = insights.recurring(c, today=date(2026, 8, 31), tracked=tracked)["items"]
+    assert (bill["settled_on"], bill["amount"]) == ("2026-08-12", 2000.0)
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1050.0 - (amount if day[5:7] == "08" else 0))
+
+
+@pytest.mark.parametrize("paid,other", [
+    (2450, 1000),    # half of the $2,000 rent, though less than half of what came
+    (1200, 700)])    # more than half of what came, though less than half of the rent
+def test_a_charge_that_could_be_the_bill_is_not_a_small_fee(c, paid, other):
+    tx(c, "2026-08-20", other, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    due, _, _ = _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, paid, "RIVER GATE HOUSING")
+    assert due == 2000.0
+
+
+@pytest.mark.parametrize("day", ["2026-06-20", "2026-08-20"])
+def test_the_merchants_own_small_charge_leaves_the_bill_paid(c, day):
+    """June's rent came without the merchant, and a $100 parking charge with it."""
+    tx(c, day, 100, "Valley Property", name="VALLEY PROPERTY PARKING", cat="Rent & Utilities")
+    for month in "34":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    c.execute("UPDATE transactions SET merchant_name = NULL WHERE date = '2026-06-10'")
+    assert insights.budgets(c, "2026-08", date(2026, 8, 31))["total_due"] == 0.0
+
+
+@pytest.mark.parametrize("older", ["2025-02-10", "2025-10-10", "2026-01-10"])
+def test_a_payment_from_before_the_cadences_window_says_nothing(c, older):
+    """A monthly bill is found in its last 7 months: from Jan 31 on."""
+    tx(c, older, 2000, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    due = _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")[0]
+    assert due == 0.0
+
+
+def _tracked(cadence):
+    return {"merchant_key": "valley property", "merchant": "Valley Property", "cadence": cadence, "variable": 0,
+            "usual_low": None, "usual_high": None, "stopped_at": None, "anchor_date": "2026-06-10",
+            "anchor_amount": 2000.0, "anchor_transaction_id": "none"}
+
+
+@pytest.mark.parametrize("days,settled", [
+    (["2026-07-10"], "2026-08-12"),                  # July's rent also came without the merchant
+    (["2026-07-10", "2026-07-24"], None),            # and so did something else
+    (["2026-06-24", "2026-07-24"], None)])           # another monthly bill
+def test_a_tracked_bill_is_measured_by_its_own_cadence(c, days, settled):
+    """Tracked from its first charge, so its two charges alone are not yet a bill that is found by itself."""
+    for day in ("2026-05-10", "2026-06-10"):
+        tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day in days:
+        tx(c, day, 2200, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    tx(c, "2026-08-12", 2450, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = insights.recurring(c, today=date(2026, 8, 31), tracked=[_tracked("monthly")])["items"]
+    assert {i["key"]: i["settled_on"] for i in items}["valley property"] == settled
+
+
+def test_two_charges_in_one_month_are_not_both_the_bill(c):
+    for month in "23456":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day, amount in (("2026-07-10", 1850), ("2026-07-24", 1850), ("2026-08-12", 2450)):
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = {i["key"]: i for i in insights.recurring(c, today=date(2026, 8, 5))["items"]}
+    assert items["valley property"]["settled_on"] is None
+
+
+def test_a_monthly_bill_does_not_settle_a_tracked_quarterly_one(c):
+    for day in ("2025-12-10", "2026-03-10", "2026-06-10"):
+        tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day in ("2026-07-12", "2026-08-12", "2026-09-12"):
+        tx(c, day, 1800, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = insights.recurring(c, today=date(2026, 9, 30), tracked=[_tracked("quarterly")])["items"]
+    assert {i["key"]: i["settled_on"] for i in items}["valley property"] is None
+
+
+@pytest.mark.parametrize("described", [
+    "ACH WITHDRAWAL", "ONLINE PAYMENT BILLMATRIX", "PAYPAL 4471QX", "ACH WITHDRAWAL 88121", "ACH WITHDRAWAL AUTHORIZED",
+    "PREAUTHORIZED DEBIT", "DEBIT CARD PURCHASE", "POS PURCHASE", "PAYPAL INST XFER", "CHECKCARD PURCHASE",
+    "EXTERNAL TRANSFER", "ONLINE BANKING PAYMENT", "BILL PAY SERVICE", "INSTANT TRANSACTION", "WIRE TRANSFER SENT"])
 def test_a_description_that_says_only_how_it_was_paid_is_nobodys(c, described):
     assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, described) == (2000.0, -950.0, 4450.0)
+
+
+@pytest.mark.parametrize("described", [
+    "ACH WITHDRAWAL AUTHORIZED RIVERSIDE", "PREAUTHORIZED DEBIT RENT", "DEBIT CARD PURCHASE RIVERSIDE",
+    "PAYPAL INST XFER RIVERSIDE"])
+def test_a_way_of_paying_and_what_it_was_for_is_the_bill(c, described):
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, described) == (0.0, 1050.0, 2450.0)
 
 
 def test_a_bill_taken_off_the_list_does_not_settle_another(c):

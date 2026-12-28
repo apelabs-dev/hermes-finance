@@ -23,7 +23,7 @@ import sqlite3
 import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from . import alpaca, groupbudget, rollover, visibility
 from .money import SYMBOLS, code as currency_code, money
@@ -713,11 +713,12 @@ def _merge_renames(groups: dict[str, list[sqlite3.Row]]) -> list[tuple[list[str]
 
 
 def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]], today: date,
-                      own: Iterable[int] = ()) -> dict[int, list[sqlite3.Row]]:
+                      own: Mapping[int, str | None]) -> dict[int, list[sqlite3.Row]]:
     """The charges the bank sent without a merchant, by the bill (its place in `bills`) they may be a payment of: the one
     merchant whose charges came with exactly this description. Nobody's is a description that two merchants had, that
-    says only how it was paid (_says_what_for), that is a bill tracked by hand (its place is in `own`), or whose other
-    charges don't fill gaps in the merchant's (_fills_gaps). Only _settled_on asks for them: they change no cadence."""
+    says only how it was paid (_says_what_for), that is a bill tracked by hand (its place is in `own`, with its cadence,
+    None once stopped), or whose other charges don't fill gaps in the merchant's (_fills_gaps). Only _settled_on asks for
+    them: they change no cadence."""
     owners: dict[str, set[int]] = defaultdict(set)
     for i, (_, rows) in enumerate(bills):
         for r in rows:
@@ -732,19 +733,33 @@ def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]], toda
             if r["merchant_name"] or len(owner) != 1 or i in owner or not _says_what_for(r["name"]):
                 continue
             bill = next(iter(owner))
-            if _fills_gaps([o for o in rows if o["date"] != r["date"]], r, bills[bill][1], today):
+            if _fills_gaps([o for o in rows if o["date"] != r["date"]], r, bills[bill][1], today, own.get(bill)):
                 out[bill].append(r)
     return out
 
 
-def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], today: date) -> bool:
-    """Whether the other charges with a description look like payments of the bill too: none in a month when the bill or
-    `charge` came, and the bill keeps its cadence with all of them. Otherwise they are something else, often another bill."""
+def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], today: date,
+                tracked: str | None) -> bool:
+    """Whether the other charges with a description look like payments of the bill too: none in a month when the bill,
+    `charge` or another of them came, and the bill keeps its cadence (`tracked`: the one set by hand) with all of them. Otherwise they are
+    something else, often another bill. A charge under OUTLIER_LOW of both `charge` and the bill's usual amount with that
+    description is a fee, and one from before the cadence's window is history: neither says anything."""
+    alone = None if tracked else _detected(bill, today)
+    cadence = tracked or (alone and alone[2])
+    since = _shift_months(today, -LOOKBACK_MONTHS[cadence]).isoformat() if cadence else ""
+    said = merchant_key(None, charge["name"])
+    usual = statistics.median(t["spend"] for t in bill if merchant_key(None, t["name"]) == said)
+    floor = OUTLIER_LOW * min(charge["spend"], usual)
+    others = [o for o in others if o["spend"] >= floor and o["date"] >= since]
     if not others:
         return True
-    if {o["date"][:7] for o in others} & {t["date"][:7] for t in (*bill, charge)}:
+    months = [day[:7] for day in {o["date"] for o in others}]
+    if len(set(months)) < len(months) or {t["date"][:7] for t in (*bill, charge) if t["spend"] >= floor}.intersection(months):
         return False
-    alone, both = _detected(bill, today), _detected(sorted((*bill, *others), key=lambda t: t["date"]), today)
+    together = sorted((*bill, *others), key=lambda t: t["date"])
+    if tracked:
+        return _regular(_per_day(t for t in together if t["spend"] >= floor and t["date"] >= since), tracked)
+    both = _detected(together, today)
     if alone is None or both is None or alone[2] != both[2]:
         return False
     return {o["date"] for o in others} <= {d.isoformat() for d, _ in both[4]}  # not left out for their amounts
@@ -988,10 +1003,14 @@ def _label(*names: str | None) -> set[str]:
     return {w for w in words - MONTH_WORDS - PAYMENT_WORDS if len(w) >= 3 and not re.fullmatch(r"(19|20)\d\d", w)}
 
 
-# On their own they say how a payment was sent, not what for: bank words and companies that collect for many others.
+# On their own they say how a payment was sent, not what for: bank words and companies that collect for many others. Used
+# only for a charge without a merchant; "purchase" still tells two of one merchant's charges apart.
 CARRIER_WORDS = frozenset(
     "withdrawal withdrawl transfer draft check echeck electronic bank account monthly billmatrix paymentus speedpay doxo "
-    "kubra checkfree invoicecloud paynearme payclix paypal venmo zelle stripe square cashapp".split())
+    "kubra checkfree invoicecloud paynearme payclix paypal venmo zelle stripe square cashapp "
+    "authorized authorised authorization preauthorized preauthorised preauthorization preauth purchase checkcard inst "
+    "instant xfer trnsfr transaction external internal banking service sent from processed scheduled wire checking "
+    "savings visa mastercard".split())
 
 
 def _says_what_for(name: str | None) -> bool:
@@ -1203,7 +1222,8 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
     bills = _merge_renames(groups)  # a merchant the bank renamed stays one item, under its latest name
     for _, txns in bills:
         txns.sort(key=lambda t: t["date"])
-    marked = {i for i, (keys, _) in enumerate(bills) if stopped.union(active).intersection(keys)}
+    marked = {i: next((active[k]["cadence"] for k in reversed(keys) if k in active), None)
+              for i, (keys, _) in enumerate(bills) if stopped.union(active).intersection(keys)}
     detected = {i: found for i, (_, txns) in enumerate(bills) if i not in marked and (found := _detected(txns, today))}
     unnamed = _unnamed_payments(bills, today, marked)
     for i, (keys, txns) in enumerate(bills):
