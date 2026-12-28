@@ -621,6 +621,73 @@ def test_a_payment_from_before_the_cadences_window_says_nothing(c, older):
     assert due == 0.0
 
 
+def _rent_and_another(c, rent, rent_days, others, paid):
+    """Valley Property's rent, and `others` and `paid` that came with its description and no merchant."""
+    for day in rent_days:
+        tx(c, day, rent, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day, amount in (*others, paid):
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+
+
+def _settled(c, today, tracked=()):
+    items = insights.recurring(c, today=today, tracked=list(tracked))["items"]
+    return {i["key"]: i["settled_on"] for i in items}["valley property"]
+
+
+RENT_DAYS = [f"2025-{m:02}-10" for m in range(8, 13)] + [f"2026-{m:02}-10" for m in range(1, 8)]
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("rent_days,year_ago,paid,settled", [
+    (RENT_DAYS, ("2025-08-08", 1800), 1800, None),                 # both came last August
+    (RENT_DAYS, ("2025-08-08", 1650), 1800, None),
+    (RENT_DAYS[2:], ("2025-08-08", 1800), 1800, None),             # the rent started later, and 1,800 is not the rent
+    (RENT_DAYS, ("2025-10-24", 1800), 1800, "2026-08-08"),         # no year between them
+    (RENT_DAYS[1:], ("2025-08-08", 2000), 1800, "2026-08-08"),     # last August's rent, without its merchant
+    (RENT_DAYS[1:], ("2025-08-08", 2000), 2000, "2026-08-08")])    # both Augusts' rent, without their merchant
+def test_a_yearly_bill_with_the_same_description_does_not_settle_the_rent(c, rent_days, year_ago, paid, settled, track):
+    _rent_and_another(c, 2000, rent_days, [year_ago], ("2026-08-08", paid))
+    assert _settled(c, date(2026, 8, 12), [_tracked("monthly")] if track else []) == settled
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("others,settled", [
+    ([(f"2026-0{m}-07", 90) for m in range(1, 8)], None),                            # its $225 peak in August
+    ([("2026-06-07", 90), ("2026-07-07", 90)], None),
+    ([("2026-06-07", 90), ("2026-06-19", 3), ("2026-07-07", 90)], None),             # and a fee between them
+    ([(f"2026-0{m}-07", 90) for m in range(1, 9)], "2026-08-08"),                    # August's $90 came as well
+    ([("2026-07-07", 90)], "2026-08-08"),                                            # one fee
+    ([("2026-06-24", 90), ("2026-07-08", 90)], "2026-08-08"),                        # two weeks, then a month
+    ([("2026-05-28", 90), ("2026-07-07", 90)], "2026-08-08")])                       # two at odd times
+def test_a_seasonal_bill_with_the_same_description_does_not_settle_the_rent(c, others, settled, track):
+    _rent_and_another(c, 450, RENT_DAYS, others, ("2026-08-08", 225))
+    assert _settled(c, date(2026, 8, 12), [_tracked("monthly")] if track else []) == settled
+
+
+def test_monthly_payments_with_the_same_description_do_not_settle_a_new_weekly_bill(c):
+    monthly = [(f"2026-0{m}-10", 100) for m in range(3, 7)]
+    _rent_and_another(c, 100, ["2026-07-14", "2026-07-21", "2026-07-28"], monthly, ("2026-08-08", 155))
+    assert _settled(c, date(2026, 8, 9)) is None
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("days,settled", [
+    (["2026-07-12", "2026-08-12"], None),     # a new monthly bill, against two years of quarterly ones
+    (["2026-08-12"], None),
+    (["2026-07-12"], None),
+    ([], "2026-09-12")])
+def test_a_new_monthly_bill_does_not_settle_a_quarterly_one_with_a_long_history(c, days, settled, track):
+    quarterly = [f"{y}-{m}-10" for y in (2024, 2025) for m in ("03", "06", "09", "12")] + ["2026-03-10", "2026-06-10"]
+    _rent_and_another(c, 2000, quarterly, [(d, 1800) for d in days], ("2026-09-12", 1800))
+    assert _settled(c, date(2026, 9, 14), [_tracked("quarterly")] if track else []) == settled
+
+
+@pytest.mark.parametrize("track", [False, True])
+def test_a_rent_paid_late_one_month_and_on_time_the_next_is_still_the_rent(c, track):
+    _rent_and_another(c, 2000, RENT_DAYS[:-1], [("2026-07-25", 2000)], ("2026-08-05", 2450))
+    assert _settled(c, date(2026, 8, 6), [_tracked("monthly")] if track else []) == "2026-07-25"
+
+
 def _tracked(cadence):
     return {"merchant_key": "valley property", "merchant": "Valley Property", "cadence": cadence, "variable": 0,
             "usual_low": None, "usual_high": None, "stopped_at": None, "anchor_date": "2026-06-10",

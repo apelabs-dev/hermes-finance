@@ -741,20 +741,26 @@ def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]], toda
 def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], today: date,
                 tracked: str | None) -> bool:
     """Whether the other charges with a description look like payments of the bill too: none in a month when the bill,
-    `charge` or another of them came, and the bill keeps its cadence (`tracked`: the one set by hand) with all of them. Otherwise they are
-    something else, often another bill. A charge under OUTLIER_LOW of both `charge` and the bill's usual amount with that
-    description is a fee, and one from before the cadence's window is history: neither says anything."""
+    `charge` or another of them came, and the bill keeps its cadence (`tracked`: the one set by hand) with all of them.
+    Otherwise they are something else, often another bill. A charge under OUTLIER_LOW of both `charge` and the bill's
+    usual amount with that description is a fee, and one from before the cadence's window is history: neither says
+    anything, unless `charge` is the next payment of theirs (_continues_another)."""
     alone = None if tracked else _detected(bill, today)
     cadence = tracked or (alone and alone[2])
     since = _shift_months(today, -LOOKBACK_MONTHS[cadence]).isoformat() if cadence else ""
     said = merchant_key(None, charge["name"])
     usual = statistics.median(t["spend"] for t in bill if merchant_key(None, t["name"]) == said)
     floor = OUTLIER_LOW * min(charge["spend"], usual)
+    if _continues_another(others, charge, bill, floor, since, usual):
+        return False
     others = [o for o in others if o["spend"] >= floor and o["date"] >= since]
     if not others:
         return True
     months = [day[:7] for day in {o["date"] for o in others}]
     if len(set(months)) < len(months) or {t["date"][:7] for t in (*bill, charge) if t["spend"] >= floor}.intersection(months):
+        return False
+    if cadence and _too_soon({t["date"] for t in bill if t["spend"] >= floor},
+                             {charge["date"], *(o["date"] for o in others)}, cadence):
         return False
     together = sorted((*bill, *others), key=lambda t: t["date"])
     if tracked:
@@ -763,6 +769,42 @@ def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequen
     if alone is None or both is None or alone[2] != both[2]:
         return False
     return {o["date"] for o in others} <= {d.isoformat() for d, _ in both[4]}  # not left out for their amounts
+
+
+def _days_between(earlier: str, later: str) -> int:
+    return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
+
+
+def _continues_another(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], floor: float,
+                       since: str, usual: float) -> bool:
+    """Whether `charge` is the next payment of something else with its description, by the charges _fills_gaps leaves
+    out. Small ones: two of them and `charge` come on one cadence, and no small one came in its month (a seasonal bill
+    at its peak). Older ones: a payment a year before, in a month when the bill came too or at the same amount, which
+    isn't the bill's usual one (a yearly bill)."""
+    small = sorted({o["date"] for o in others if o["spend"] < floor and o["date"] < charge["date"]})
+    if not any(o["spend"] < floor and o["date"][:7] == charge["date"][:7] for o in others):
+        for i, second in enumerate(small):
+            cadence = _cadence(_days_between(second, charge["date"]))
+            if cadence and any(_cadence(_days_between(first, second)) == cadence for first in small[:i]):
+                return True
+
+    def same(a: float, b: float) -> bool:
+        return abs(a - b) <= RENAME_AMOUNT_BAND * b
+
+    lo, hi = CADENCE_RANGE["yearly"]
+    months = {t["date"][:7] for t in bill if t["spend"] >= floor}
+    return any(o["spend"] >= floor and o["date"] < since and lo <= _days_between(o["date"], charge["date"]) <= hi
+               and (o["date"][:7] in months or (same(o["spend"], charge["spend"]) and not same(charge["spend"], usual)))
+               for o in others)
+
+
+def _too_soon(own: set[str], borrowed: set[str], cadence: str) -> bool:
+    """Whether a borrowed charge comes sooner after the one before it, or before the one after it, than the bill's cycle
+    allows. A cycle up to a month is left to the calendar months: rent paid late one month may be on time the next."""
+    if cadence in ("weekly", "biweekly", "monthly"):
+        return False
+    days = sorted(own | borrowed)
+    return any(_days_between(a, b) < CADENCE_RANGE[cadence][0] for a, b in zip(days, days[1:]) if {a, b} & borrowed)
 
 
 def _cadence(interval: float) -> str | None:
