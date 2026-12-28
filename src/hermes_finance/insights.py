@@ -712,6 +712,26 @@ def _merge_renames(groups: dict[str, list[sqlite3.Row]]) -> list[tuple[list[str]
     return [(ch["keys"], ch["rows"]) for ch in chains]
 
 
+def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]],
+                      tracked: Iterable[str] = ()) -> dict[int, list[sqlite3.Row]]:
+    """The charges the bank sent without a merchant, by the bill (its place in `bills`) they may be a payment of: the one
+    merchant whose charges came with exactly this description. A description that two merchants had, that says nothing
+    (_label), or that has a tracked bill of its own is nobody's. Only _settled_on asks for them: they change no cadence."""
+    owners: dict[str, set[int]] = defaultdict(set)
+    for i, (_, rows) in enumerate(bills):
+        for r in rows:
+            if r["merchant_name"]:
+                owners[merchant_key(None, r["name"])].add(i)
+    out: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for i, (keys, rows) in enumerate(bills):
+        for r in rows:
+            owner = owners.get(merchant_key(None, r["name"]), set())
+            if (not r["merchant_name"] and len(owner) == 1 and i not in owner and _label(r["name"])
+                    and not set(keys) & set(tracked)):
+                out[next(iter(owner))].append(r)
+    return out
+
+
 def _cadence(interval: float) -> str | None:
     return next((label for label, lo, hi in CADENCES if lo <= interval <= hi), None)
 
@@ -893,7 +913,7 @@ def _next_charge(last_date: date, cadence: str, step: int, charges: list[tuple[d
 def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str, cadence: str, amount: float,
           variable: bool, step: int, charges: list[tuple[date, float]], today: date, txns: Sequence[Any],
           usual: dict[str, Any] | None, source: str, logo: str | None, icon: str | None,
-          currency: str | None = None) -> dict[str, Any]:
+          currency: str | None = None, unnamed: Sequence[Any] = ()) -> dict[str, Any]:
     last_date, last_amount = charges[-1]
     nxt = _next_charge(last_date, cadence, step, charges)
     anchor = _month_anchor([d for d, _ in charges[-3:]]) if cadence in MONTH_STEPS else None
@@ -917,7 +937,7 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
         "days_until": until,
         "status": status,
         "paid_this_month": month_of(last_date) == month_of(today),
-        "settled_on": _settled_on(txns, charges, amount, nxt, cadence, today),  # the next one came at an unusual amount, or None
+        "settled_on": _settled_on(txns, charges, amount, nxt, cadence, today, unnamed),  # the next one came at an unusual amount, or None
         "monthly_amount": _r(amount * PER_MONTH[cadence]),
         "variable": variable,                      # TASK-21: the amount changes each time; amount is an estimate
         "estimate": amount if variable else None,
@@ -955,7 +975,7 @@ def _codes(label: set[str]) -> set[str]:
 
 
 def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amount: float, nxt: date, cadence: str,
-                today: date) -> str | None:
+                today: date, unnamed: Sequence[Any] = ()) -> str | None:
     """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100), however late. It has
     to look like the bill, not be in a category that is never recurring, and be at least OUTLIER_LOW of the usual amount.
     It comes no sooner than the cadence's shortest interval; one from before `nxt` may be an extra with the bill still to
@@ -964,7 +984,9 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
     It looks like the bill with every word and code that all of the bill's own charges have, and no word that none of
     them has: "Parking" isn't "Rent and Parking", "Unit West9" isn't "Unit East4". A code that changes from charge to
     charge says nothing. A charge that names only the merchant, and not what it is for, is the bill when it is the whole
-    usual amount or more."""
+    usual amount or more.
+
+    `unnamed`: charges without a merchant that may be this bill's (_unnamed_payments)."""
     last_date = charges[-1][0]
     core = {d.isoformat() for d, _ in charges}
     bill: dict[str, Any] = {}  # each day's largest charge: a small one that day may be something else
@@ -975,19 +997,23 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
         return None
     labels = [_label(t["merchant_name"], t["name"]) for t in bill.values()]
     always, known = set.intersection(*labels), set.union(*labels)
-    # `txns` share one merchant_key, so a charge the bank sent without its merchant is this merchant's too.
-    merchant = next((t["merchant_name"] for t in bill.values() if t["merchant_name"]), None)
+    # Whose a charge without a merchant is: the merchant with that name, or whose charges had that description. A
+    # renamed merchant has several names in `txns`.
+    named = [t for t in txns if t["merchant_name"]]
+    whose = {merchant_key(None, t["name"]): t["merchant_name"] for t in named}
+    whose |= {merchant_key(t["merchant_name"], None): t["merchant_name"] for t in named}
 
     def alike(t: Any) -> bool:
-        label = _label(t["merchant_name"], t["name"])
+        merchant = t["merchant_name"] or whose.get(merchant_key(None, t["name"]))
+        label = _label(merchant, t["name"])
         if t["category"] in RECURRING_EXCLUDED or label - _codes(label) - known:
             return False
         if always <= label:
             return True
         said = label if _codes(always) else label - _codes(label)
-        return t["spend"] >= amount and said <= _label(t["merchant_name"] or merchant)
+        return t["spend"] >= amount and said <= _label(merchant)
 
-    return next((d.isoformat() for d, paid in _per_day(t for t in txns if alike(t))
+    return next((d.isoformat() for d, paid in _per_day(t for t in (*txns, *unnamed) if alike(t))
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
                  and (d >= nxt or today > nxt)), None)
 
@@ -1033,7 +1059,7 @@ def start_counts(conn: sqlite3.Connection, t: dict[str, Any], keys: Iterable[str
 
 
 def _tracked_item(conn: sqlite3.Connection, t: dict[str, Any], txns: list[Any], keys: list[str],
-                  today: date, section: str = "bills") -> dict[str, Any] | None:
+                  today: date, section: str = "bills", unnamed: Sequence[Any] = ()) -> dict[str, Any] | None:
     """A bill tracked by hand: every charge from its merchant (any account) in its cadence's window, and the charge it
     started from. Next = the last charge + the median interval (when it fits the cadence) or the cadence's nominal days.
     Amount: the last charge; changing each time, the median of the last 3, or while there are fewer than 3 charges and
@@ -1074,7 +1100,7 @@ def _tracked_item(conn: sqlite3.Connection, t: dict[str, Any], txns: list[Any], 
     return _item(merchant=merchant, key=t["merchant_key"],
                  keys=keys, kind=kind, category=last["category"] if last else "Other", cadence=cadence, amount=amount,
                  variable=variable, step=step, charges=charges, today=today, txns=txns, usual=usual, source="tracked",
-                 logo=logo, icon=icon, currency=_display(conn) if conn is not None else None)
+                 logo=logo, icon=icon, currency=_display(conn) if conn is not None else None, unnamed=unnamed)
 
 
 _REC_SELECT = """SELECT v.transaction_id, v.date, v.name, v.merchant_name, v.spend, v.category, v.is_income, v.is_transfer,
@@ -1124,11 +1150,13 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
 
     items = []
     done: set[str] = set()
-    for keys, txns in _merge_renames(groups):  # a merchant the bank renamed stays one item, under its latest name
+    bills = _merge_renames(groups)
+    unnamed = _unnamed_payments(bills, active)
+    for i, (keys, txns) in enumerate(bills):  # a merchant the bank renamed stays one item, under its latest name
         txns.sort(key=lambda t: t["date"])
         mine = [k for k in keys if k in active]
         if mine:
-            if item := _tracked_item(conn, active[mine[-1]], txns, keys, today, section):
+            if item := _tracked_item(conn, active[mine[-1]], txns, keys, today, section, unnamed.get(i, ())):
                 items.append(item)
             done.update(mine)
             continue
@@ -1155,7 +1183,7 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
             amount=statistics.median(amounts[-ESTIMATE_CHARGES:]) if variable else amounts[-1], variable=variable,
             step=step, charges=core, today=today, txns=txns, source="detected", logo=logo, icon=icon,
             usual=(_season(_per_day(txns), today) or _season(core, today)) if variable else None,
-            currency=_display(conn)))
+            currency=_display(conn), unnamed=unnamed.get(i, ())))
     for key, t in active.items():  # tracked, with no charge in the last 25 months (its anchor may still be there)
         if key not in done and (item := _tracked_item(conn, t, [], [key], today, section)):
             items.append(item)
