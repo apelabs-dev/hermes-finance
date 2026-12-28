@@ -947,7 +947,7 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
                 today: date) -> str | None:
     """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100), however late. It has
     to look like the bill: every word that all of the bill's own charges have, no word that none of them has ("Parking"
-    isn't "Rent and Parking", nor "Rent"), not in a category that is never recurring unless the bill is, and at least
+    isn't "Rent and Parking", nor "Rent"), not in a category that is never recurring, and at least
     OUTLIER_LOW of the usual amount. It comes no sooner than the cadence's shortest interval; one from before `nxt` may
     be an extra with the bill still to come, so it counts only once that day has passed."""
     last_date = charges[-1][0]
@@ -960,8 +960,7 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
         return None
     labels = [_label(t) for t in bill.values()]
     always, known = set.intersection(*labels), set.union(*labels)
-    never = RECURRING_EXCLUDED - {t["category"] for t in bill.values()}
-    alike = (t for t in txns if always <= _label(t) <= known and t["category"] not in never)
+    alike = (t for t in txns if always <= _label(t) <= known and t["category"] not in RECURRING_EXCLUDED)
     return next((d.isoformat() for d, paid in _per_day(alike)
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
                  and (d >= nxt or today > nxt)), None)
