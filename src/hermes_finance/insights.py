@@ -713,22 +713,28 @@ def _merge_renames(groups: dict[str, list[sqlite3.Row]]) -> list[tuple[list[str]
 
 
 def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]],
-                      tracked: Iterable[str] = ()) -> dict[int, list[sqlite3.Row]]:
+                      own: Iterable[int] = ()) -> dict[int, list[sqlite3.Row]]:
     """The charges the bank sent without a merchant, by the bill (its place in `bills`) they may be a payment of: the one
-    merchant whose charges came with exactly this description. A description that two merchants had, that says nothing
-    (_label), or that has a tracked bill of its own is nobody's. Only _settled_on asks for them: they change no cadence."""
+    merchant whose charges came with exactly this description. Nobody's is a description that two merchants had, that
+    says only how it was paid (_says_what_for), that is a bill of its own (its place is in `own`), or that also came in
+    a month when the merchant was charged. Only _settled_on asks for them: they change no cadence."""
     owners: dict[str, set[int]] = defaultdict(set)
     for i, (_, rows) in enumerate(bills):
         for r in rows:
             if r["merchant_name"]:
                 owners[merchant_key(None, r["name"])].add(i)
     out: dict[int, list[sqlite3.Row]] = defaultdict(list)
-    for i, (keys, rows) in enumerate(bills):
+    for i, (_, rows) in enumerate(bills):
+        if i in own:
+            continue
         for r in rows:
             owner = owners.get(merchant_key(None, r["name"]), set())
-            if (not r["merchant_name"] and len(owner) == 1 and i not in owner and _label(r["name"])
-                    and not set(keys) & set(tracked)):
-                out[next(iter(owner))].append(r)
+            if r["merchant_name"] or len(owner) != 1 or i in owner or not _says_what_for(r["name"]):
+                continue
+            bill = next(iter(owner))
+            paid = {t["date"][:7] for t in bills[bill][1]}
+            if not any(o["date"][:7] in paid for o in rows if o["date"] != r["date"]):
+                out[bill].append(r)
     return out
 
 
@@ -970,6 +976,18 @@ def _label(*names: str | None) -> set[str]:
     return {w for w in words - MONTH_WORDS - PAYMENT_WORDS if len(w) >= 3 and not re.fullmatch(r"(19|20)\d\d", w)}
 
 
+# On their own they say how a payment was sent, not what for: bank words and companies that collect for many others.
+CARRIER_WORDS = frozenset(
+    "withdrawal withdrawl transfer draft check echeck electronic bank account monthly billmatrix paymentus speedpay doxo "
+    "kubra checkfree invoicecloud paynearme payclix paypal venmo zelle stripe square cashapp".split())
+
+
+def _says_what_for(name: str | None) -> bool:
+    """Whether a description without a merchant has a word besides codes and how it was paid."""
+    label = _label(name)
+    return bool(label - _codes(label) - CARRIER_WORDS)
+
+
 def _codes(label: set[str]) -> set[str]:
     return {w for w in label if not w.isalpha()}
 
@@ -1111,6 +1129,26 @@ _REC_SELECT = """SELECT v.transaction_id, v.date, v.name, v.merchant_name, v.spe
            ORDER BY v.date, v.transaction_id"""
 
 
+def _detected(txns: Sequence[Any],
+              today: date) -> tuple[str, str, str, int, list[tuple[date, float]], bool] | None:
+    """(merchant, kind, cadence, step in days, core charges, variable) if a merchant's charges, oldest first, are a bill
+    or subscription that is still running, else None."""
+    last = txns[-1]
+    merchant = (last["merchant_name"] or last["name"]).strip()
+    if (last["category"] in RECURRING_EXCLUDED or last["is_income"] or last["is_transfer"]
+            or TRANSFER_NAME_RE.search(merchant) or TRANSFER_NAME_RE.search(last["name"] or "")):
+        return None
+    kind = _kind(last["category"], last["pfc_detailed"], merchant)
+    found = _find(_per_day(txns), today, kind == "bill", is_utility(last["pfc_detailed"], merchant))
+    if not found:
+        return None
+    cadence, interval, core, variable = found
+    step = math.floor(interval + 0.5)  # half up: a 30.5-day median is 31 days
+    if (today - (core[-1][0] + timedelta(days=step))).days > step:  # missed a whole extra cycle: it stopped
+        return None
+    return merchant, kind, cadence, step, core, variable
+
+
 def recurring(conn: sqlite3.Connection, today: date | None = None,
               tracked: list[dict[str, Any]] | None = None, section: str = "bills") -> dict[str, Any]:
     """Detect recurring charges, and add the bills tracked by hand (TASK-21).
@@ -1150,32 +1188,24 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
 
     items = []
     done: set[str] = set()
-    bills = _merge_renames(groups)
-    unnamed = _unnamed_payments(bills, active)
-    for i, (keys, txns) in enumerate(bills):  # a merchant the bank renamed stays one item, under its latest name
+    bills = _merge_renames(groups)  # a merchant the bank renamed stays one item, under its latest name
+    for _, txns in bills:
         txns.sort(key=lambda t: t["date"])
+    marked = {i for i, (keys, _) in enumerate(bills) if stopped.union(active).intersection(keys)}
+    detected = {i: found for i, (_, txns) in enumerate(bills) if i not in marked and (found := _detected(txns, today))}
+    unnamed = _unnamed_payments(bills, marked | detected.keys())
+    for i, (keys, txns) in enumerate(bills):
         mine = [k for k in keys if k in active]
         if mine:
             if item := _tracked_item(conn, active[mine[-1]], txns, keys, today, section, unnamed.get(i, ())):
                 items.append(item)
             done.update(mine)
             continue
-        if stopped.intersection(keys):
+        if i not in detected:
             continue
         last = txns[-1]
         key = keys[-1]
-        merchant = (last["merchant_name"] or last["name"]).strip()
-        if (last["category"] in RECURRING_EXCLUDED or last["is_income"] or last["is_transfer"]
-                or TRANSFER_NAME_RE.search(merchant) or TRANSFER_NAME_RE.search(last["name"] or "")):
-            continue
-        kind = _kind(last["category"], last["pfc_detailed"], merchant)
-        found = _find(_per_day(txns), today, kind == "bill", is_utility(last["pfc_detailed"], merchant))
-        if not found:
-            continue
-        cadence, interval, core, variable = found
-        step = math.floor(interval + 0.5)  # half up: a 30.5-day median is 31 days
-        if (today - (core[-1][0] + timedelta(days=step))).days > step:  # missed a whole extra cycle: it stopped
-            continue
+        merchant, kind, cadence, step, core, variable = detected[i]
         amounts = [a for _, a in core]
         logo, icon = _logo(txns)
         items.append(_item(

@@ -537,6 +537,48 @@ def test_a_tracked_bill_and_a_payment_without_a_merchant(c, own, settled):
     assert {i["key"]: i["settled_on"] for i in items}["valley property"] == settled
 
 
+@pytest.mark.parametrize("described", ["ONLINE PAYMENT BILLMATRIX", "RIVER GATE HOUSING"])
+def test_another_bill_with_the_same_description_does_not_settle_this_one(c, described):
+    """$1,250 comes every month without a merchant. The $2,000 stays due: $625 over a $2,625 cap."""
+    for month in "567":
+        tx(c, f"2026-0{month}-10", 1250, None, name=described, cat="Rent & Utilities")
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 1250, described, cap_amount=2625) == (
+        2000.0, -625.0, 3250.0)
+
+
+@pytest.mark.parametrize("days", [
+    ["2026-07-12"],                  # not a bill yet, but July's rent was paid as well
+    ["2026-08-19", "2026-08-26"]])   # a weekly bill that began after the last rent
+def test_a_description_that_is_something_else_does_not_settle_the_bill(c, days):
+    for day in days:
+        tx(c, day, 1250, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    assert _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 1250, "RIVER GATE HOUSING")[0] == 2000.0
+
+
+def test_an_earlier_payment_of_the_bill_without_a_merchant_is_not_something_else(c):
+    """March and May to July came with the merchant, April without."""
+    for month in "34":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    c.execute("UPDATE transactions SET merchant_name = NULL WHERE date = '2026-04-10'")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1050.0)
+
+
+@pytest.mark.parametrize("described", ["ACH WITHDRAWAL", "ONLINE PAYMENT BILLMATRIX", "PAYPAL 4471QX", "ACH WITHDRAWAL 88121"])
+def test_a_description_that_says_only_how_it_was_paid_is_nobodys(c, described):
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, described) == (2000.0, -950.0, 4450.0)
+
+
+def test_a_bill_taken_off_the_list_does_not_settle_another(c):
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")
+    off = {"merchant_key": "river gate housing", "merchant": "River Gate Housing", "cadence": "monthly", "variable": 0,
+           "usual_low": None, "usual_high": None, "stopped_at": "2026-08-20", "anchor_date": "2026-08-12",
+           "anchor_amount": 2450.0, "anchor_transaction_id": "none"}
+    (bill,) = insights.recurring(c, today=date(2026, 8, 31), tracked=[off])["items"]
+    assert (bill["key"], bill["settled_on"]) == ("valley property", None)
+
+
 def test_a_renamed_bill_is_known_by_its_new_name_too(c):
     cap(c, "Rent & Utilities", 200)
     for day, merchant in (("2026-05-10", "Comcast"), ("2026-06-10", "Comcast"), ("2026-07-10", "Comcast Xfinity")):
