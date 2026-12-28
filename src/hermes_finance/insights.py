@@ -932,27 +932,37 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
 
 
 MONTH_WORDS = {m.casefold() for m in (*calendar.month_name, *calendar.month_abbr) if m}
+# How a payment was sent, next to NAME_STOPWORDS: it can change from one month to the next.
+CHANNEL_WORDS = frozenset("ref reference conf confirmation trace ppd ccd tel epay eft pmt pymt auto pay".split())
 
 
 def _label(t: Any) -> set[str]:
-    """The words the bank described a charge with, 3+ letters each: no dates, months or reference numbers."""
-    return set(re.findall(r"[^\W\d_]{3,}", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold())) - MONTH_WORDS
+    """The words that say what a charge is for, 3+ letters each: no codes with a digit in them (ZPX1849, 0803), months,
+    or words about how it was paid."""
+    words = re.findall(r"[^\W_]+", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold())
+    return {w for w in words if len(w) >= 3 and w.isalpha()} - MONTH_WORDS - NAME_STOPWORDS - CHANNEL_WORDS
 
 
 def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amount: float, nxt: date, cadence: str,
                 today: date) -> str | None:
     """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100), however late. It has
-    to look like the bill: no word in its description that the bill's own charges never had ("... Parking" next to the
-    rent), and at least OUTLIER_LOW of the usual amount. It comes no sooner than the cadence's shortest interval; one
-    from before `nxt` may be an extra with the bill still to come, so it counts only once that day has passed."""
+    to look like the bill: every word that all of the bill's own charges have, no word that none of them has ("Parking"
+    isn't "Rent and Parking", nor "Rent"), not in a category that is never recurring unless the bill is, and at least
+    OUTLIER_LOW of the usual amount. It comes no sooner than the cadence's shortest interval; one from before `nxt` may
+    be an extra with the bill still to come, so it counts only once that day has passed."""
     last_date = charges[-1][0]
     core = {d.isoformat() for d, _ in charges}
     bill: dict[str, Any] = {}  # each day's largest charge: a small one that day may be something else
     for t in txns:
         if t["date"] in core and (t["date"] not in bill or t["spend"] > bill[t["date"]]["spend"]):
             bill[t["date"]] = t
-    known = set().union(*map(_label, bill.values()))
-    return next((d.isoformat() for d, paid in _per_day(t for t in txns if _label(t) <= known)
+    if not bill:
+        return None
+    labels = [_label(t) for t in bill.values()]
+    always, known = set.intersection(*labels), set.union(*labels)
+    never = RECURRING_EXCLUDED - {t["category"] for t in bill.values()}
+    alike = (t for t in txns if always <= _label(t) <= known and t["category"] not in never)
+    return next((d.isoformat() for d, paid in _per_day(alike)
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
                  and (d >= nxt or today > nxt)), None)
 

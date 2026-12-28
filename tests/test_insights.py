@@ -423,9 +423,47 @@ def test_a_charge_sooner_than_the_shortest_month_is_not_the_bill(c, day, settled
     assert _rec(c, date(2026, 8, 12))["City Power"]["settled_on"] == settled
 
 
-def test_a_bill_described_in_fewer_words_is_still_the_bill(c):
-    _labelled_rent(c, ("2026-08-03", 2700, "VALLEY PROPERTY MGMT"))
-    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] == "2026-08-03"
+def _described(c, names, amount, *more, cat="Rent & Utilities"):
+    """The same bill on May, June and July 10, one description each, and what came after it."""
+    for day, name in zip(("2026-05-10", "2026-06-10", "2026-07-10"), names):
+        tx(c, day, amount, "City Power", name=name, cat=cat)
+    for day, paid, name, category in more:
+        tx(c, day, paid, "City Power", name=name, cat=category)
+    return _rec(c, date(2026, 8, 25))["City Power"]["settled_on"]
+
+
+@pytest.mark.parametrize("name", [
+    "CITY POWER REF ZPX1849",                # another reference: letters and digits
+    "CITY POWER ACH WEB PMT CONF 7QK22",     # paid another way
+    "CITY POWER AUG AUTOPAY PPD",
+    "CITY POWER"])
+def test_a_reference_or_another_way_to_pay_is_not_another_charge(c, name):
+    names = ("CITY POWER AUTOPAY REF KLM2201", "CITY POWER AUTOPAY REF BRT0417", "CITY POWER AUTOPAY REF WQS7730")
+    cap(c, "Rent & Utilities", 200)
+    assert _described(c, names, 100, ("2026-08-10", 155, name, "Rent & Utilities")) == "2026-08-10"
+    b, p = (f(c, "2026-08", date(2026, 8, 25)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (0.0, 45.0, 155.0)
+
+
+@pytest.mark.parametrize("name,settled", [
+    ("RENT AND PARKING AUG", "2026-08-10"),
+    ("PARKING", None), ("RENT", None), ("CITY POWER", None),   # part of what the bill always says
+    ("RENT AND PARKING STORAGE", None)])
+def test_part_of_the_description_is_not_the_bill(c, name, settled):
+    names = ("RENT AND PARKING MAY", "RENT AND PARKING JUN", "RENT AND PARKING JUL")
+    assert _described(c, names, 2000, ("2026-08-10", 1200, name, "Rent & Utilities")) == settled
+
+
+def test_a_word_only_some_of_its_charges_had_may_come_or_go(c):
+    names = ("RENT UNIT", "RENT", "RENT TOWER")
+    assert _described(c, names, 2000, ("2026-08-10", 1200, "RENT TOWER", "Rent & Utilities")) == "2026-08-10"
+
+
+@pytest.mark.parametrize("cat,settled", [("Electronics", None), ("Rent & Utilities", "2026-08-10")])
+def test_a_purchase_that_is_never_a_bill_does_not_settle_one(c, cat, settled):
+    """$125 at the shop of the company that sends the $200 internet bill, and a $20 service fee the same day."""
+    more = (("2026-08-10", 125, "CITY POWER", cat), ("2026-08-10", 20, "CITY POWER SERVICE FEE", "Rent & Utilities"))
+    assert _described(c, ("CITY POWER",) * 3, 200, *more) == settled
 
 
 def test_a_charge_before_the_expected_day_settles_the_bill_only_after_it(c):
