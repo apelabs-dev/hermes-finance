@@ -415,6 +415,19 @@ def test_parking_charged_with_the_rent_before_does_not_make_it_the_rent(c):
     assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] is None
 
 
+@pytest.mark.parametrize("day,settled", [("2026-07-24", None), ("2026-08-03", None), ("2026-08-04", "2026-08-04")])
+def test_a_charge_sooner_than_the_shortest_month_is_not_the_bill(c, day, settled):
+    """$60 that looks like the $100 bill, 14, 24 and 25 days after the last one."""
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, day, 60, "City Power", cat="Rent & Utilities")
+    assert _rec(c, date(2026, 8, 12))["City Power"]["settled_on"] == settled
+
+
+def test_a_bill_described_in_fewer_words_is_still_the_bill(c):
+    _labelled_rent(c, ("2026-08-03", 2700, "VALLEY PROPERTY MGMT"))
+    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] == "2026-08-03"
+
+
 def test_a_charge_before_the_expected_day_settles_the_bill_only_after_it(c):
     """$155 on Aug 8, the bill expected on Aug 10: it may be an extra, so the $100 stays due through Aug 10."""
     cap(c, "Rent & Utilities", 300)
