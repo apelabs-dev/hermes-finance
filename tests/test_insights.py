@@ -465,6 +465,19 @@ def test_a_bill_that_names_only_the_merchant_has_to_be_the_whole_amount(c, amoun
     assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] == settled
 
 
+@pytest.mark.parametrize("name,amount,due", [
+    ("VALLEY PROPERTY", 2700, 0.0), (" Valley Property ", 2700, 0.0),
+    ("VALLEY PROPERTY", 1200, 2000.0),            # less than the usual amount
+    ("VALLEY PROPERTY PARKING", 2700, 2000.0)])   # another name, so not this merchant's
+def test_a_payment_the_bank_sent_without_its_merchant(c, name, amount, due):
+    cap(c, "Rent & Utilities", 3500)
+    for month in "567":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    tx(c, "2026-08-12", amount, None, name=name, cat="Rent & Utilities")
+    b, p = (f(c, "2026-08", date(2026, 8, 31)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (due, 3500.0 - amount - due, amount + due)
+
+
 @pytest.mark.parametrize("amount", [125, 260])
 def test_a_purchase_is_not_the_service(c, amount):
     """In the same category, from the same merchant: the $200 bill stays due, below and above its amount."""

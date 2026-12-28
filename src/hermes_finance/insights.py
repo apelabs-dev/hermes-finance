@@ -975,6 +975,8 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
         return None
     labels = [_label(t["merchant_name"], t["name"]) for t in bill.values()]
     always, known = set.intersection(*labels), set.union(*labels)
+    # `txns` share one merchant_key, so a charge the bank sent without its merchant is this merchant's too.
+    merchant = next((t["merchant_name"] for t in bill.values() if t["merchant_name"]), None)
 
     def alike(t: Any) -> bool:
         label = _label(t["merchant_name"], t["name"])
@@ -983,7 +985,7 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
         if always <= label:
             return True
         said = label if _codes(always) else label - _codes(label)
-        return t["spend"] >= amount and said <= _label(t["merchant_name"])
+        return t["spend"] >= amount and said <= _label(t["merchant_name"] or merchant)
 
     return next((d.isoformat() for d, paid in _per_day(t for t in txns if alike(t))
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
