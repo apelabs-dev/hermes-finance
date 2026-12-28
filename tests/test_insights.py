@@ -593,6 +593,19 @@ def test_a_small_fee_with_the_same_description_leaves_the_bill_paid(c, day, amou
     assert (b["total_due"], b["left"]) == (0.0, 1050.0 - (amount if day[5:7] == "08" else 0))
 
 
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("paid", [2000, 2450])
+def test_a_regular_small_fee_with_the_same_description_leaves_the_bill_paid(c, paid, track):
+    """The bank takes $3 with each payment, on the day of August's too."""
+    for month in "678":
+        tx(c, f"2026-0{month}-12", 3, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, paid, "RIVER GATE HOUSING")
+    tracked = [_tracked("monthly")] if track else []
+    assert _settled(c, date(2026, 8, 31), tracked) == "2026-08-12"
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 3500.0 - paid - 3)
+
+
 @pytest.mark.parametrize("paid,other", [
     (2450, 1000),    # half of the $2,000 rent, though less than half of what came
     (1200, 700)])    # more than half of what came, though less than half of the rent
@@ -655,6 +668,8 @@ def test_a_yearly_bill_with_the_same_description_does_not_settle_the_rent(c, ren
     ([(f"2026-0{m}-07", 90) for m in range(1, 8)], None),                            # its $225 peak in August
     ([("2026-06-07", 90), ("2026-07-07", 90)], None),
     ([("2026-06-07", 90), ("2026-06-19", 3), ("2026-07-07", 90)], None),             # and a fee between them
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-19", 3)], None),             # and a fee in August
+    ([("2026-06-07", 3), ("2026-07-07", 3)], "2026-08-08"),                          # fees alone
     ([(f"2026-0{m}-07", 90) for m in range(1, 9)], "2026-08-08"),                    # August's $90 came as well
     ([("2026-07-07", 90)], "2026-08-08"),                                            # one fee
     ([("2026-06-24", 90), ("2026-07-08", 90)], "2026-08-08"),                        # two weeks, then a month

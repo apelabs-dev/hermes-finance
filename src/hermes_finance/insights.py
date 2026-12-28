@@ -775,14 +775,18 @@ def _days_between(earlier: str, later: str) -> int:
     return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
 
 
+SEASONAL_PEAK = 5  # a seasonal bill's highest charge is at most this many times one of its low ones
+
+
 def _continues_another(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], floor: float,
                        since: str, usual: float) -> bool:
     """Whether `charge` is the next payment of something else with its description, by the charges _fills_gaps leaves
-    out. Small ones: two of them and `charge` come on one cadence, and no small one came in its month (a seasonal bill
-    at its peak). Older ones: a payment a year before, in a month when the bill came too or at the same amount, which
-    isn't the bill's usual one (a yearly bill)."""
-    small = sorted({o["date"] for o in others if o["spend"] < floor and o["date"] < charge["date"]})
-    if not any(o["spend"] < floor and o["date"][:7] == charge["date"][:7] for o in others):
+    out. Small ones, if `charge` is at most SEASONAL_PEAK times as big: two of them and `charge` come on one cadence, and
+    none came in its month (a seasonal bill at its peak, not the fee on a payment). Older ones: a payment a year before,
+    in a month when the bill came too or at the same amount, which isn't the bill's usual one (a yearly bill)."""
+    near = [o for o in others if o["spend"] < floor and charge["spend"] <= SEASONAL_PEAK * o["spend"]]
+    small = sorted({o["date"] for o in near if o["date"] < charge["date"]})
+    if not any(o["date"][:7] == charge["date"][:7] for o in near):
         for i, second in enumerate(small):
             cadence = _cadence(_days_between(second, charge["date"]))
             if cadence and any(_cadence(_days_between(first, second)) == cadence for first in small[:i]):
