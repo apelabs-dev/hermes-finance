@@ -733,7 +733,7 @@ def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]], toda
             if r["merchant_name"] or len(owner) != 1 or i in owner or not _says_what_for(r["name"]):
                 continue
             bill = next(iter(owner))
-            if _fills_gaps([o for o in rows if o["date"] != r["date"]], r, bills[bill][1], today, own.get(bill)):
+            if _fills_gaps([o for o in rows if o is not r], r, bills[bill][1], today, own.get(bill)):
                 out[bill].append(r)
     return out
 
@@ -753,7 +753,7 @@ def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequen
     floor = OUTLIER_LOW * min(charge["spend"], usual)
     if _continues_another(others, charge, bill, floor, since, usual):
         return False
-    others = [o for o in others if o["spend"] >= floor and o["date"] >= since]
+    others = [o for o in others if o["date"] != charge["date"] and o["spend"] >= floor and o["date"] >= since]
     if not others:
         return True
     months = [day[:7] for day in {o["date"] for o in others}]
@@ -775,21 +775,24 @@ def _days_between(earlier: str, later: str) -> int:
     return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
 
 
-SEASONAL_PEAK = 5  # a seasonal bill's highest charge is at most this many times one of its low ones
+SEASONAL_PEAK = 20  # a seasonal bill's highest charge is at most this many times one of its low ones
 
 
 def _continues_another(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], floor: float,
                        since: str, usual: float) -> bool:
     """Whether `charge` is the next payment of something else with its description, by the charges _fills_gaps leaves
     out. Small ones, if `charge` is at most SEASONAL_PEAK times as big: two of them and `charge` come on one cadence, and
-    none came in its month (a seasonal bill at its peak, not the fee on a payment). Older ones: a payment a year before,
-    in a month when the bill came too or at the same amount, which isn't the bill's usual one (a yearly bill)."""
-    near = [o for o in others if o["spend"] < floor and charge["spend"] <= SEASONAL_PEAK * o["spend"]]
-    small = sorted({o["date"] for o in near if o["date"] < charge["date"]})
-    if not any(o["date"][:7] == charge["date"][:7] for o in near):
-        for i, second in enumerate(small):
-            cadence = _cadence(_days_between(second, charge["date"]))
-            if cadence and any(_cadence(_days_between(first, second)) == cadence for first in small[:i]):
+    no other charge like those two came in its month, that day included (a seasonal bill at its peak, not the fee on a
+    payment). Older ones: a payment a year before, in a month when the bill came too or at the same amount, which isn't
+    the bill's usual one (a yearly bill)."""
+    small = sorted((o["date"], o["spend"]) for o in others
+                   if o["spend"] < floor and o["date"] < charge["date"] and charge["spend"] <= SEASONAL_PEAK * o["spend"])
+    month = [o["spend"] for o in others if o["date"][:7] == charge["date"][:7]]
+    for i, (second, latest) in enumerate(small):
+        cadence = _cadence(_days_between(second, charge["date"]))
+        for first, earlier in small[:i]:
+            lo, hi = OUTLIER_LOW * min(earlier, latest), OUTLIER_HIGH * max(earlier, latest)
+            if cadence and _cadence(_days_between(first, second)) == cadence and not any(lo <= m <= hi for m in month):
                 return True
 
     def same(a: float, b: float) -> bool:

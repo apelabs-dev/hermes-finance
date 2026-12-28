@@ -606,6 +606,19 @@ def test_a_regular_small_fee_with_the_same_description_leaves_the_bill_paid(c, p
     assert (b["total_due"], b["left"]) == (0.0, 3500.0 - paid - 3)
 
 
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("extra", [("2026-08-12", 500), ("2026-08-14", 390), ("2026-08-14", 500)])
+def test_a_regular_extra_that_came_too_leaves_the_rent_paid(c, extra, track):
+    """The rent and $420 beside it, with one description. August's extra is a little more or less."""
+    for month in "67":
+        tx(c, f"2026-0{month}-12", 420, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    tx(c, extra[0], extra[1], None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2000, "RIVER GATE HOUSING")
+    assert _settled(c, date(2026, 8, 31), [_tracked("monthly")] if track else []) == "2026-08-12"
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1500.0 - extra[1])
+
+
 @pytest.mark.parametrize("paid,other", [
     (2450, 1000),    # half of the $2,000 rent, though less than half of what came
     (1200, 700)])    # more than half of what came, though less than half of the rent
@@ -669,7 +682,12 @@ def test_a_yearly_bill_with_the_same_description_does_not_settle_the_rent(c, ren
     ([("2026-06-07", 90), ("2026-07-07", 90)], None),
     ([("2026-06-07", 90), ("2026-06-19", 3), ("2026-07-07", 90)], None),             # and a fee between them
     ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-19", 3)], None),             # and a fee in August
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-08", 3)], None),             # and a fee on the day it's paid
+    ([(f"2026-0{m}-07", 30) for m in range(4, 8)], None),                            # its peak is 7.5 times as much
+    ([(f"2026-0{m}-07", 30) for m in range(4, 8)] + [("2026-08-19", 100)], None),    # and something else in August
     ([("2026-06-07", 3), ("2026-07-07", 3)], "2026-08-08"),                          # fees alone
+    ([("2026-08-08", 150)], "2026-08-08"),                                           # something else on the day it's paid
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-08", 90)], "2026-08-08"),    # August's $90 came the same day
     ([(f"2026-0{m}-07", 90) for m in range(1, 9)], "2026-08-08"),                    # August's $90 came as well
     ([("2026-07-07", 90)], "2026-08-08"),                                            # one fee
     ([("2026-06-24", 90), ("2026-07-08", 90)], "2026-08-08"),                        # two weeks, then a month
