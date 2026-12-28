@@ -936,14 +936,17 @@ MONTH_WORDS = {m.casefold() for m in (*calendar.month_name, *calendar.month_abbr
 # "service" or "annual" can tell two charges from one merchant apart, so they aren't here.
 PAYMENT_WORDS = frozenset(
     "payment payments pmt pymt pay paid autopay auto automatic recurring direct debit card ach eft epay ppd ccd tel web "
-    "online mobile pos bill billing billpay ref reference conf confirmation trace the and inc llc ltd corp company www "
-    "http https com net org".split())
+    "online mobile pos bill billing billpay ref reference conf confirmation trace the and inc llc ltd corp company "
+    "mgmt management www http https com net org".split())
+# A reference that says it is one: "REF KLM2201", "CONF# 7QK22", "PPD ID: 4411". The code is the bank's, even when it repeats.
+REFERENCE = re.compile(r"\b(?:ref|reference|conf|confirmation|trace|(?:ppd|ccd|web|tel) id)\b[\W_]*(?:(?:no|num|number|id)\b[\W_]*)?"
+                       r"[^\W_]*\d[^\W_]*")
 
 
-def _label(t: Any) -> set[str]:
-    """The words (3+ letters) and codes with a digit in them that a charge is described with, without months, years,
-    days of the month and PAYMENT_WORDS."""
-    words = set(re.findall(r"[^\W_]+", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold()))
+def _label(*names: str | None) -> set[str]:
+    """The words (3+ letters) and codes with a digit in them that a charge is described with, without references,
+    months, years, days of the month and PAYMENT_WORDS."""
+    words = set(re.findall(r"[^\W_]+", REFERENCE.sub(" ", " ".join(n or "" for n in names).casefold())))
     return {w for w in words - MONTH_WORDS - PAYMENT_WORDS if len(w) >= 3 and not re.fullmatch(r"(19|20)\d\d", w)}
 
 
@@ -960,8 +963,8 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
 
     It looks like the bill with every word and code that all of the bill's own charges have, and no word that none of
     them has: "Parking" isn't "Rent and Parking", "Unit West9" isn't "Unit East4". A code that changes from charge to
-    charge is a reference, and says nothing. With some of those words left out and nothing else in their place, only a
-    charge of the whole usual amount or more is the bill."""
+    charge says nothing. A charge that names only the merchant, and not what it is for, is the bill when it is the whole
+    usual amount or more."""
     last_date = charges[-1][0]
     core = {d.isoformat() for d, _ in charges}
     bill: dict[str, Any] = {}  # each day's largest charge: a small one that day may be something else
@@ -970,14 +973,17 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
             bill[t["date"]] = t
     if not bill:
         return None
-    labels = [_label(t) for t in bill.values()]
+    labels = [_label(t["merchant_name"], t["name"]) for t in bill.values()]
     always, known = set.intersection(*labels), set.union(*labels)
 
     def alike(t: Any) -> bool:
-        label = _label(t)
+        label = _label(t["merchant_name"], t["name"])
         if t["category"] in RECURRING_EXCLUDED or label - _codes(label) - known:
             return False
-        return always <= label or (t["spend"] >= amount and not (_codes(always) and _codes(label)))
+        if always <= label:
+            return True
+        said = label if _codes(always) else label - _codes(label)
+        return t["spend"] >= amount and said <= _label(t["merchant_name"])
 
     return next((d.isoformat() for d, paid in _per_day(t for t in txns if alike(t))
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
