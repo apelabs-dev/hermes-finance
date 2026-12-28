@@ -459,7 +459,7 @@ def test_a_word_only_some_of_its_charges_had_may_come_or_go(c):
     assert _described(c, names, 2000, ("2026-08-10", 1200, "RENT TOWER", "Rent & Utilities")) == "2026-08-10"
 
 
-@pytest.mark.parametrize("cat,settled", [("Electronics", None), ("Rent & Utilities", "2026-08-10")])
+@pytest.mark.parametrize("cat,settled", [("Other Shopping", None), ("Rent & Utilities", "2026-08-10")])
 def test_a_purchase_that_is_never_a_bill_does_not_settle_one(c, cat, settled):
     """$125 at the shop of the company that sends the $200 internet bill, and a $20 service fee the same day."""
     more = (("2026-08-10", 125, "CITY POWER", cat), ("2026-08-10", 20, "CITY POWER SERVICE FEE", "Rent & Utilities"))
