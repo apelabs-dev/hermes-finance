@@ -546,12 +546,13 @@ def test_another_bill_with_the_same_description_does_not_settle_this_one(c, desc
         2000.0, -625.0, 3250.0)
 
 
-@pytest.mark.parametrize("days", [
-    ["2026-07-12"],                  # not a bill yet, but July's rent was paid as well
-    ["2026-08-19", "2026-08-26"]])   # a weekly bill that began after the last rent
-def test_a_description_that_is_something_else_does_not_settle_the_bill(c, days):
+@pytest.mark.parametrize("days,amount", [
+    (["2026-07-12"], 1250),                  # not a bill yet, but July's rent was paid as well
+    (["2026-08-19", "2026-08-26"], 1250),    # a weekly bill that began after the last rent
+    (["2026-08-26"], 1900)])                 # one that comes every two weeks, at an amount like the rent
+def test_a_description_that_is_something_else_does_not_settle_the_bill(c, days, amount):
     for day in days:
-        tx(c, day, 1250, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
     assert _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 1250, "RIVER GATE HOUSING")[0] == 2000.0
 
 
