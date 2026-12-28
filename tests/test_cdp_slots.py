@@ -183,6 +183,51 @@ def test_a_deadlock_through_a_pool_thread_is_seen(slots):
     assert cdp.slots_in_use() == 0 and not list(slots.glob("wait-*")) and not list(slots.glob("park-*"))
 
 
+def two_waiters(slots, tries: int) -> dict[str, list]:
+    """Two threads each hold one of the 2 slots and ask for a second, `tries` times until they get it, then release. One
+    entry per try: "got it", or ("gave up", whether its wait-* mark was still there)."""
+    ready, out = threading.Barrier(2), {}
+
+    def worker(name):
+        first = Holder()
+        ready.wait()
+        out[name] = []
+        for _ in range(tries):
+            try:
+                second = Holder()
+            except RuntimeError:
+                out[name].append(("gave up", (slots / f"wait-{os.getpid()}-{threading.get_ident()}").exists()))
+                continue
+            out[name].append("got it")
+            second.release()
+            break
+        first.release()
+    threads = [threading.Thread(target=worker, args=(n,), daemon=True) for n in ("a", "b")]   # (daemon: may hang)
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert not any(t.is_alive() for t in threads), ("the waiters hung", out)
+    return out
+
+
+def test_a_waiter_that_gave_up_stays_marked_until_a_slot_is_released(slots):
+    """Unmarked at once, the other waiter could count the deadlock again before the slot was back, and give up too. The
+    thread that gave up can wait again (and gives up again, its slot still held) without blocking on its own old mark."""
+    out = two_waiters(slots, tries=2)
+    assert sorted(out.values(), key=len) == [["got it"], [("gave up", True), ("gave up", True)]], out
+    assert cdp.slots_in_use() == 0 and not list(slots.glob("wait-*"))
+
+
+def test_a_kept_mark_never_hides_a_later_deadlock(slots):
+    """A kept mark that sorts after every live one would stop them all from ever giving up: a new wait drops it."""
+    slots.mkdir(exist_ok=True)
+    cdp._GAVE_UP.append(cdp._mark_waiting(0, "wait-~"))   # "~" sorts after any pid
+    out = two_waiters(slots, tries=1)
+    assert sorted(str(v[0]) for v in out.values()) == ["('gave up', True)", "got it"], out
+    assert not list(slots.glob("wait-*"))
+
+
 def test_parked_without_a_slot_changes_nothing(slots):
     """A thread holding no slot that waits on its pool (run_gates' main thread) isn't counted: an ordinary wait."""
     other = Holder()

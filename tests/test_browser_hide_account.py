@@ -5,6 +5,7 @@ hidden account's payments show. The demo database plus the synthetic business ba
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import time
@@ -24,9 +25,14 @@ CARD = f"""(() => {{ {T} return Object.fromEntries([...document.querySelectorAll
   [T(g.querySelector('.gh')), [...g.querySelectorAll('.actrow')].map((r) => r.dataset.account)])); }})()"""
 
 
+# HF_TODAY=YYYY-MM-DD sets the day the database is built for, the server's `today` and the page's clock (else today)
+TODAY = date.fromisoformat(os.environ["HF_TODAY"]) if os.environ.get("HF_TODAY") else date.today()
+
+
 @pytest.fixture(scope="module")
 def browser():
     with Chrome() as b:
+        b.pin_clock(TODAY)
         yield b
 
 
@@ -34,12 +40,12 @@ def browser():
 def base(tmp_path_factory):
     """The business bank, and a SimpleFIN copy of one of its accounts that is already left out as a duplicate."""
     folder = tmp_path_factory.mktemp("hide")
-    path = hb.pair_of_databases(folder, date.today())[1]
+    path = hb.pair_of_databases(folder, TODAY)[1]
     conn = db.connect(path)
     acct(conn, COPY, hb.ITEM, "Zqx Operating copy", current=48111.11, mask="9901")
     visibility.save_duplicates(conn, [COPY], [{"simplefin": COPY, "plaid": hb.CHECKING, "simplefin_name": "Zqx Operating copy",
                                                "plaid_name": "Zqx Operating", "mask": "9901", "picked": "plaid"}])
-    goals.create(conn, {"kind": "save", "name": "Trip", "target": 900, "track": "manual"}, date.today())   # Goals has a figure
+    goals.create(conn, {"kind": "save", "name": "Trip", "target": 900, "track": "manual"}, TODAY)   # Goals has a figure
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.close()
     return path
@@ -49,7 +55,7 @@ def base(tmp_path_factory):
 def site(base, tmp_path):
     path = tmp_path / "finance.db"
     shutil.copy(base, path)
-    srv = Server(path)
+    srv = Server(path, today=TODAY)
     srv.db = path
     yield srv
     srv.close()
@@ -212,12 +218,37 @@ LIST = f"""(() => {{ {T} const out = {{shown: [], hidden: []}}; let k = 'shown';
   return out; }})()"""
 
 
+def payments_of(srv, *ids):
+    conn = sqlite3.connect(srv.db)
+    got = {r[0] for r in conn.execute(f"SELECT transaction_id FROM transactions WHERE removed = 0 AND account_id IN "
+                                      f"({','.join('?' * len(ids))})", ids)}
+    conn.close()
+    return got
+
+
+def assert_the_whole_list_leaves_out(b, hidden, shown):
+    # every row, not just the first page (how far back that reaches depends on the day): "Show N more" until there is none
+    count = "document.querySelectorAll('#page tr[data-tid]').length"
+    more = "document.querySelector('#page button.more:not([hidden])')"
+    assert b.until(f"{count} > 0")
+    while b.js(f"Boolean({more})"):
+        n = b.js(count)
+        b.js(f"{more}.click()")
+        assert b.until(f"{count} > {n}")
+    listed = set(b.js("[...document.querySelectorAll('#page tr[data-tid]')].map((r) => r.dataset.tid)"))
+    assert shown <= listed, sorted(shown - listed)
+    assert not hidden & listed, sorted(hidden & listed)
+    assert b.js("document.querySelector('#page table').textContent.includes('Zqx Client')")
+    assert not b.js("/Zqx (Software|Supplies|Lunch|Wages|Refund)/.test(document.querySelector('#page table').textContent)")
+
+
 def test_a_hidden_accounts_payments_show_only_when_it_is_picked(browser, site):
     b = browser
     hide(site, hb.CARD, hb.SHARED)
+    hidden, shown = payments_of(site, hb.CARD, hb.SHARED), payments_of(site, hb.CHECKING)
+    assert len(hidden) > 20 and len(shown) > 20
     go(b, site, "transactions?window=all")
-    assert b.js("document.querySelector('#page table').textContent.includes('Zqx Client')")
-    assert not b.js("/Zqx (Supplies|Lunch|Wages)/.test(document.querySelector('#page table').textContent)")
+    assert_the_whole_list_leaves_out(b, hidden, shown)
     open_accounts(b)
     got = b.js(LIST)
     assert sorted(got["hidden"]) == sorted([hb.CARD, hb.SHARED]) and hb.CHECKING in got["shown"]
@@ -246,7 +277,7 @@ def test_a_hidden_accounts_payments_show_only_when_it_is_picked(browser, site):
     assert f"account={hb.CARD}" in b.js("location.hash")
     click(b, ".txchips .tfchip")
     assert b.until("!document.querySelector('.acthid')")
-    assert not b.js("/Zqx (Supplies|Lunch)/.test(document.querySelector('#page table').textContent)")
+    assert_the_whole_list_leaves_out(b, hidden, shown)
     assert b.problems() == []
 
 

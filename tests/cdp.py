@@ -930,6 +930,9 @@ SLOT_WARN = 60        # s: waiting longer than this for a slot prints one line (
 _HELD: dict[int, int] = {}           # thread ident -> slots it holds (its Chromes not yet stopped)
 _HELD_LOCK = threading.RLock()   # (reentrant: _release_slot() can run in a signal handler)
 _PARKED = 0   # threads of this process inside parked(): its pool threads look for a deadlock too, holding no slot
+# The marks of waiters that gave up, still flocked until this process releases a slot. Until then the slot they asked for
+# is as taken as before; unmarked at once, another waiter counted the deadlock a second time and gave up too.
+_GAVE_UP: list[tuple[Path, int]] = []
 
 
 def _acquire_slot() -> int:
@@ -958,6 +961,10 @@ def _acquire_slot() -> int:
                 mark = mark or _mark_waiting(held)
                 seen = seen + 1 if _deadlocked(mark[0]) else 0
                 if seen >= 2:
+                    with _HELD_LOCK:
+                        if _HELD:   # (else nothing of this process is left to release, and the finally unmarks it)
+                            _GAVE_UP.append(mark)
+                            mark = None
                     raise RuntimeError(f"cdp: deadlock: all {SLOTS} headless Chrome slots are held by threads that each wait "
                                        f"for another one (a test holding a Chrome while it starts a second, in several "
                                        f"runs at once); this one gives up (HF_CHROMES; lsof +D {SLOT_DIR})")
@@ -1006,10 +1013,22 @@ def _mark_waiting(held: int, kind: str = "wait") -> tuple[Path, int]:
     `held` of them."""
     import fcntl
     path = SLOT_DIR / f"{kind}-{os.getpid()}-{threading.get_ident()}"
+    # this process waits anew: a kept mark sorting last would stop every waiter from ever giving up, and this thread's
+    # own old one would block it on the flock below for good
+    _drop_gave_up()
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     os.write(fd, str(held).encode())
     return path, fd
+
+
+def _drop_gave_up() -> None:
+    with _HELD_LOCK:
+        while _GAVE_UP:
+            path, fd = _GAVE_UP.pop()
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            os.close(fd)
 
 
 def _deadlocked(mine: Path) -> bool:
@@ -1052,6 +1071,7 @@ def _release_slot(c: Chrome) -> None:
         else:
             _HELD.pop(t, None)
     os.close(fd)
+    _drop_gave_up()   # (after the slot is free, so no waiter can see it taken and the mark gone)
 
 
 # --- TEST-SPEED: the ledger: every Chrome's start and stop, for whoever started this process ------------------------------
