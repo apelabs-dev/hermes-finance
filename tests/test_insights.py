@@ -664,6 +664,18 @@ def test_a_seasonal_bill_with_the_same_description_does_not_settle_the_rent(c, o
     assert _settled(c, date(2026, 8, 12), [_tracked("monthly")] if track else []) == settled
 
 
+def test_a_payment_in_the_rents_gap_at_an_odd_amount_does_not_settle_it(c):
+    _rent_and_another(c, 2000, [d for d in RENT_DAYS if d != "2026-03-10"], [("2026-03-10", 1300)], ("2026-08-08", 1300))
+    assert _settled(c, date(2026, 8, 12)) is None
+
+
+@pytest.mark.parametrize("track", [False, True])
+def test_the_first_two_payments_of_a_monthly_bill_do_not_settle_a_quarterly_one(c, track):
+    quarterly = [f"{y}-{m}-10" for y in (2024, 2025) for m in ("03", "06", "09", "12")] + ["2026-03-10", "2026-06-10"]
+    _rent_and_another(c, 450, quarterly, [("2026-09-12", 300)], ("2026-10-12", 300))
+    assert _settled(c, date(2026, 10, 13), [_tracked("quarterly")] if track else []) is None
+
+
 def test_monthly_payments_with_the_same_description_do_not_settle_a_new_weekly_bill(c):
     monthly = [(f"2026-0{m}-10", 100) for m in range(3, 7)]
     _rent_and_another(c, 100, ["2026-07-14", "2026-07-21", "2026-07-28"], monthly, ("2026-08-08", 155))
