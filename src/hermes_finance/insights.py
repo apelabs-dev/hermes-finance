@@ -893,7 +893,7 @@ def _next_charge(last_date: date, cadence: str, step: int, charges: list[tuple[d
 def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str, cadence: str, amount: float,
           variable: bool, step: int, charges: list[tuple[date, float]], today: date, txns: Sequence[Any],
           usual: dict[str, Any] | None, source: str, logo: str | None, icon: str | None,
-          currency: str | None = None, seen: Sequence[tuple[date, float]] = ()) -> dict[str, Any]:
+          currency: str | None = None) -> dict[str, Any]:
     last_date, last_amount = charges[-1]
     nxt = _next_charge(last_date, cadence, step, charges)
     anchor = _month_anchor([d for d, _ in charges[-3:]]) if cadence in MONTH_STEPS else None
@@ -917,7 +917,7 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
         "days_until": until,
         "status": status,
         "paid_this_month": month_of(last_date) == month_of(today),
-        "settled_on": _settled_on(seen, last_date, nxt, cadence, today),  # the next one came at an unusual amount, or None
+        "settled_on": _settled_on(txns, charges, amount, nxt, cadence, today),  # the next one came at an unusual amount, or None
         "monthly_amount": _r(amount * PER_MONTH[cadence]),
         "variable": variable,                      # TASK-21: the amount changes each time; amount is an estimate
         "estimate": amount if variable else None,
@@ -931,12 +931,29 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
     }
 
 
-def _settled_on(seen: Sequence[tuple[date, float]], last_date: date, nxt: date, cadence: str, today: date) -> str | None:
-    """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100): a charge that fits
-    the billing cycle, from the cadence's shortest interval until the bill would be late (_status). One from before
-    `nxt` may be an extra with the bill still to come, so it counts only once that day has passed."""
-    lo, hi = CADENCE_RANGE[cadence]
-    return next((d.isoformat() for d, _ in seen if lo <= (d - last_date).days <= hi + LATE_AFTER_DAYS
+MONTH_WORDS = {m.casefold() for m in (*calendar.month_name, *calendar.month_abbr) if m}
+
+
+def _label(t: Any) -> set[str]:
+    """The words the bank described a charge with, 3+ letters each: no dates, months or reference numbers."""
+    return set(re.findall(r"[^\W\d_]{3,}", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold())) - MONTH_WORDS
+
+
+def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amount: float, nxt: date, cadence: str,
+                today: date) -> str | None:
+    """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100), however late. It has
+    to look like the bill: no word in its description that the bill's own charges never had ("... Parking" next to the
+    rent), and at least OUTLIER_LOW of the usual amount. It comes no sooner than the cadence's shortest interval; one
+    from before `nxt` may be an extra with the bill still to come, so it counts only once that day has passed."""
+    last_date = charges[-1][0]
+    core = {d.isoformat() for d, _ in charges}
+    bill: dict[str, Any] = {}  # each day's largest charge: a small one that day may be something else
+    for t in txns:
+        if t["date"] in core and (t["date"] not in bill or t["spend"] > bill[t["date"]]["spend"]):
+            bill[t["date"]] = t
+    known = set().union(*map(_label, bill.values()))
+    return next((d.isoformat() for d, paid in _per_day(t for t in txns if _label(t) <= known)
+                 if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
                  and (d >= nxt or today > nxt)), None)
 
 
@@ -1103,7 +1120,7 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
             amount=statistics.median(amounts[-ESTIMATE_CHARGES:]) if variable else amounts[-1], variable=variable,
             step=step, charges=core, today=today, txns=txns, source="detected", logo=logo, icon=icon,
             usual=(_season(_per_day(txns), today) or _season(core, today)) if variable else None,
-            currency=_display(conn), seen=_per_day(txns)))
+            currency=_display(conn)))
     for key, t in active.items():  # tracked, with no charge in the last 25 months (its anchor may still be there)
         if key not in done and (item := _tracked_item(conn, t, [], [key], today, section)):
             items.append(item)

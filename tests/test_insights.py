@@ -345,7 +345,7 @@ def test_a_late_bill_drops_out_on_the_1st_of_the_next_month(c, days, expected):
 @pytest.mark.parametrize("usual,cat,cap_amount,charged,left", [
     (100, "Rent & Utilities", 200, 155, 45),          # a summer electricity bill, on its usual day or later
     (2000, "Rent & Utilities", 3000, 2700, 300)])
-@pytest.mark.parametrize("day", [8, 10, 11, 17])
+@pytest.mark.parametrize("day", [8, 10, 11, 19, 20, 31])   # Aug 20 is past the 40 days that make it late
 def test_a_bill_charged_at_another_amount_is_not_still_due(c, usual, cat, cap_amount, charged, left, day):
     cap(c, cat, cap_amount)
     _monthly(c, "City Power", usual, ("2026-05-10", "2026-06-10", "2026-07-10"), cat)
@@ -360,7 +360,7 @@ def test_a_bill_charged_at_another_amount_is_not_still_due(c, usual, cat, cap_am
 
 @pytest.mark.parametrize("extra", ["2026-07-24", "2026-08-03", "2026-08-25"])
 def test_an_extra_charge_off_the_cycle_does_not_settle_the_bill(c, extra):
-    """14, 24 and 46 days after the last bill: too early or too late to be the one expected on Aug 10."""
+    """$20, 14, 24 and 46 days after the last $100 bill."""
     cap(c, "Rent & Utilities", 200)
     _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
     tx(c, extra, 20, "City Power", cat="Rent & Utilities")
@@ -369,6 +369,50 @@ def test_an_extra_charge_off_the_cycle_does_not_settle_the_bill(c, extra):
     b = insights.budgets(c, "2026-08", today)
     spent = 20.0 if extra.startswith("2026-08") else 0.0
     assert (b["total_spend"], b["total_due"], b["left"]) == (spent, 100.0, 100.0 - spent)
+
+
+def _labelled_rent(c, *more):
+    cap(c, "Rent & Utilities", 2100)
+    names = ("VALLEY PROPERTY MGMT RENT JUN 0601", "VALLEY PROPERTY MGMT RENT JUL 0701 REF 88A21")
+    for day, amount, name in (("2026-05-01", 2000, "VALLEY PROPERTY MGMT RENT MAY 0501"), ("2026-06-01", 2000, names[0]),
+                              ("2026-07-01", 2000, names[1]), *more):
+        tx(c, day, amount, "Valley Property", name=name, cat="Rent & Utilities")
+
+
+@pytest.mark.parametrize("amount,name", [
+    (150, "VALLEY PROPERTY MGMT PARKING"),        # another word
+    (1200, "VALLEY PROPERTY MGMT STORAGE FEE"),   # the same, at more than half the rent
+    (150, "VALLEY PROPERTY MGMT RENT AUG 0803"),  # the rent's words, but far too little
+    (999.99, "VALLEY PROPERTY MGMT RENT")])
+@pytest.mark.parametrize("day", [1, 3, 20])
+def test_a_separate_charge_from_the_same_merchant_leaves_the_bill_due(c, amount, name, day):
+    """Parking from the landlord while the Aug 1 rent is unpaid: the $2,000 stays due until the rent itself posts."""
+    _labelled_rent(c, (f"2026-08-{day:02d}", amount, name))
+    today = date(2026, 8, 25)
+    assert _rec(c, today)["Valley Property"]["settled_on"] is None
+    b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], p["projection"]) == (amount, 2000.0, amount + 2000)
+    tx(c, "2026-08-25", 2000, "Valley Property", name="VALLEY PROPERTY MGMT RENT AUG 0825", cat="Rent & Utilities")
+    b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], p["projection"]) == (amount + 2000, 0.0, amount + 2000)
+
+
+@pytest.mark.parametrize("amount", [1000, 2700])
+@pytest.mark.parametrize("day", [1, 3, 20, 31])
+def test_the_rent_at_another_amount_is_known_by_its_description(c, amount, day):
+    """From half the usual amount, with another month, date and reference; the parking next to it is just spent."""
+    _labelled_rent(c, ("2026-08-01", 150, "VALLEY PROPERTY MGMT PARKING"),
+                   (f"2026-08-{day:02d}", amount, "VALLEY PROPERTY MGMT RENT AUG 08 REF 4C107"))
+    today = date(2026, 8, 31)
+    assert _rec(c, today)["Valley Property"]["settled_on"] == f"2026-08-{day:02d}"
+    b = insights.budgets(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"]) == (amount + 150, 0.0)
+
+
+def test_parking_charged_with_the_rent_before_does_not_make_it_the_rent(c):
+    """Parking on the day of the July rent, too: its words are still not the rent's."""
+    _labelled_rent(c, ("2026-07-01", 150, "VALLEY PROPERTY MGMT PARKING"), ("2026-08-03", 1200, "VALLEY PROPERTY MGMT PARKING"))
+    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] is None
 
 
 def test_a_charge_before_the_expected_day_settles_the_bill_only_after_it(c):
