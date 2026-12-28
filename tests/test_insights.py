@@ -435,7 +435,7 @@ def _described(c, names, amount, *more, cat="Rent & Utilities"):
 @pytest.mark.parametrize("name", [
     "CITY POWER REF ZPX1849",                # another reference: letters and digits
     "CITY POWER ACH WEB PMT CONF 7QK22",     # paid another way
-    "CITY POWER AUG AUTOPAY PPD",
+    "CITY POWER AUG AUTOPAY PPD", "CITY POWER DIRECT DEBIT", "CITY POWER AUTOMATIC PAYMENT", "CITY POWER ONLINE BILL PAY",
     "CITY POWER"])
 def test_a_reference_or_another_way_to_pay_is_not_another_charge(c, name):
     names = ("CITY POWER AUTOPAY REF KLM2201", "CITY POWER AUTOPAY REF BRT0417", "CITY POWER AUTOPAY REF WQS7730")
@@ -457,6 +457,36 @@ def test_part_of_the_description_is_not_the_bill(c, name, settled):
 def test_a_word_only_some_of_its_charges_had_may_come_or_go(c):
     names = ("RENT UNIT", "RENT", "RENT TOWER")
     assert _described(c, names, 2000, ("2026-08-10", 1200, "RENT TOWER", "Rent & Utilities")) == "2026-08-10"
+
+
+@pytest.mark.parametrize("amount,settled", [(1200, None), (1600, None), (2700, "2026-08-03")])
+def test_a_bill_described_in_fewer_words_has_to_be_the_whole_amount(c, amount, settled):
+    _labelled_rent(c, ("2026-08-03", amount, "VALLEY PROPERTY MGMT"))
+    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] == settled
+
+
+@pytest.mark.parametrize("amount", [125, 260])
+def test_a_purchase_is_not_the_service(c, amount):
+    """In the same category, from the same merchant: the $200 bill stays due, below and above its amount."""
+    cap(c, "Rent & Utilities", 300)
+    more = ("2026-08-10", amount, "CITY POWER INTERNET PURCHASE", "Rent & Utilities")
+    assert _described(c, ("CITY POWER INTERNET SERVICE",) * 3, 200, more) is None
+    b, p = (f(c, "2026-08", date(2026, 8, 25)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (200.0, 100.0 - amount, amount + 200.0)
+
+
+@pytest.mark.parametrize("name,amount,settled", [
+    ("UNIT EAST4 REF 55D08", 1200, "2026-08-10"),
+    ("UNIT WEST9 REF 55D08", 1200, None), ("UNIT WEST9", 2700, None),    # another unit, whatever it costs
+    ("UNIT", 1200, None), ("UNIT", 2700, "2026-08-10")])
+def test_a_code_on_every_charge_says_which_bill_it_is(c, name, amount, settled):
+    names = ("UNIT EAST4 REF 88A21", "UNIT EAST4 REF 4C107", "UNIT EAST4 REF 9KX30")
+    assert _described(c, names, 2000, ("2026-08-10", amount, name, "Rent & Utilities")) == settled
+
+
+def test_a_date_on_every_charge_is_not_a_code(c):
+    names = ("RENT 05/10/2026", "RENT 06/10/2026", "RENT 07/10/2026")
+    assert _described(c, names, 2000, ("2026-08-12", 1200, "RENT 08/12/26", "Rent & Utilities")) == "2026-08-12"
 
 
 @pytest.mark.parametrize("cat,settled", [("Other Shopping", None), ("Rent & Utilities", "2026-08-10")])

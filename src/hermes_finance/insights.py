@@ -932,24 +932,36 @@ def _item(*, merchant: str, key: str, keys: list[str], kind: str, category: str,
 
 
 MONTH_WORDS = {m.casefold() for m in (*calendar.month_name, *calendar.month_abbr) if m}
-# How a payment was sent, next to NAME_STOPWORDS: it can change from one month to the next.
-CHANNEL_WORDS = frozenset("ref reference conf confirmation trace ppd ccd tel epay eft pmt pymt auto pay".split())
+# How a payment was sent, and company and web address endings: they can change from one month to the next. "Purchase",
+# "service" or "annual" can tell two charges from one merchant apart, so they aren't here.
+PAYMENT_WORDS = frozenset(
+    "payment payments pmt pymt pay paid autopay auto automatic recurring direct debit card ach eft epay ppd ccd tel web "
+    "online mobile pos bill billing billpay ref reference conf confirmation trace the and inc llc ltd corp company www "
+    "http https com net org".split())
 
 
 def _label(t: Any) -> set[str]:
-    """The words that say what a charge is for, 3+ letters each: no codes with a digit in them (ZPX1849, 0803), months,
-    or words about how it was paid."""
-    words = re.findall(r"[^\W_]+", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold())
-    return {w for w in words if len(w) >= 3 and w.isalpha()} - MONTH_WORDS - NAME_STOPWORDS - CHANNEL_WORDS
+    """The words (3+ letters) and codes with a digit in them that a charge is described with, without months, years,
+    days of the month and PAYMENT_WORDS."""
+    words = set(re.findall(r"[^\W_]+", f"{t['merchant_name'] or ''} {t['name'] or ''}".casefold()))
+    return {w for w in words - MONTH_WORDS - PAYMENT_WORDS if len(w) >= 3 and not re.fullmatch(r"(19|20)\d\d", w)}
+
+
+def _codes(label: set[str]) -> set[str]:
+    return {w for w in label if not w.isalpha()}
 
 
 def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amount: float, nxt: date, cadence: str,
                 today: date) -> str | None:
     """The day the bill expected on `nxt` came at an amount outside the band ($155 instead of $100), however late. It has
-    to look like the bill: every word that all of the bill's own charges have, no word that none of them has ("Parking"
-    isn't "Rent and Parking", nor "Rent"), not in a category that is never recurring, and at least
-    OUTLIER_LOW of the usual amount. It comes no sooner than the cadence's shortest interval; one from before `nxt` may
-    be an extra with the bill still to come, so it counts only once that day has passed."""
+    to look like the bill, not be in a category that is never recurring, and be at least OUTLIER_LOW of the usual amount.
+    It comes no sooner than the cadence's shortest interval; one from before `nxt` may be an extra with the bill still to
+    come, so it counts only once that day has passed.
+
+    It looks like the bill with every word and code that all of the bill's own charges have, and no word that none of
+    them has: "Parking" isn't "Rent and Parking", "Unit West9" isn't "Unit East4". A code that changes from charge to
+    charge is a reference, and says nothing. With some of those words left out and nothing else in their place, only a
+    charge of the whole usual amount or more is the bill."""
     last_date = charges[-1][0]
     core = {d.isoformat() for d, _ in charges}
     bill: dict[str, Any] = {}  # each day's largest charge: a small one that day may be something else
@@ -960,8 +972,14 @@ def _settled_on(txns: Sequence[Any], charges: Sequence[tuple[date, float]], amou
         return None
     labels = [_label(t) for t in bill.values()]
     always, known = set.intersection(*labels), set.union(*labels)
-    alike = (t for t in txns if always <= _label(t) <= known and t["category"] not in RECURRING_EXCLUDED)
-    return next((d.isoformat() for d, paid in _per_day(alike)
+
+    def alike(t: Any) -> bool:
+        label = _label(t)
+        if t["category"] in RECURRING_EXCLUDED or label - _codes(label) - known:
+            return False
+        return always <= label or (t["spend"] >= amount and not (_codes(always) and _codes(label)))
+
+    return next((d.isoformat() for d, paid in _per_day(t for t in txns if alike(t))
                  if (d - last_date).days >= CADENCE_RANGE[cadence][0] and paid >= OUTLIER_LOW * amount
                  and (d >= nxt or today > nxt)), None)
 
