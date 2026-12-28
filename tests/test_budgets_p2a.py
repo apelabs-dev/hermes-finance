@@ -18,6 +18,7 @@ Browser side (tests/cdp.py, a throwaway loopback server on the same kind of DB):
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from datetime import date
@@ -331,10 +332,33 @@ def test_on_a_phone_a_row_reads_name_and_left_then_planned_and_spent(chrome, sit
     assert b.problems() == []
 
 
+def shown_pct(committed: float, cap_: float) -> int:
+    """app.js ringPctOf: rounded half up, but never 100 unless it is exactly at the cap (99 below it, 101 above)."""
+    raw = committed / cap_ * 100
+    p = math.floor(raw + 0.5)
+    return (99 if raw < 100 else 101) if p == 100 and raw != 100 else p
+
+
+@pytest.fixture
+def edges(tmp_path):
+    """`site`'s DB plus both sides of the 80% line, so they are on the page whatever day it is: Hobbies (64.20 spent) capped
+    at exactly 80% of it, and Education at 79.6%, which the page shows as 80 while its status is still ok."""
+    path = build(tmp_path / "finance.db", BROWSER_TODAY)
+    conn = db.connect(path)
+    cap(conn, "Hobbies", 80.25)
+    tid = tx(conn, f"{BROWSER_MONTH}-05", 79.60, "Night School", cat="Other Shopping")
+    classify.set_category(conn, tid, "Education")
+    cap(conn, "Education", 100)
+    conn.close()
+    srv = Server(path, today=BROWSER_TODAY)
+    yield srv
+    srv.close()
+
+
 @pytestmark_browser
-def test_the_line_and_the_left_pill_agree_and_gray_is_exactly_zero(chrome, site):
+def test_the_line_and_the_left_pill_agree_and_gray_is_exactly_zero(chrome, edges):
     b = chrome
-    go(b, site, 1280)
+    go(b, edges, 1280)
     rows = b.js("""(() => [...document.querySelectorAll('#page tr.c')].map((c) => {
       const hair = c.querySelector('.hair'), pill = c.querySelector('.rp');
       return {name: c.dataset.category, status: hair.dataset.ringStatus, pct: Number(hair.dataset.ringPct),
@@ -342,6 +366,7 @@ def test_the_line_and_the_left_pill_agree_and_gray_is_exactly_zero(chrome, site)
         bar: getComputedStyle(hair.querySelector('i:not(.d)')).backgroundColor}; }))()""")
     tone = {"ok": "", "warn": "w", "over": "b"}
     colour = {"ok": "rgb(79, 209, 165)", "warn": "rgb(245, 180, 84)", "over": "rgb(255, 123, 123)"}
+    exact = {c["category"]: c for c in edges.api("/api/budgets", month=BROWSER_MONTH)["categories"]}
     for r in rows:
         assert r["bar"] == colour[r["status"]], r
         if r["left"] == 0:
@@ -349,7 +374,16 @@ def test_the_line_and_the_left_pill_agree_and_gray_is_exactly_zero(chrome, site)
         else:
             assert r["pill"] == tone[r["status"]], r
         assert (r["status"] == "over") == (r["pct"] >= 100), r
-        assert (r["status"] == "warn") == (80 <= r["pct"] < 100), r
+        # the status goes by the exact amounts, compared in cents (capStatus), not by the rounded % the line carries
+        c = exact[r["name"]]
+        committed, capped = round((c["spend"] + c["due"]) * 100), round(c["cap"] * 100)
+        assert capped > 0, c
+        assert r["status"] == ("over" if committed >= capped else "warn" if committed * 10 >= capped * 8 else "ok"), (r, c)
+        assert r["pct"] == shown_pct(c["spend"] + c["due"], c["cap"]), (r, c)
+    by_name = {r["name"]: (r["status"], r["pct"]) for r in rows}
+    assert by_name["Hobbies"] == ("warn", 80), by_name        # exactly 80%
+    assert by_name["Education"] == ("ok", 80), by_name        # 79.6%: shown as 80, still green
+    assert by_name["Coffee"] == ("over", 100), by_name        # exactly 100%
     kinds = {r["pill"] for r in rows}
     assert {"", "w", "b", "z"} <= kinds, (kinds, "the fixture shows a green, an amber, a red and a $0 row")
     assert next(r for r in rows if r["name"] == "Coffee")["text"] == "$0"

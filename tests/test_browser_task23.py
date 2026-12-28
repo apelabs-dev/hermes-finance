@@ -220,6 +220,21 @@ def test_desktop_ask_answer_card_approve_and_close(chrome, tmp_path, llm):
         srv.close()
 
 
+def reload(b) -> None:
+    """location.reload(), then wait for the new page: a question still open on the old one is dropped when it goes."""
+    b.js("(() => { window.__old = 1; location.reload(); return 1; })()")
+    end = time.monotonic() + 15
+    while True:
+        try:
+            if b.js("!window.__old"):
+                return
+        except RuntimeError as e:
+            if "Inspected target navigated or closed" not in str(e):
+                raise
+        assert time.monotonic() < end, "the page never reloaded"
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_hiding_an_account_starts_the_chat_fresh_and_says_so(chrome, tmp_path, llm, width):
     srv = serve(tmp_path, "features", llm)
@@ -243,7 +258,7 @@ def test_hiding_an_account_starts_the_chat_fresh_and_says_so(chrome, tmp_path, l
         type_ask(b, "And now?")
         replied(2)
         assert said(1) == ["And now?"] and text(b, "#chat").count(line) == 1
-        b.js("(() => { location.reload(); return 1; })()")            # the marks are kept with the chat in this tab
+        reload(b)                                                      # the marks are kept with the chat in this tab
         b.js(until("#askb"))
         open_panel(b)
         type_ask(b, "How many are left?")
