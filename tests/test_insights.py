@@ -568,12 +568,13 @@ def test_an_earlier_payment_of_the_bill_without_a_merchant_is_not_something_else
     assert (b["total_due"], b["left"]) == (0.0, 1050.0)
 
 
-def test_a_monthly_bill_does_not_settle_a_quarterly_one_with_the_same_description(c):
+@pytest.mark.parametrize("amount", [1250, 1800])  # an odd amount for the quarterly bill, and one like it
+def test_a_monthly_bill_does_not_settle_a_quarterly_one_with_the_same_description(c, amount):
     """It began in June, so it never came in a month when the quarterly bill was charged."""
     for day in ("2025-11-10", "2026-02-10", "2026-05-10"):
         tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
     for day in ("2026-06-12", "2026-07-12", "2026-08-12"):
-        tx(c, day, 1250, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
     items = {i["key"]: i for i in insights.recurring(c, today=date(2026, 8, 31))["items"]}
     assert (items["valley property"]["cadence"], items["valley property"]["settled_on"]) == ("quarterly", None)
 
