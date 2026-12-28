@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/apelabs-dev/hermes-finance/compare/v0.9.0...v0.9.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **budgets:** keep a late bill in Left to spend until it's charged ([#84](https://github.com/apelabs-dev/hermes-finance/issues/84)) ([e1bedca](https://github.com/apelabs-dev/hermes-finance/commit/e1bedca88d454d10989d17dbee73224b0dfbd14d))
+
 ## [0.9.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.8.1...v0.9.0) (2026-12-24)
 
 
