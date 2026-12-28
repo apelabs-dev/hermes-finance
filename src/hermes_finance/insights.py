@@ -712,12 +712,12 @@ def _merge_renames(groups: dict[str, list[sqlite3.Row]]) -> list[tuple[list[str]
     return [(ch["keys"], ch["rows"]) for ch in chains]
 
 
-def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]],
+def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]], today: date,
                       own: Iterable[int] = ()) -> dict[int, list[sqlite3.Row]]:
     """The charges the bank sent without a merchant, by the bill (its place in `bills`) they may be a payment of: the one
     merchant whose charges came with exactly this description. Nobody's is a description that two merchants had, that
-    says only how it was paid (_says_what_for), that is a bill of its own (its place is in `own`), or that also came in
-    a month when the merchant was charged. Only _settled_on asks for them: they change no cadence."""
+    says only how it was paid (_says_what_for), that is a bill tracked by hand (its place is in `own`), or whose other
+    charges don't fill gaps in the merchant's (_fills_gaps). Only _settled_on asks for them: they change no cadence."""
     owners: dict[str, set[int]] = defaultdict(set)
     for i, (_, rows) in enumerate(bills):
         for r in rows:
@@ -732,10 +732,22 @@ def _unnamed_payments(bills: Sequence[tuple[list[str], list[sqlite3.Row]]],
             if r["merchant_name"] or len(owner) != 1 or i in owner or not _says_what_for(r["name"]):
                 continue
             bill = next(iter(owner))
-            paid = {t["date"][:7] for t in bills[bill][1]}
-            if not any(o["date"][:7] in paid for o in rows if o["date"] != r["date"]):
+            if _fills_gaps([o for o in rows if o["date"] != r["date"]], r, bills[bill][1], today):
                 out[bill].append(r)
     return out
+
+
+def _fills_gaps(others: Sequence[sqlite3.Row], charge: sqlite3.Row, bill: Sequence[sqlite3.Row], today: date) -> bool:
+    """Whether the other charges with a description look like payments of the bill too: none in a month when the bill or
+    `charge` came, and the bill keeps its cadence with all of them. Otherwise they are something else, often another bill."""
+    if not others:
+        return True
+    if {o["date"][:7] for o in others} & {t["date"][:7] for t in (*bill, charge)}:
+        return False
+    alone, both = _detected(bill, today), _detected(sorted((*bill, *others), key=lambda t: t["date"]), today)
+    if alone is None or both is None or alone[2] != both[2]:
+        return False
+    return {o["date"] for o in others} <= {d.isoformat() for d, _ in both[4]}  # not left out for their amounts
 
 
 def _cadence(interval: float) -> str | None:
@@ -1193,7 +1205,7 @@ def recurring(conn: sqlite3.Connection, today: date | None = None,
         txns.sort(key=lambda t: t["date"])
     marked = {i for i, (keys, _) in enumerate(bills) if stopped.union(active).intersection(keys)}
     detected = {i: found for i, (_, txns) in enumerate(bills) if i not in marked and (found := _detected(txns, today))}
-    unnamed = _unnamed_payments(bills, marked | detected.keys())
+    unnamed = _unnamed_payments(bills, today, marked)
     for i, (keys, txns) in enumerate(bills):
         mine = [k for k in keys if k in active]
         if mine:
