@@ -1132,6 +1132,9 @@ the monthly totals (every 2 months = 0.5).
   sheet: a tracked bill stops, a detected one is hidden (the same `tracked_bills` row, `stopped_at`).
 - **Late** only after the cadence's longest interval + 5 days since the last charge (monthly 40, every 2 months 75).
   An every-2-months bill counts in "still due" and **Left to spend** only in the month it's expected, at its estimate.
+  Any bill not charged by its date stays in both until it's charged or that month ends, while it's still detected. A
+  charge that looks like the bill settles it too: described like the earlier ones (dates, changing references and
+  how it was paid don't count), and at least half the usual amount, or all of it if only the merchant is named.
 - Everywhere: Overview bills and Coming up, Recurring (rows, calendar chips with logos, the phone's agenda), budgets
   still due, the pace, `finance bills` (+ `track` / `untrack`), `finance_bills` and MCP (cadence, variable, estimate,
   usual, source, last paid from, outlier), and the Sunday summary (it reads `/api/overview`, `/api/budgets` and

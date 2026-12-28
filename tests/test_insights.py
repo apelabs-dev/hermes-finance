@@ -277,6 +277,621 @@ def test_budgets_count_bills_still_due_in_capped_categories(c):
     assert insights.budgets(c, "2026-08", SEPT_26)["total_due"] == 0.0
 
 
+def _rent(c, *days):
+    """$2,000 of rent under a $2,100 cap, so $100 is free from the day the month's rent is known."""
+    cap(c, "Rent & Utilities", 2100)
+    _monthly(c, "Rent Co", 2000, days, "Rent & Utilities")
+
+
+@pytest.mark.parametrize("day,per_day", [(1, 3.33), (2, 3.45), (6, 4.0), (22, 11.11), (31, 100.0)])
+def test_a_late_bill_stays_due_until_the_end_of_its_month(c, day, per_day):
+    """Rent expected on Saturday, Aug 1 and not charged: 0, 1, 5, 21 and 30 days late, the same $100 is left."""
+    _rent(c, "2026-05-01", "2026-06-01", "2026-07-01")
+    today = date(2026, 8, day)
+    assert _rec(c, today)["Rent Co"]["next_expected"] == "2026-08-01"
+    b = insights.budgets(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], b["left"], b["per_day"]) == (0.0, 2000.0, 100.0, per_day)
+    assert [x["merchant"] for x in b["bills_due"]] == ["Rent Co"]          # once
+    [r] = b["categories"]
+    assert (r["due"], r["left"], r["status"]) == (2000.0, 100.0, "warn")   # 2,000 of 2,100 is 95%
+    [alert] = [a for a in insights.alerts(c, "2026-08", today) if a["kind"] == "cap"]
+    assert (alert["level"], alert["due"]) == ("warn", 2000.0)
+    p = insights.pace_projection(c, "2026-08", today)
+    assert (p["mtd"], p["bills_due_total"], p["projection"]) == (0.0, 2000.0, 2000.0)
+    assert insights.category_pace(c, "2026-08", today)["Rent & Utilities"] == 2000.0
+
+
+def test_a_late_bill_is_never_counted_twice(c):
+    """The bank posts the Aug 1 rent on Monday, Aug 3: due the day before, spent from then on, $100 left throughout."""
+    _rent(c, "2026-05-01", "2026-06-01", "2026-07-01")
+    seen = []
+    for day in (1, 2, 3, 31):
+        if day == 3:
+            tx(c, "2026-08-03", 2000, "Rent Co", cat="Rent & Utilities")
+        today = date(2026, 8, day)
+        b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+        seen.append((b["total_spend"], b["total_due"], b["left"], p["projection"]))
+    assert seen == [(0.0, 2000.0, 100.0, 2000.0), (0.0, 2000.0, 100.0, 2000.0),
+                    (2000.0, 0.0, 100.0, 2000.0), (2000.0, 0.0, 100.0, 2000.0)]
+
+
+def test_a_paid_bill_expected_again_in_the_same_month_is_not_due(c):
+    """Charged every 30 days, the last time on Aug 1: the next one is Aug 31, but August's is paid."""
+    _rent(c, "2026-06-02", "2026-07-02", "2026-08-01")
+    for day in (2, 31):
+        today = date(2026, 8, day)
+        r = _rec(c, today)["Rent Co"]
+        assert (r["next_expected"], r["paid_this_month"]) == ("2026-08-31", True)
+        b = insights.budgets(c, "2026-08", today)
+        assert (b["total_spend"], b["total_due"], b["left"]) == (2000.0, 0.0, 100.0)
+
+
+@pytest.mark.parametrize("days,expected", [
+    (("2026-05-01", "2026-06-01", "2026-07-01"), "2026-08-01"),   # the first day of its month
+    (("2026-05-10", "2026-06-10", "2026-07-10"), "2026-08-10"),
+    (("2026-05-31", "2026-06-30", "2026-07-31"), "2026-08-31")])  # the last
+def test_a_late_bill_drops_out_on_the_1st_of_the_next_month(c, days, expected):
+    _rent(c, *days)
+    aug, sep = date(2026, 8, 31), date(2026, 9, 1)
+    b = insights.budgets(c, "2026-08", aug)
+    assert (b["total_due"], b["left"]) == (2000.0, 100.0)
+    r = _rec(c, sep)["Rent Co"]                                   # still listed and unpaid, but not September's bill
+    assert (r["next_expected"], r["paid_this_month"]) == (expected, False)
+    b = insights.budgets(c, "2026-09", sep)
+    assert (b["total_due"], b["left"], b["bills_due"]) == (0.0, 2100.0, [])
+    assert insights.pace_projection(c, "2026-09", sep)["projection"] == 0.0
+
+
+@pytest.mark.parametrize("usual,cat,cap_amount,charged,left", [
+    (100, "Rent & Utilities", 200, 155, 45),          # a summer electricity bill, on its usual day or later
+    (2000, "Rent & Utilities", 3000, 2700, 300)])
+@pytest.mark.parametrize("day", [8, 10, 11, 19, 20, 31])   # Aug 20 is past the 40 days that make it late
+def test_a_bill_charged_at_another_amount_is_not_still_due(c, usual, cat, cap_amount, charged, left, day):
+    cap(c, cat, cap_amount)
+    _monthly(c, "City Power", usual, ("2026-05-10", "2026-06-10", "2026-07-10"), cat)
+    tx(c, f"2026-08-{day:02d}", charged, "City Power", cat=cat)
+    for today in (date(2026, 8, max(day, 11)), date(2026, 8, 31)):
+        r = _rec(c, today)["City Power"]              # the detector still goes by the usual amount
+        assert (r["next_expected"], r["paid_this_month"], r["last_amount"]) == ("2026-08-10", False, usual)
+        assert r["settled_on"] == f"2026-08-{day:02d}"
+        b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+        assert (b["total_spend"], b["total_due"], b["left"], p["projection"]) == (charged, 0.0, left, charged)
+
+
+@pytest.mark.parametrize("extra", ["2026-07-24", "2026-08-03", "2026-08-25"])
+def test_an_extra_charge_off_the_cycle_does_not_settle_the_bill(c, extra):
+    """$20, 14, 24 and 46 days after the last $100 bill."""
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, extra, 20, "City Power", cat="Rent & Utilities")
+    today = date(2026, 8, 26)
+    assert _rec(c, today)["City Power"]["settled_on"] is None
+    b = insights.budgets(c, "2026-08", today)
+    spent = 20.0 if extra.startswith("2026-08") else 0.0
+    assert (b["total_spend"], b["total_due"], b["left"]) == (spent, 100.0, 100.0 - spent)
+
+
+def _labelled_rent(c, *more):
+    cap(c, "Rent & Utilities", 2100)
+    names = ("VALLEY PROPERTY MGMT RENT JUN 0601", "VALLEY PROPERTY MGMT RENT JUL 0701 REF 88A21")
+    for day, amount, name in (("2026-05-01", 2000, "VALLEY PROPERTY MGMT RENT MAY 0501"), ("2026-06-01", 2000, names[0]),
+                              ("2026-07-01", 2000, names[1]), *more):
+        tx(c, day, amount, "Valley Property", name=name, cat="Rent & Utilities")
+
+
+@pytest.mark.parametrize("amount,name", [
+    (150, "VALLEY PROPERTY MGMT PARKING"),        # another word
+    (1200, "VALLEY PROPERTY MGMT STORAGE FEE"),   # the same, at more than half the rent
+    (150, "VALLEY PROPERTY MGMT RENT AUG 0803"),  # the rent's words, but far too little
+    (999.99, "VALLEY PROPERTY MGMT RENT")])
+@pytest.mark.parametrize("day", [1, 3, 20])
+def test_a_separate_charge_from_the_same_merchant_leaves_the_bill_due(c, amount, name, day):
+    """Parking from the landlord while the Aug 1 rent is unpaid: the $2,000 stays due until the rent itself posts."""
+    _labelled_rent(c, (f"2026-08-{day:02d}", amount, name))
+    today = date(2026, 8, 25)
+    assert _rec(c, today)["Valley Property"]["settled_on"] is None
+    b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], p["projection"]) == (amount, 2000.0, amount + 2000)
+    tx(c, "2026-08-25", 2000, "Valley Property", name="VALLEY PROPERTY MGMT RENT AUG 0825", cat="Rent & Utilities")
+    b, p = insights.budgets(c, "2026-08", today), insights.pace_projection(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"], p["projection"]) == (amount + 2000, 0.0, amount + 2000)
+
+
+@pytest.mark.parametrize("amount", [1000, 2700])
+@pytest.mark.parametrize("day", [1, 3, 20, 31])
+def test_the_rent_at_another_amount_is_known_by_its_description(c, amount, day):
+    """From half the usual amount, with another month, date and reference; the parking next to it is just spent."""
+    _labelled_rent(c, ("2026-08-01", 150, "VALLEY PROPERTY MGMT PARKING"),
+                   (f"2026-08-{day:02d}", amount, "VALLEY PROPERTY MGMT RENT AUG 08 REF 4C107"))
+    today = date(2026, 8, 31)
+    assert _rec(c, today)["Valley Property"]["settled_on"] == f"2026-08-{day:02d}"
+    b = insights.budgets(c, "2026-08", today)
+    assert (b["total_spend"], b["total_due"]) == (amount + 150, 0.0)
+
+
+def test_parking_charged_with_the_rent_before_does_not_make_it_the_rent(c):
+    """Parking on the day of the July rent, too: its words are still not the rent's."""
+    _labelled_rent(c, ("2026-07-01", 150, "VALLEY PROPERTY MGMT PARKING"), ("2026-08-03", 1200, "VALLEY PROPERTY MGMT PARKING"))
+    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] is None
+
+
+@pytest.mark.parametrize("day,settled", [("2026-07-24", None), ("2026-08-03", None), ("2026-08-04", "2026-08-04")])
+def test_a_charge_sooner_than_the_shortest_month_is_not_the_bill(c, day, settled):
+    """$60 that looks like the $100 bill, 14, 24 and 25 days after the last one."""
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, day, 60, "City Power", cat="Rent & Utilities")
+    assert _rec(c, date(2026, 8, 12))["City Power"]["settled_on"] == settled
+
+
+def _described(c, names, amount, *more, cat="Rent & Utilities"):
+    """The same bill on May, June and July 10, one description each, and what came after it."""
+    for day, name in zip(("2026-05-10", "2026-06-10", "2026-07-10"), names):
+        tx(c, day, amount, "City Power", name=name, cat=cat)
+    for day, paid, name, category in more:
+        tx(c, day, paid, "City Power", name=name, cat=category)
+    return _rec(c, date(2026, 8, 25))["City Power"]["settled_on"]
+
+
+@pytest.mark.parametrize("name", [
+    "CITY POWER REF ZPX1849",                # another reference: letters and digits
+    "CITY POWER ACH WEB PMT CONF 7QK22",     # paid another way
+    "CITY POWER AUG AUTOPAY PPD", "CITY POWER DIRECT DEBIT", "CITY POWER AUTOMATIC PAYMENT", "CITY POWER ONLINE BILL PAY",
+    "CITY POWER"])
+def test_a_reference_or_another_way_to_pay_is_not_another_charge(c, name):
+    names = ("CITY POWER AUTOPAY REF KLM2201", "CITY POWER AUTOPAY REF BRT0417", "CITY POWER AUTOPAY REF WQS7730")
+    cap(c, "Rent & Utilities", 200)
+    assert _described(c, names, 100, ("2026-08-10", 155, name, "Rent & Utilities")) == "2026-08-10"
+    b, p = (f(c, "2026-08", date(2026, 8, 25)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (0.0, 45.0, 155.0)
+
+
+@pytest.mark.parametrize("name,settled", [
+    ("RENT AND PARKING AUG", "2026-08-10"),
+    ("PARKING", None), ("RENT", None), ("CITY POWER", None),   # part of what the bill always says
+    ("RENT AND PARKING STORAGE", None)])
+def test_part_of_the_description_is_not_the_bill(c, name, settled):
+    names = ("RENT AND PARKING MAY", "RENT AND PARKING JUN", "RENT AND PARKING JUL")
+    assert _described(c, names, 2000, ("2026-08-10", 1200, name, "Rent & Utilities")) == settled
+
+
+def test_a_word_only_some_of_its_charges_had_may_come_or_go(c):
+    names = ("RENT UNIT", "RENT", "RENT TOWER")
+    assert _described(c, names, 2000, ("2026-08-10", 1200, "RENT TOWER", "Rent & Utilities")) == "2026-08-10"
+
+
+@pytest.mark.parametrize("amount,settled", [(1200, None), (1600, None), (2700, "2026-08-03")])
+def test_a_bill_that_names_only_the_merchant_has_to_be_the_whole_amount(c, amount, settled):
+    _labelled_rent(c, ("2026-08-03", amount, "VALLEY PROPERTY MGMT"))
+    assert _rec(c, date(2026, 8, 4))["Valley Property"]["settled_on"] == settled
+
+
+@pytest.mark.parametrize("name,amount,due", [
+    ("VALLEY PROPERTY", 2700, 0.0), (" Valley Property ", 2700, 0.0),
+    ("VALLEY PROPERTY", 1200, 2000.0),            # less than the usual amount
+    ("VALLEY PROPERTY PARKING", 2700, 2000.0)])   # another name, so not this merchant's
+def test_a_payment_the_bank_sent_without_its_merchant(c, name, amount, due):
+    cap(c, "Rent & Utilities", 3500)
+    for month in "567":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    tx(c, "2026-08-12", amount, None, name=name, cat="Rent & Utilities")
+    b, p = (f(c, "2026-08", date(2026, 8, 31)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (due, 3500.0 - amount - due, amount + due)
+
+
+def _paid_without_merchant(c, merchant, described, usual, paid, name, *, cap_amount=3500, category="Rent & Utilities"):
+    """Three charges on the 10th, then one on Aug 12 without a merchant. (still due, left, on pace) on Aug 31."""
+    cap(c, "Rent & Utilities", cap_amount)
+    for month in "567":
+        tx(c, f"2026-0{month}-10", usual, merchant, name=described, cat="Rent & Utilities")
+    tx(c, "2026-08-12", paid, None, name=name, cat=category)
+    b, p = (f(c, "2026-08", date(2026, 8, 31)) for f in (insights.budgets, insights.pace_projection))
+    return b["total_due"], b["left"], p["projection"]
+
+
+@pytest.mark.parametrize("merchant,described,usual,paid,name", [
+    ("Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT"),
+    ("Valley Property", "VALLEY PROPERTY RENT", 2000, 2700, " Valley Property Rent "),
+    ("Valley Property", "VALLEY PROPERTY RENT", 2000, 1200, "VALLEY PROPERTY RENT"),  # the description says what it is for
+    ("Southern California Edison", "SCE ELECTRIC BILL", 100, 160, "SCE ELECTRIC BILL")])  # no word of the merchant's name
+def test_the_usual_description_without_a_merchant_is_the_bill(c, merchant, described, usual, paid, name):
+    assert _paid_without_merchant(c, merchant, described, usual, paid, name) == (0.0, 3500.0 - paid, float(paid))
+
+
+@pytest.mark.parametrize("described,name", [
+    ("VALLEY PROPERTY RENT", "VALLEY PROPERTY PARKING"),  # a description the bill never had
+    ("VALLEY PROPERTY RENT", "VALLEY PROPERTY RENT 2"),
+    ("ACH DEBIT PAYMENT", "ACH DEBIT PAYMENT")])          # one that says nothing
+def test_another_description_without_a_merchant_leaves_the_bill_due(c, described, name):
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, name) == (2000.0, -950.0, 4450.0)
+
+
+def test_a_separate_charge_the_merchant_had_before_leaves_the_bill_due_without_a_merchant_too(c):
+    tx(c, "2026-06-20", 150, "Valley Property", name="VALLEY PROPERTY PARKING", cat="Rent & Utilities")
+    due, _, _ = _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY PARKING")
+    assert due == 2000.0
+
+
+def test_a_description_two_merchants_had_settles_neither(c):
+    tx(c, "2026-06-02", 40, "Hill Homes", name="MONTHLY RENT PORTAL", cat="Other Shopping")
+    assert _paid_without_merchant(c, "Valley Property", "MONTHLY RENT PORTAL", 2000, 2450, "MONTHLY RENT PORTAL")[0] == 2000.0
+
+
+def test_a_payment_without_a_merchant_changes_nothing_but_the_day_it_was_paid(c):
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    (bill,) = insights.recurring(c, today=date(2026, 8, 31))["items"]
+    assert (bill["settled_on"], bill["last_date"], bill["amount"], bill["charges"], bill["next_expected"]) == (
+        "2026-08-12", "2026-07-10", 2000.0, 3, "2026-08-10")
+
+
+@pytest.mark.parametrize("own,settled", [(False, "2026-08-12"), (True, None)])
+def test_a_tracked_bill_and_a_payment_without_a_merchant(c, own, settled):
+    """A payment that is tracked as a bill of its own isn't another bill's."""
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    mark = {"cadence": "monthly", "variable": 0, "usual_low": None, "usual_high": None, "stopped_at": None}
+    tracked = [{**mark, "merchant_key": "valley property", "merchant": "Valley Property", "anchor_date": "2026-05-10",
+                "anchor_amount": 2000.0, "anchor_transaction_id": "none"}]
+    if own:
+        tracked.append({**mark, "merchant_key": "valley property rent", "merchant": "Rent", "anchor_date": "2026-08-12",
+                        "anchor_amount": 2450.0, "anchor_transaction_id": "none"})
+    items = insights.recurring(c, today=date(2026, 8, 31), tracked=tracked)["items"]
+    assert {i["key"]: i["settled_on"] for i in items}["valley property"] == settled
+
+
+@pytest.mark.parametrize("described", ["ONLINE PAYMENT BILLMATRIX", "RIVER GATE HOUSING"])
+def test_another_bill_with_the_same_description_does_not_settle_this_one(c, described):
+    """$1,250 comes every month without a merchant. The $2,000 stays due: $625 over a $2,625 cap."""
+    for month in "567":
+        tx(c, f"2026-0{month}-10", 1250, None, name=described, cat="Rent & Utilities")
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 1250, described, cap_amount=2625) == (
+        2000.0, -625.0, 3250.0)
+
+
+@pytest.mark.parametrize("days,amount", [
+    (["2026-07-12"], 1250),                  # not a bill yet, but July's rent was paid as well
+    (["2026-08-19", "2026-08-26"], 1250),    # a weekly bill that began after the last rent
+    (["2026-08-26"], 1900)])                 # one that comes every two weeks, at an amount like the rent
+def test_a_description_that_is_something_else_does_not_settle_the_bill(c, days, amount):
+    for day in days:
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    assert _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 1250, "RIVER GATE HOUSING")[0] == 2000.0
+
+
+@pytest.mark.parametrize("months", ["03", "04", "05", "06", "07", "05 06", "04 06"])
+def test_an_earlier_payment_of_the_bill_without_a_merchant_is_not_something_else(c, months):
+    """Rent since March; in these months it also came without the merchant. May or June and August alone look like a bill
+    every 2 or 3 months."""
+    for month in "34":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    for month in months.split():
+        c.execute("UPDATE transactions SET merchant_name = NULL WHERE date = ?", (f"2026-{month}-10",))
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1050.0)
+
+
+@pytest.mark.parametrize("amount", [1250, 1800])  # an odd amount for the quarterly bill, and one like it
+def test_a_monthly_bill_does_not_settle_a_quarterly_one_with_the_same_description(c, amount):
+    """It began in June, so it never came in a month when the quarterly bill was charged."""
+    for day in ("2025-11-10", "2026-02-10", "2026-05-10"):
+        tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day in ("2026-06-12", "2026-07-12", "2026-08-12"):
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = {i["key"]: i for i in insights.recurring(c, today=date(2026, 8, 31))["items"]}
+    assert (items["valley property"]["cadence"], items["valley property"]["settled_on"]) == ("quarterly", None)
+
+
+@pytest.mark.parametrize("day,amount", [
+    ("2026-08-20", 75), ("2026-08-20", 3), ("2026-06-20", 75), ("2026-07-10", 75), ("2026-08-20", 999)])
+@pytest.mark.parametrize("track", [False, True])
+def test_a_small_fee_with_the_same_description_leaves_the_bill_paid(c, day, amount, track):
+    tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")
+    tracked = [_tracked("monthly")] if track else []
+    (bill,) = insights.recurring(c, today=date(2026, 8, 31), tracked=tracked)["items"]
+    assert (bill["settled_on"], bill["amount"]) == ("2026-08-12", 2000.0)
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1050.0 - (amount if day[5:7] == "08" else 0))
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("paid", [2000, 2450])
+def test_a_regular_small_fee_with_the_same_description_leaves_the_bill_paid(c, paid, track):
+    """The bank takes $3 with each payment, on the day of August's too."""
+    for month in "678":
+        tx(c, f"2026-0{month}-12", 3, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, paid, "RIVER GATE HOUSING")
+    tracked = [_tracked("monthly")] if track else []
+    assert _settled(c, date(2026, 8, 31), tracked) == "2026-08-12"
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 3500.0 - paid - 3)
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("extra", [("2026-08-12", 500), ("2026-08-14", 390), ("2026-08-14", 500)])
+def test_a_regular_extra_that_came_too_leaves_the_rent_paid(c, extra, track):
+    """The rent and $420 beside it, with one description. August's extra is a little more or less."""
+    for month in "67":
+        tx(c, f"2026-0{month}-12", 420, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    tx(c, extra[0], extra[1], None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2000, "RIVER GATE HOUSING")
+    assert _settled(c, date(2026, 8, 31), [_tracked("monthly")] if track else []) == "2026-08-12"
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 1500.0 - extra[1])
+
+
+@pytest.mark.parametrize("paid,other", [
+    (2450, 1000),    # half of the $2,000 rent, though less than half of what came
+    (1200, 700)])    # more than half of what came, though less than half of the rent
+def test_a_charge_that_could_be_the_bill_is_not_a_small_fee(c, paid, other):
+    tx(c, "2026-08-20", other, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    due, _, _ = _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, paid, "RIVER GATE HOUSING")
+    assert due == 2000.0
+
+
+@pytest.mark.parametrize("day", ["2026-06-20", "2026-08-20"])
+def test_the_merchants_own_small_charge_leaves_the_bill_paid(c, day):
+    """June's rent came without the merchant, and a $100 parking charge with it."""
+    tx(c, day, 100, "Valley Property", name="VALLEY PROPERTY PARKING", cat="Rent & Utilities")
+    for month in "34":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="VALLEY PROPERTY RENT", cat="Rent & Utilities")
+    _paid_without_merchant(c, "Valley Property", "VALLEY PROPERTY RENT", 2000, 2450, "VALLEY PROPERTY RENT")
+    c.execute("UPDATE transactions SET merchant_name = NULL WHERE date = '2026-06-10'")
+    assert insights.budgets(c, "2026-08", date(2026, 8, 31))["total_due"] == 0.0
+
+
+@pytest.mark.parametrize("older", ["2025-02-10", "2025-10-10", "2026-01-10"])
+def test_a_payment_from_before_the_cadences_window_says_nothing(c, older):
+    """A monthly bill is found in its last 7 months: from Jan 31 on."""
+    tx(c, older, 2000, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    due = _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")[0]
+    assert due == 0.0
+
+
+def _rent_and_another(c, rent, rent_days, others, paid):
+    """Valley Property's rent, and `others` and `paid` that came with its description and no merchant."""
+    for day in rent_days:
+        tx(c, day, rent, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day, amount in (*others, paid):
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+
+
+def _settled(c, today, tracked=()):
+    items = insights.recurring(c, today=today, tracked=list(tracked))["items"]
+    return {i["key"]: i["settled_on"] for i in items}["valley property"]
+
+
+RENT_DAYS = [f"2025-{m:02}-10" for m in range(8, 13)] + [f"2026-{m:02}-10" for m in range(1, 8)]
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("rent_days,year_ago,paid,settled", [
+    (RENT_DAYS, ("2025-08-08", 1800), 1800, None),                 # both came last August
+    (RENT_DAYS, ("2025-08-08", 1650), 1800, None),
+    (RENT_DAYS[2:], ("2025-08-08", 1800), 1800, None),             # the rent started later, and 1,800 is not the rent
+    (RENT_DAYS, ("2025-10-24", 1800), 1800, "2026-08-08"),         # no year between them
+    (RENT_DAYS[1:], ("2025-08-08", 2000), 1800, "2026-08-08"),     # last August's rent, without its merchant
+    (RENT_DAYS[1:], ("2025-08-08", 2000), 2000, "2026-08-08")])    # both Augusts' rent, without their merchant
+def test_a_yearly_bill_with_the_same_description_does_not_settle_the_rent(c, rent_days, year_ago, paid, settled, track):
+    _rent_and_another(c, 2000, rent_days, [year_ago], ("2026-08-08", paid))
+    assert _settled(c, date(2026, 8, 12), [_tracked("monthly")] if track else []) == settled
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("others,settled", [
+    ([(f"2026-0{m}-07", 90) for m in range(1, 8)], None),                            # its $225 peak in August
+    ([("2026-06-07", 90), ("2026-07-07", 90)], None),
+    ([("2026-06-07", 90), ("2026-06-19", 3), ("2026-07-07", 90)], None),             # and a fee between them
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-19", 3)], None),             # and a fee in August
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-08", 3)], None),             # and a fee on the day it's paid
+    ([(f"2026-0{m}-07", 30) for m in range(4, 8)], None),                            # its peak is 7.5 times as much
+    ([(f"2026-0{m}-07", 30) for m in range(4, 8)] + [("2026-08-19", 100)], None),    # and something else in August
+    ([("2026-06-07", 3), ("2026-07-07", 3)], "2026-08-08"),                          # fees alone
+    ([("2026-08-08", 150)], "2026-08-08"),                                           # something else on the day it's paid
+    ([("2026-06-07", 90), ("2026-07-07", 90), ("2026-08-08", 90)], "2026-08-08"),    # August's $90 came the same day
+    ([(f"2026-0{m}-07", 90) for m in range(1, 9)], "2026-08-08"),                    # August's $90 came as well
+    ([("2026-07-07", 90)], "2026-08-08"),                                            # one fee
+    ([("2026-06-24", 90), ("2026-07-08", 90)], "2026-08-08"),                        # two weeks, then a month
+    ([("2026-05-28", 90), ("2026-07-07", 90)], "2026-08-08")])                       # two at odd times
+def test_a_seasonal_bill_with_the_same_description_does_not_settle_the_rent(c, others, settled, track):
+    _rent_and_another(c, 450, RENT_DAYS, others, ("2026-08-08", 225))
+    assert _settled(c, date(2026, 8, 12), [_tracked("monthly")] if track else []) == settled
+
+
+def test_a_payment_in_the_rents_gap_at_an_odd_amount_does_not_settle_it(c):
+    _rent_and_another(c, 2000, [d for d in RENT_DAYS if d != "2026-03-10"], [("2026-03-10", 1300)], ("2026-08-08", 1300))
+    assert _settled(c, date(2026, 8, 12)) is None
+
+
+@pytest.mark.parametrize("track", [False, True])
+def test_the_first_two_payments_of_a_monthly_bill_do_not_settle_a_quarterly_one(c, track):
+    quarterly = [f"{y}-{m}-10" for y in (2024, 2025) for m in ("03", "06", "09", "12")] + ["2026-03-10", "2026-06-10"]
+    _rent_and_another(c, 450, quarterly, [("2026-09-12", 300)], ("2026-10-12", 300))
+    assert _settled(c, date(2026, 10, 13), [_tracked("quarterly")] if track else []) is None
+
+
+def test_monthly_payments_with_the_same_description_do_not_settle_a_new_weekly_bill(c):
+    monthly = [(f"2026-0{m}-10", 100) for m in range(3, 7)]
+    _rent_and_another(c, 100, ["2026-07-14", "2026-07-21", "2026-07-28"], monthly, ("2026-08-08", 155))
+    assert _settled(c, date(2026, 8, 9)) is None
+
+
+@pytest.mark.parametrize("track", [False, True])
+@pytest.mark.parametrize("days,settled", [
+    (["2026-07-12", "2026-08-12"], None),     # a new monthly bill, against two years of quarterly ones
+    (["2026-08-12"], None),
+    (["2026-07-12"], None),
+    ([], "2026-09-12")])
+def test_a_new_monthly_bill_does_not_settle_a_quarterly_one_with_a_long_history(c, days, settled, track):
+    quarterly = [f"{y}-{m}-10" for y in (2024, 2025) for m in ("03", "06", "09", "12")] + ["2026-03-10", "2026-06-10"]
+    _rent_and_another(c, 2000, quarterly, [(d, 1800) for d in days], ("2026-09-12", 1800))
+    assert _settled(c, date(2026, 9, 14), [_tracked("quarterly")] if track else []) == settled
+
+
+@pytest.mark.parametrize("track", [False, True])
+def test_a_rent_paid_late_one_month_and_on_time_the_next_is_still_the_rent(c, track):
+    _rent_and_another(c, 2000, RENT_DAYS[:-1], [("2026-07-25", 2000)], ("2026-08-05", 2450))
+    assert _settled(c, date(2026, 8, 6), [_tracked("monthly")] if track else []) == "2026-07-25"
+
+
+def _tracked(cadence):
+    return {"merchant_key": "valley property", "merchant": "Valley Property", "cadence": cadence, "variable": 0,
+            "usual_low": None, "usual_high": None, "stopped_at": None, "anchor_date": "2026-06-10",
+            "anchor_amount": 2000.0, "anchor_transaction_id": "none"}
+
+
+@pytest.mark.parametrize("days,settled", [
+    (["2026-07-10"], "2026-08-12"),                  # July's rent also came without the merchant
+    (["2026-07-10", "2026-07-24"], None),            # and so did something else
+    (["2026-06-24", "2026-07-24"], None)])           # another monthly bill
+def test_a_tracked_bill_is_measured_by_its_own_cadence(c, days, settled):
+    """Tracked from its first charge, so its two charges alone are not yet a bill that is found by itself."""
+    for day in ("2026-05-10", "2026-06-10"):
+        tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day in days:
+        tx(c, day, 2200, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    tx(c, "2026-08-12", 2450, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = insights.recurring(c, today=date(2026, 8, 31), tracked=[_tracked("monthly")])["items"]
+    assert {i["key"]: i["settled_on"] for i in items}["valley property"] == settled
+
+
+def test_two_charges_in_one_month_are_not_both_the_bill(c):
+    for month in "23456":
+        tx(c, f"2026-0{month}-10", 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day, amount in (("2026-07-10", 1850), ("2026-07-24", 1850), ("2026-08-12", 2450)):
+        tx(c, day, amount, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = {i["key"]: i for i in insights.recurring(c, today=date(2026, 8, 5))["items"]}
+    assert items["valley property"]["settled_on"] is None
+
+
+def test_a_monthly_bill_does_not_settle_a_tracked_quarterly_one(c):
+    for day in ("2025-12-10", "2026-03-10", "2026-06-10"):
+        tx(c, day, 2000, "Valley Property", name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    for day in ("2026-07-12", "2026-08-12", "2026-09-12"):
+        tx(c, day, 1800, None, name="RIVER GATE HOUSING", cat="Rent & Utilities")
+    items = insights.recurring(c, today=date(2026, 9, 30), tracked=[_tracked("quarterly")])["items"]
+    assert {i["key"]: i["settled_on"] for i in items}["valley property"] is None
+
+
+@pytest.mark.parametrize("described", [
+    "ACH WITHDRAWAL", "ONLINE PAYMENT BILLMATRIX", "PAYPAL 4471QX", "ACH WITHDRAWAL 88121", "ACH WITHDRAWAL AUTHORIZED",
+    "PREAUTHORIZED DEBIT", "DEBIT CARD PURCHASE", "POS PURCHASE", "PAYPAL INST XFER", "CHECKCARD PURCHASE",
+    "EXTERNAL TRANSFER", "ONLINE BANKING PAYMENT", "BILL PAY SERVICE", "INSTANT TRANSACTION", "WIRE TRANSFER SENT"])
+def test_a_description_that_says_only_how_it_was_paid_is_nobodys(c, described):
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, described) == (2000.0, -950.0, 4450.0)
+
+
+@pytest.mark.parametrize("described", [
+    "ACH WITHDRAWAL AUTHORIZED RIVERSIDE", "PREAUTHORIZED DEBIT RENT", "DEBIT CARD PURCHASE RIVERSIDE",
+    "PAYPAL INST XFER RIVERSIDE"])
+def test_a_way_of_paying_and_what_it_was_for_is_the_bill(c, described):
+    assert _paid_without_merchant(c, "Valley Property", described, 2000, 2450, described) == (0.0, 1050.0, 2450.0)
+
+
+def test_a_bill_taken_off_the_list_does_not_settle_another(c):
+    _paid_without_merchant(c, "Valley Property", "RIVER GATE HOUSING", 2000, 2450, "RIVER GATE HOUSING")
+    off = {"merchant_key": "river gate housing", "merchant": "River Gate Housing", "cadence": "monthly", "variable": 0,
+           "usual_low": None, "usual_high": None, "stopped_at": "2026-08-20", "anchor_date": "2026-08-12",
+           "anchor_amount": 2450.0, "anchor_transaction_id": "none"}
+    (bill,) = insights.recurring(c, today=date(2026, 8, 31), tracked=[off])["items"]
+    assert (bill["key"], bill["settled_on"]) == ("valley property", None)
+
+
+def test_a_renamed_bill_is_known_by_its_new_name_too(c):
+    cap(c, "Rent & Utilities", 200)
+    for day, merchant in (("2026-05-10", "Comcast"), ("2026-06-10", "Comcast"), ("2026-07-10", "Comcast Xfinity")):
+        tx(c, day, 100, merchant, name=f"{merchant.upper()} CABLE", cat="Rent & Utilities")
+    tx(c, "2026-08-12", 155, None, name="COMCAST XFINITY", cat="Rent & Utilities")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 31))
+    assert (b["total_due"], b["left"]) == (0.0, 45.0)
+
+
+@pytest.mark.parametrize("amount", [125, 260])
+def test_a_purchase_is_not_the_service(c, amount):
+    """In the same category, from the same merchant: the $200 bill stays due, below and above its amount."""
+    cap(c, "Rent & Utilities", 300)
+    more = ("2026-08-10", amount, "CITY POWER INTERNET PURCHASE", "Rent & Utilities")
+    assert _described(c, ("CITY POWER INTERNET SERVICE",) * 3, 200, more) is None
+    b, p = (f(c, "2026-08", date(2026, 8, 25)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (200.0, 100.0 - amount, amount + 200.0)
+
+
+@pytest.mark.parametrize("name,amount,settled", [
+    ("UNIT EAST4 REF 55D08", 1200, "2026-08-10"),
+    ("UNIT WEST9 REF 55D08", 1200, None), ("UNIT WEST9", 2700, None),    # another unit, whatever it costs
+    ("UNIT", 2700, None), ("CITY POWER WEST9", 2700, None), ("CITY POWER", 1200, None), ("CITY POWER", 2700, "2026-08-10")])
+def test_a_code_on_every_charge_says_which_bill_it_is(c, name, amount, settled):
+    names = ("UNIT EAST4 REF 88A21", "UNIT EAST4 REF 4C107", "UNIT EAST4 REF 9KX30")
+    assert _described(c, names, 2000, ("2026-08-10", amount, name, "Rent & Utilities")) == settled
+
+
+@pytest.mark.parametrize("name", ["ELECTRIC ACH WEB PMT CONF 7QK22", "ELECTRIC AUTOPAY REF #ZPX1849", "ELECTRIC PPD ID: 90211"])
+@pytest.mark.parametrize("before", ["REF KLM2201", "CONF# KLM2201", "Reference No. 2201", "PPD ID: 44110"])
+def test_a_labelled_reference_is_not_the_bill_even_when_it_repeats(c, before, name):
+    cap(c, "Rent & Utilities", 200)
+    names = (f"ELECTRIC AUTOPAY {before}",) * 3
+    assert _described(c, names, 100, ("2026-08-12", 155, name, "Rent & Utilities")) == "2026-08-12"
+    b, p = (f(c, "2026-08", date(2026, 8, 31)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (0.0, 45.0, 155.0)
+
+
+@pytest.mark.parametrize("name", ["CITY POWER PARKING", "CITY POWER LOCKER", "PARKING 0810"])
+@pytest.mark.parametrize("amount", [120, 260])
+def test_one_part_of_a_bundle_is_not_the_bill_at_any_amount(c, name, amount):
+    cap(c, "Rent & Utilities", 400)
+    names = ("CITY POWER LOCKER AND PARKING",) * 3
+    assert _described(c, names, 200, ("2026-08-10", amount, name, "Rent & Utilities")) is None
+    b, p = (f(c, "2026-08", date(2026, 8, 31)) for f in (insights.budgets, insights.pace_projection))
+    assert (b["total_due"], b["left"], p["projection"]) == (200.0, 200.0 - amount, amount + 200.0)
+
+
+@pytest.mark.parametrize("amount,settled", [(90, None), (155, "2026-08-10")])
+def test_a_new_code_next_to_the_merchant_alone_says_nothing(c, amount, settled):
+    more = ("2026-08-10", amount, "CITY POWER 7QK22", "Rent & Utilities")
+    assert _described(c, ("CITY POWER ELECTRIC",) * 3, 100, more) == settled
+
+
+def test_a_date_on_every_charge_is_not_a_code(c):
+    names = ("RENT 05/10/2026", "RENT 06/10/2026", "RENT 07/10/2026")
+    assert _described(c, names, 2000, ("2026-08-12", 1200, "RENT 08/12/26", "Rent & Utilities")) == "2026-08-12"
+
+
+@pytest.mark.parametrize("cat,settled", [("Other Shopping", None), ("Rent & Utilities", "2026-08-10")])
+def test_a_purchase_that_is_never_a_bill_does_not_settle_one(c, cat, settled):
+    """$125 at the shop of the company that sends the $200 internet bill, and a $20 service fee the same day."""
+    more = (("2026-08-10", 125, "CITY POWER", cat), ("2026-08-10", 20, "CITY POWER SERVICE FEE", "Rent & Utilities"))
+    assert _described(c, ("CITY POWER",) * 3, 200, *more) == settled
+
+
+def test_a_charge_before_the_expected_day_settles_the_bill_only_after_it(c):
+    """$155 on Aug 8, the bill expected on Aug 10: it may be an extra, so the $100 stays due through Aug 10."""
+    cap(c, "Rent & Utilities", 300)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-08", 155, "City Power", cat="Rent & Utilities")
+    due = [insights.budgets(c, "2026-08", date(2026, 8, day))["total_due"] for day in (8, 10, 11, 31)]
+    assert due == [100.0, 100.0, 0.0, 0.0]
+    tx(c, "2026-08-10", 100, "City Power", cat="Rent & Utilities")        # the bill itself: paid, both spent
+    b = insights.budgets(c, "2026-08", date(2026, 8, 10))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (255.0, 0.0, 45.0)
+
+
+def test_a_changed_bill_settles_on_its_day(c):
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-10", 155, "City Power", cat="Rent & Utilities")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 10))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (155.0, 0.0, 45.0)
+
+
+def test_an_extra_charge_does_not_hide_the_bill_that_came_after_it(c):
+    """$20 on Aug 3, then the changed bill on Aug 11: the bill is settled, both are spent once."""
+    cap(c, "Rent & Utilities", 200)
+    _monthly(c, "City Power", 100, ("2026-04-10", "2026-05-10", "2026-06-10", "2026-07-10"), "Rent & Utilities")
+    tx(c, "2026-08-03", 20, "City Power", cat="Rent & Utilities")
+    tx(c, "2026-08-11", 155, "City Power", cat="Rent & Utilities")
+    b = insights.budgets(c, "2026-08", date(2026, 8, 12))
+    assert (b["total_spend"], b["total_due"], b["left"]) == (175.0, 0.0, 25.0)
+
+
 def test_no_caps(c):
     tx(c, "2026-09-03", 50, "Chipotle", cat="Eating Out")
     b = insights.budgets(c, "2026-09", TODAY)

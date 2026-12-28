@@ -582,7 +582,7 @@ BASIS_WORDS = valuation.BASIS_WORDS
 # --- bills, loans, holdings, cash flow ------------------------------------------------------------------
 
 BILL_FIELDS = ("merchant", "key", "kind", "category", "amount", "cadence", "interval_days", "charges", "last_date",
-               "next_expected", "days_until", "status", "paid_this_month", "monthly_amount",
+               "next_expected", "days_until", "status", "paid_this_month", "settled_on", "monthly_amount",
                # TASK-21: the schedule's words, a changing amount's estimate and usual range, tracked by hand or found,
                # the account the last charge came from, and whether it was far from what the owner said is usual
                "cadence_label", "variable", "estimate", "amount_label", "usual", "source", "last_amount", "last_account",
