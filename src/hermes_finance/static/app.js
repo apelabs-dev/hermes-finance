@@ -4737,6 +4737,18 @@
     sync();
   }
 
+  function renameConnection(it) {
+    const input = h('input', {type: 'text', value: it.label || '', placeholder: it.connection_label || it.institution_name || ''});
+    const err = h('p', {class: 'formerr', role: 'alert'});
+    modal('Rename connection',
+      h('div', {}, h('p', {}, 'Shown instead of the automatic name. Leave it empty to go back to the automatic one.'), input, err),
+      [{label: 'Save', primary: true, onclick: async () => {
+        try {
+          await post('/api/connection/label', {item_id: it.item_id, label: input.value.trim() || null});
+        } catch (e) { err.textContent = `Could not save: ${e.message}`; return; }   // keep the draft, say why
+        closeModal(); refresh();
+      }}, {label: 'Cancel', onclick: () => closeModal()}]);
+  }
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
     const pendingItems = active.filter((it) => it.status === 'pending_verification');
@@ -4760,23 +4772,14 @@
             : quota ? 'Daily request budget used up'
               : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`;
       const action = it.removed_at ? null
-        : revoked || subscription ? h('button', {class: 'rc', type: 'button', dataset: {fixbridge: '1'}}, 'Fix at Bridge')
-          : h('button', {class: 'btn sm ghost', type: 'button', dataset: {sfsync: '1'},
-            'aria-label': `Update ${instShort(name)} with SimpleFIN`}, 'Update');
+        : revoked || subscription ? [renameBtn(it), h('button', {class: 'rc', type: 'button', dataset: {fixbridge: '1'}}, 'Fix at Bridge')]
+          : [renameBtn(it), h('button', {class: 'btn sm ghost', type: 'button', dataset: {sfsync: '1'},
+            'aria-label': `Update ${instShort(name)} with SimpleFIN`}, 'Update')];
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name), tag('SimpleFIN', 'sf', 'Connected through SimpleFIN Bridge')),
           h('span', {}, state)), action);
     };
     const renameBtn = (it) => h('button', {class: 'btn sm ghost', type: 'button', onclick: () => renameConnection(it)}, 'Rename');
-    const renameConnection = (it) => {
-      const input = h('input', {type: 'text', value: it.label || '', placeholder: it.connection_label || it.institution_name || ''});
-      modal('Rename connection',
-        h('div', {}, h('p', {}, 'Shown instead of the automatic name. Leave it empty to go back to the automatic one.'), input),
-        [{label: 'Save', primary: true, onclick: async () => {
-          await post('/api/connection/label', {item_id: it.item_id, label: input.value.trim() || null});
-          closeModal(); refresh();
-        }}, {label: 'Cancel', onclick: () => closeModal()}]);
-    };
     const line = (it) => it.provider === 'enablebanking' ? HF.enableBankingRow(it) : it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
@@ -4793,7 +4796,7 @@
           h('span', {}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
             : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
               ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
-        acts.length ? h('span', {class: 'pendacts'}, ...acts) : null);
+        acts.length ? h('span', pending ? {class: 'pendacts'} : {}, ...acts) : null);   // the wrap is for pending rows only
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
       h('div', {class: 'slotbig'}, ring(d.slots_used / d.slot_limit, ACC, 78, 8, h('b', {class: 'v', style: {'font-size': '18px'}}, String(d.slots_used)),
@@ -5571,7 +5574,7 @@
     api, post, show, PAGES, S, RENDER, BOARDS, HOOKS, TX, KIND, SUBTYPE, openSheet, closeModal, closeBtn, backBtn, modal, trapFocus,
     help, helpBills, toast, hideToast, card, small, msgBox, emptyNote, ghostRow, skel, skeleton, errorCard, pack, lnk, hashFor, parseHash,
     route, refresh, syncNow, ensureAccounts, ensureCategories, categoriesChanged, loadAccounts, loadCounts, parseAmount, reloadBudgets, updateTx, loadTx,
-    txParams, txWindowParams, txFiltered, slotInfo, opt, openAdd, connectBank, notCounted, leftOut, worthOf, customMode, applyCap, capEditor,
+    txParams, txWindowParams, txFiltered, slotInfo, opt, openAdd, connectBank, notCounted, leftOut, worthOf, customMode, applyCap, capEditor, renameConnection,
     field: (...a) => field(...a), checkField: (...a) => checkField(...a)};
   for (const ext of window.HF_EXT || []) {
     try {

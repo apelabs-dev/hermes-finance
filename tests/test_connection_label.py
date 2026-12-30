@@ -36,6 +36,26 @@ def test_a_stored_label_wins_and_clearing_restores_the_numbering(tmp_path):
     conn.close()
 
 
+def test_renaming_the_first_login_keeps_the_second_numbered(tmp_path):
+    conn = db.connect(tmp_path / "x.db")
+    _two_chases(conn)
+    api.set_connection_label(conn, {"item_id": "item_a", "label": "Chase Maggie"})
+    labels = connection_labels(conn)
+    assert labels["item_a"] == "Chase Maggie"
+    assert labels["item_b"] == "Chase · login 2"   # the unedited login keeps its automatic name
+    conn.close()
+
+
+def test_label_is_single_line_and_bounded(tmp_path):
+    conn = db.connect(tmp_path / "x.db")
+    _two_chases(conn)
+    with pytest.raises(api.ApiError):
+        api.set_connection_label(conn, {"item_id": "item_a", "label": "Chase\nMaggie"})
+    with pytest.raises(api.ApiError):
+        api.set_connection_label(conn, {"item_id": "item_a", "label": "x" * 61})
+    conn.close()
+
+
 def test_unknown_connection_and_bad_types(tmp_path):
     conn = db.connect(tmp_path / "x.db")
     _two_chases(conn)

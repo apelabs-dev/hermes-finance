@@ -7,7 +7,7 @@
 (window.HF_EXT = window.HF_EXT || []).push((X) => {
   'use strict';
   const {h, fill, icon, ia, instShort, plural, pad, fmtDate, daysFrom, todayISO, syncLabel, api, post, S, HOOKS, openSheet, closeModal,
-    closeBtn, backBtn, toast, hideToast, openAdd} = X;
+    closeBtn, backBtn, toast, hideToast, openAdd, renameConnection} = X;
   const URL_ = '/api/enablebanking';
   const VENDOR = 'ins_hf_enablebanking';
   const RETURN = 'http://127.0.0.1:18765/enablebanking/callback';
@@ -544,7 +544,8 @@
         onclick: () => { close(true); run(); }}, text);
       const until = untilText(it);
       const menu = h('div', {class: 'eb-menu', role: 'menu', 'aria-label': [nameOf(it), 'Enable Banking', until].filter(Boolean).join(', ')},
-        h('div', {class: 'eb-about', 'aria-hidden': 'true'}, 'Enable Banking', until ? h('span', {}, until) : null), item('Renew consent', () => X.renewBank(it)),
+        h('div', {class: 'eb-about', 'aria-hidden': 'true'}, 'Enable Banking', until ? h('span', {}, until) : null), item('Rename', () => renameConnection(it)),
+        item('Renew consent', () => X.renewBank(it)),
         item('Disconnect', () => askDisconnect(it), ' eb-red'));
       document.body.append(menu);
       const at = btn.getBoundingClientRect();

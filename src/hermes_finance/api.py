@@ -1089,6 +1089,8 @@ def set_connection_label(conn: sqlite3.Connection, data: dict[str, Any]) -> dict
     if conn.execute("SELECT 1 FROM items WHERE item_id = ?", (item_id,)).fetchone() is None:
         raise ApiError("unknown connection", 404)
     stored = label.strip() if isinstance(label, str) and label.strip() else None
+    if stored is not None and (len(stored) > 60 or any(ord(c) < 32 or ord(c) == 127 for c in stored)):
+        raise ApiError("label must be a single line of at most 60 characters")
     with conn:
         conn.execute("UPDATE items SET label = ? WHERE item_id = ?", (stored, item_id))
     return {"item_id": item_id, "label": stored}
