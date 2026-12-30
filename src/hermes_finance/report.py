@@ -16,13 +16,18 @@ from .db import ais_balance_state, blocked_duplicates, slots_used
 
 def connection_labels(conn: sqlite3.Connection) -> dict[str, str]:
     """item_id -> the name a connection is shown with. A bank may hold several logins (issue #41), so the live Items at
-    one institution are numbered in creation order: "Nova", "Nova · login 2". One source for the Accounts page, the
-    sync panel, `finance status` and the finance_status tool."""
+    one institution are numbered in creation order: "Nova", "Nova · login 2". A connection the owner has renamed
+    (items.label) shows that name instead. One source for the Accounts page, the sync panel, `finance status` and
+    the finance_status tool."""
     labels: dict[str, str] = {}
     seen: dict[str, int] = {}
-    for r in conn.execute("SELECT item_id, institution_id, institution_name, removed_at FROM items "
-                          "ORDER BY created_at"):
+    has_label = "label" in {r[1] for r in conn.execute("PRAGMA table_info(items)")}   # a not-yet-upgraded database
+    for r in conn.execute("SELECT item_id, institution_id, institution_name, removed_at"
+                          + (", label" if has_label else "") + " FROM items ORDER BY created_at"):
         name = r["institution_name"] or r["institution_id"] or r["item_id"]
+        if has_label and r["label"] and r["label"].strip():
+            labels[r["item_id"]] = r["label"].strip()
+            continue
         if r["removed_at"] is None and r["institution_id"]:
             n = seen[r["institution_id"]] = seen.get(r["institution_id"], 0) + 1
             labels[r["item_id"]] = name if n == 1 else f"{name} · login {n}"

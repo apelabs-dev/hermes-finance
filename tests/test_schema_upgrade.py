@@ -849,7 +849,7 @@ def test_upgrade_from_v23_adds_categories_colour_and_keeps_every_row(data_dir):
     assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 23
 
     conn = db.connect(path)
-    assert db.SCHEMA_VERSION == 32 and conn.execute("PRAGMA user_version").fetchone()[0] == 32
+    assert db.SCHEMA_VERSION == 33 and conn.execute("PRAGMA user_version").fetchone()[0] == 33
     cols = [r[1] for r in conn.execute("PRAGMA table_info(categories)")]
     assert cols[-1] == "colour" and cols.count("colour") == 1
     assert next(r[2:] for r in conn.execute("PRAGMA table_info(categories)") if r[1] == "colour")[:1] == ("TEXT",)
@@ -862,6 +862,9 @@ def test_upgrade_from_v23_adds_categories_colour_and_keeps_every_row(data_dir):
         if t == "settings":                                         # nothing is written by the step itself
             got = [r for r in got if r in before[t]]
         if t == "manual_accounts":                                  # v31 (synced loan) adds one column, NULL on every row
+            assert {r[-1] for r in got} == {None}
+            got = [r[:-1] for r in got]
+        if t == "items":                                            # v33 adds items.label, NULL on every old row
             assert {r[-1] for r in got} == {None}
             got = [r[:-1] for r in got]
         assert got == before[t], t

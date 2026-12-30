@@ -4767,20 +4767,33 @@
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name), tag('SimpleFIN', 'sf', 'Connected through SimpleFIN Bridge')),
           h('span', {}, state)), action);
     };
+    const renameBtn = (it) => h('button', {class: 'btn sm ghost', type: 'button', onclick: () => renameConnection(it)}, 'Rename');
+    const renameConnection = (it) => {
+      const input = h('input', {type: 'text', value: it.label || '', placeholder: it.connection_label || it.institution_name || ''});
+      modal('Rename connection',
+        h('div', {}, h('p', {}, 'Shown instead of the automatic name. Leave it empty to go back to the automatic one.'), input),
+        [{label: 'Save', primary: true, onclick: async () => {
+          await post('/api/connection/label', {item_id: it.item_id, label: input.value.trim() || null});
+          closeModal(); refresh();
+        }}, {label: 'Cancel', onclick: () => closeModal()}]);
+    };
     const line = (it) => it.provider === 'enablebanking' ? HF.enableBankingRow(it) : it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
       const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
+      const acts = [];
+      if (!it.removed_at) {
+        acts.push(renameBtn(it));
+        acts.push(pending ? verifyBtn(it.item_id, instShort(name), 'btn sm ghost')
+          : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
+        if (pending) acts.push(cancelPendingBtn(it.item_id, instShort(name), 'btn sm ghost'));
+      }
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)),
           h('span', {}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
             : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
               ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
-        it.removed_at ? null : pending
-          ? h('span', {class: 'pendacts'},
-              verifyBtn(it.item_id, instShort(name), 'btn sm ghost'),
-              cancelPendingBtn(it.item_id, instShort(name), 'btn sm ghost'))
-          : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
+        acts.length ? h('span', {class: 'pendacts'}, ...acts) : null);
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
       h('div', {class: 'slotbig'}, ring(d.slots_used / d.slot_limit, ACC, 78, 8, h('b', {class: 'v', style: {'font-size': '18px'}}, String(d.slots_used)),

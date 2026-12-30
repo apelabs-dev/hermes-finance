@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import caticons, config
 
-SCHEMA_VERSION = 32  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
+SCHEMA_VERSION = 33  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_reviews;
                      # 4: manual_accounts, manual_balance_history, loan_payments, holding_snapshots;
                      # 5: institutions, security_logos; 6: settings;
                      # 7: manual_accounts vin..value_source, asset_valuations, vin_decodes, api_usage, api_calls;
@@ -76,6 +76,8 @@ SCHEMA_VERSION = 32  # 2: balance_snapshots; 3: ai_runs, ai_run_groups, ai_revie
                      # 32 (Enable Banking, issue #61): ais_sessions, one row per bank consent with the session id that
                      #    closes it. A consent from before this version gets a row with no id (_v32_ais_sessions).
                      #    And ais_connections, how often a connection was disconnected or brought back.
+                     # 33 (connection label): items.label (ADDED_COLUMNS), a connection's own name set by the owner;
+                     #    NULL keeps the computed "login N" numbering.
 
 # link_attempts.outcome (documented here, never inside the stored CREATE text: a fresh and an upgraded database must
 # have byte-identical sqlite_master rows — tests/test_schema_v25_pdf.py compares them):
@@ -699,7 +701,7 @@ DROP VIEW IF EXISTS v_items;
 -- Items without the access token.
 CREATE VIEW v_items AS
 SELECT item_id, institution_id, institution_name, status, error_code, error_message, products,
-       txn_update_status, created_at, last_sync_at, removed_at, provider
+       txn_update_status, created_at, last_sync_at, removed_at, provider, label
 FROM items;
 
 -- Effective category: classification row (user > user rule > ai > ai rule > plaid, materialized by
@@ -949,6 +951,8 @@ ADDED_COLUMNS = [
     ("link_attempts", "completion", "TEXT"),                                        # v28 (Link review): SHA-256 of the
     # Link completion's public token — one row per completion, so a repeated submission, a decline, a lapse or a
     # retry never adds a second possible-slot count. Never binding: _require_match() does not read it.
+    ("items", "label", "TEXT"),                                                     # v33: a connection's own name, set
+    # by the owner; NULL = the computed "login N" numbering (report.connection_labels)
 ]
 
 # v23 (categories): the 36 seeded rows, by name, are built-ins (catops.py's built-in guard reads this).
