@@ -664,11 +664,11 @@ def test_the_dots_menu(site, browser, width):
     browser.js(f"({more}.focus(), {more}.click(), 1)")
     menu = browser.js("""(() => { const m = document.querySelector('.eb-menu'), r = m.getBoundingClientRect();
       return {about: m.querySelector('.eb-about').innerText, says: m.getAttribute('aria-label'), items: [...m.querySelectorAll('[role=menuitem]')].map((x) => x.textContent), box: [r.left, r.top, innerWidth - r.right, innerHeight - r.bottom], focus: document.activeElement.textContent}; })()""")
-    assert menu["items"] == ["Renew consent", "Disconnect"] and min(menu["box"]) >= 8 and menu["focus"] == "Renew consent"
+    assert menu["items"] == ["Rename", "Renew consent", "Disconnect"] and min(menu["box"]) >= 8 and menu["focus"] == "Rename"
     assert re.fullmatch(r"Enable Banking\nConsent until [A-Z][a-z]{2} \d+(, \d{4})?", menu["about"])
     assert menu["says"] == "Alpha Bank, " + menu["about"].replace("\n", ", ")
     key = lambda k: browser.js(f"(document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: '{k}', bubbles: true, cancelable: true}})), document.activeElement.textContent)")  # noqa: E731
-    assert [key("ArrowDown"), key("ArrowDown"), key("ArrowUp")] == ["Disconnect", "Renew consent", "Disconnect"]
+    assert [key("ArrowDown"), key("ArrowDown"), key("ArrowUp")] == ["Renew consent", "Disconnect", "Renew consent"]
     key("Escape")
     gone = f"(!document.querySelector('.eb-menu') && {more}.getAttribute('aria-expanded') === 'false')"
     assert browser.js(f"{gone} && document.activeElement === {more}")
