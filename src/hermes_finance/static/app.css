@@ -190,9 +190,9 @@ aside#side { background: var(--side); border-right: 1px solid #161a24; position:
 /* In the narrow surfaces (Bank connections' card, the sidebar list) the two actions leave the state line a few
    characters, so there they sit on their own line under it, right-aligned: the full state reads, nothing is cut
    (layout gate: the full DB's pending row at every width). */
-.conn:has(.pendacts), .bank .relogin:has(.pendacts) { flex-wrap: wrap; row-gap: 4px; }
-.conn:has(.pendacts) .grow, .bank .relogin:has(.pendacts) > span:first-child { flex: 1 1 100%; }
-.conn:has(.pendacts) .pendacts, .bank .relogin:has(.pendacts) .pendacts { margin-left: auto; }
+.bank .relogin:has(.pendacts) { flex-wrap: wrap; row-gap: 4px; }
+.bank .relogin:has(.pendacts) > span:first-child { flex: 1 1 100%; }
+.bank .relogin:has(.pendacts) .pendacts { margin-left: auto; }
 .foot { margin-top: auto; border-top: 1px solid #161a24; padding: 16px 10px 0; }
 .foot .slots b { color: var(--fg); font-weight: 600; }
 .meter { height: 6px; border-radius: 4px; background: #1a1e29; margin: 8px 0 14px; overflow: hidden; }
@@ -791,7 +791,7 @@ span.nmrow > .mk { flex: none; margin-left: .35em; white-space: nowrap; }
 .conn.removed { opacity: .6; }
 /* Update on a healthy bank (Settings → Bank connections, the Link sheet): quiet, never louder than Reconnect */
 .conn .upd { flex: none; white-space: nowrap; padding: 6px 10px; font-size: 13px; }
-.conn:has(.upd) .grow { min-width: 0; }
+.conn:has(.upd, .eb-more) .grow { min-width: 0; }
 .conn .grow > b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
 .duph { margin: 20px 0 2px; font-size: 15px; font-weight: 650; }
 .dupp { margin: 0 0 6px; font-size: 13.5px; line-height: 1.45; }

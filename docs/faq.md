@@ -39,7 +39,7 @@ It depends on how it's connected. In every case the history stays.
 
 - **SimpleFIN**: Settings → Connections → SimpleFIN → **Remove**. This removes it on this computer only, so remove the
   app at SimpleFIN Bridge too ([details](simplefin.md#disconnect-and-reconnect)).
-- **A European bank**: Accounts, the dots after the bank's name, **Disconnect**. The app also asks Enable Banking to close
+- **A European bank**: Accounts, the dots at the end of the bank's row, **Disconnect**. The app also asks Enable Banking to close
   its access, and tells you when that isn't confirmed
   ([details](enablebanking.md#connect-renew-and-disconnect-in-the-dashboard)).
 - **Plaid**: there is no remove for a connection you keep, and the app never calls Plaid's `/item/remove`. A bank that

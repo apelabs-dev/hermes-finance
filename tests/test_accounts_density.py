@@ -81,11 +81,11 @@ CONNECTION_LAYOUT = r"""(() => {
       +parseFloat(rs.borderTopWidth)+parseFloat(rs.borderBottomWidth);
     if(rr.height>max+1) bad('connection exceeds two text lines plus padding',row);
     if(status && status.getBoundingClientRect().top<nr.bottom-1) bad('connection status is not below name',row);
-    const update=row.querySelector('.upd');
+    const update=row.querySelector('.upd, .eb-more');
     if(update) {
       const ur=update.getBoundingClientRect();
       if(ur.left<nr.right-1 || Math.abs(ur.right-rr.right)>1) bad('Update is not at right',row);
-      if(coarse && ur.height<44) bad('Update coarse-pointer target below 44px',update);
+      if(coarse && update.matches('.upd') && ur.height<44) bad('Update coarse-pointer target below 44px',update);
     }
   }
   return {errors,rows:rows.length};

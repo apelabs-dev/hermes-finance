@@ -361,7 +361,7 @@ def test_a_pending_connection_says_so_and_offers_check_again(browser, site):
     row = browser.js("[...document.querySelectorAll('#page .conn')].find((r) => r.querySelector('b')"
                      ".textContent === 'Harbor').innerText")
     assert "Waiting for verification" in row and "not in totals" in row, row
-    browser.js("document.querySelector('#page .conn button[data-verifyitem]').click()")
+    pick(browser, PENDING_ROW, "Check again")
     settle(browser, 2)
     verifies = [c for c in browser.js("window.__calls") if c[0] == "/api/exchange/verify"]
     assert len(verifies) == 1 and verifies[0][1]["item_id"] == "demo_harbor_pending"
@@ -441,6 +441,12 @@ def test_two_logins_at_one_bank_read_as_two_connections(browser, site):
     assert browser.problems() == []
 
 
+def pick(browser, row, text):
+    """An action from a bank row's dots menu."""
+    browser.js(f"({row}.querySelector('.eb-more').click(), [...document.querySelectorAll('.eb-menu [role=menuitem]')]"
+               f".find((b) => b.textContent === {text!r}).click(), 1)")
+
+
 PENDING_ROW = ("[...document.querySelectorAll('#page .conn')].find((r) => "
                "r.querySelector('b').textContent === 'Harbor')")
 
@@ -452,7 +458,7 @@ def test_check_again_shows_the_recovery_warning(browser, site):
     warning = ("The connection is active. Its pending recovery copy was kept. "
                "Once storage is writable, use Sync now in the dashboard to retry the recovery write.")
     browser.js(f"window.__verifyWarning = {warning!r}; window.__calls = []")
-    browser.js(f"{PENDING_ROW}.querySelector('button[data-verifyitem]').click()")
+    pick(browser, PENDING_ROW, "Check again")
     settle(browser, 2)
 
     msg = browser.js("document.querySelector('#msg').innerText")
@@ -484,7 +490,7 @@ def test_the_check_again_warning_is_readable_in_both_themes(browser, site):
     dark. The contrast helper is the one tests/test_budget_editor_sheet.py already uses."""
     accounts(browser, site)
     browser.js("window.__verifyWarning = 'The connection is active. Its pending recovery copy was kept.'")
-    browser.js(f"{PENDING_ROW}.querySelector('button[data-verifyitem]').click()")
+    pick(browser, PENDING_ROW, "Check again")
     settle(browser, 2)
 
     for theme in ("dark", "light"):
@@ -504,7 +510,7 @@ def test_a_pending_connection_can_be_cancelled_without_a_question(browser, site)
     the confirm step says the slot stays used and nothing is revoked at Plaid."""
     accounts(browser, site)
     browser.js("window.__calls = []; window.__declineFails = false; window.__declineAlready = false")
-    browser.js(f"{PENDING_ROW}.querySelector('button[data-cancelitem]').click()")
+    pick(browser, PENDING_ROW, "Cancel connection")
     settle(browser)
     text = browser.js("document.querySelector('#sheet').innerText")
     assert "Cancel this connection?" in text, text
@@ -540,7 +546,7 @@ def test_a_cancel_that_loses_the_race_says_the_connection_is_active(browser, sit
     """L4 in the page: a 409 already_connected is shown, never treated as a success."""
     accounts(browser, site)
     browser.js("window.__calls = []; window.__declineFails = false; window.__declineAlready = true")
-    browser.js(f"{PENDING_ROW}.querySelector('button[data-cancelitem]').click()")
+    pick(browser, PENDING_ROW, "Cancel connection")
     settle(browser)
     click(browser, "Cancel connection")
     settle(browser, 2)
@@ -558,7 +564,7 @@ def test_a_row_cancel_works_after_the_overlap_prompt_was_dismissed(browser, site
                "window.__declineReal = true")
     row = ("[...document.querySelectorAll('#page .conn')].find((r) => "
            "r.querySelector('b').textContent === 'U.S. Bank · login 2')")
-    browser.js(f"{row}.querySelector('button[data-cancelitem]').click()")
+    pick(browser, row, "Cancel connection")
     settle(browser)
     assert "Cancel this connection?" in browser.js("document.querySelector('#sheet').innerText")
     click(browser, "Cancel connection")

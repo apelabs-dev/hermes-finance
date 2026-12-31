@@ -1047,15 +1047,11 @@
   // A stored Item whose evidence Plaid has not confirmed yet (issue #41): Reconnect would activate it without that
   // proof, so its actions are Check again (/api/exchange/verify) and a local Cancel (the item-only decline). The
   // confirm step says what Cancel does: the row and its slot stay, nothing is revoked at Plaid.
-  const verifyBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button', dataset: {verifyitem: itemId},
+  const verifyBtn = (itemId, name) => h('button', {class: 'rc', type: 'button', dataset: {verifyitem: itemId},
     'aria-label': `Check ${name || 'this connection'} again with Plaid`}, 'Check again');
-  const cancelPendingBtn = (itemId, name, cls = 'rc') => h('button', {class: cls, type: 'button',
+  const cancelPendingBtn = (itemId, name) => h('button', {class: 'rc', type: 'button',
     dataset: {cancelitem: itemId, cancelname: name || ''}, 'aria-label': `Cancel ${name || 'this connection'}`},
     'Cancel');
-  // A healthy bank: the same update-mode Link (with account selection) as Reconnect, so a card or account opened later
-  // joins the connection it already has. Never a new Item, so it uses no Plaid slot.
-  const updateBtn = (itemId, name) => h('button', {class: 'btn sm ghost upd', type: 'button', 'data-item': itemId,
-    'aria-label': `Update ${name} accounts`}, 'Update');
 
   // ---------- card packing ---------------------------------------------------------------------
   // Cards marked .grow have a chart that takes up any extra height (.fillh), so they stretch like list cards.
@@ -4737,6 +4733,67 @@
     sync();
   }
 
+  // A bank connection's actions, behind the dots at the end of its row, the same for every provider. An item is
+  // {text, run} or {text, data} (data-* the page's click handler already answers); red marks the one that ends the
+  // connection. Placed once under the button, so it closes when the page moves.
+  let closeRowMenu = null;
+  function rowMenu(name, items, {about, note} = {}) {
+    const btn = h('button', {class: 'eb-more', type: 'button', 'aria-label': `More for ${name}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false'}, icon('dots'));
+    const open = (last) => {
+      if (closeRowMenu) closeRowMenu(false);
+      const rows = items.map((x) => h('button', {class: `eb-item${x.red ? ' eb-red' : ''}`, type: 'button', role: 'menuitem', tabindex: '-1', dataset: x.data || {},
+        onclick: () => { close(true); if (x.run) x.run(); }}, x.text));
+      const menu = h('div', {class: 'eb-menu', role: 'menu', 'aria-label': [name, about, note].filter(Boolean).join(', ')},
+        about ? h('div', {class: 'eb-about', 'aria-hidden': 'true'}, about, note ? h('span', {}, note) : null) : null, rows);
+      document.body.append(menu);
+      const at = btn.getBoundingClientRect();
+      const box = menu.getBoundingClientRect();
+      const bar = document.querySelector('.tabbar');
+      const floor = innerHeight - (bar ? bar.getBoundingClientRect().height : 0) - 8;
+      menu.style.left = `${Math.max(8, Math.min(at.right, innerWidth - 8) - box.width)}px`;
+      menu.style.top = `${at.bottom + 6 + box.height > floor ? at.top - 6 - box.height : at.bottom + 6}px`;
+      btn.setAttribute('aria-expanded', 'true');
+      const outside = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(false); };
+      const stop = window.HFPopClose.watch({root: menu, trigger: btn, close: (focus) => close(focus)});
+      const close = (focus) => {
+        if (closeRowMenu !== close) return;
+        closeRowMenu = null;
+        stop();
+        document.removeEventListener('pointerdown', outside, true);
+        menu.remove();
+        btn.setAttribute('aria-expanded', 'false');
+        if (focus) window.HFPopClose.focus(btn);
+      };
+      closeRowMenu = close;
+      document.addEventListener('pointerdown', outside, true);
+      menu.addEventListener('keydown', (e) => {
+        const i = rows.indexOf(document.activeElement);
+        const to = {ArrowDown: (i + 1) % rows.length, ArrowUp: (i - 1 + rows.length) % rows.length, Home: 0, End: rows.length - 1}[e.key];
+        if (to != null) { e.preventDefault(); rows[to].focus(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (e.key === 'Tab') close(true);
+      });
+      rows[last ? rows.length - 1 : 0].focus();
+    };
+    btn.addEventListener('click', () => { if (btn.getAttribute('aria-expanded') === 'true') closeRowMenu(true); else open(false); });
+    btn.addEventListener('keydown', (e) => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); open(e.key === 'ArrowUp'); } });
+    return btn;
+  }
+
+  function renameConnection(it) {
+    const input = h('input', {id: 'conn-label', type: 'text', autocomplete: 'off', maxlength: '60', value: it.label || '',
+      placeholder: it.connection_label || it.institution_name || ''});
+    const err = h('p', {class: 'formerr', role: 'alert'});
+    modal('Rename connection',
+      h('div', {}, h('p', {}, 'Shown instead of the automatic name. Leave it empty to go back to the automatic one.'),
+        h('div', {class: 'fld'}, h('label', {for: 'conn-label'}, 'Name'), h('div', {class: 'inp'}, input)), err),
+      [{label: 'Save', primary: true, onclick: async () => {
+        try {
+          await post('/api/connection/label', {item_id: it.item_id, label: input.value.trim() || null});
+        } catch (e) { err.textContent = `Could not save: ${e.message}`; return; }   // keep the draft, say why
+        closeModal(); refresh();
+      }}, {label: 'Cancel', onclick: () => closeModal()}]);
+  }
   function connectionsCard(d) {
     const active = d.items.filter((it) => !it.removed_at);
     const pendingItems = active.filter((it) => it.status === 'pending_verification');
@@ -4759,28 +4816,28 @@
           : subscription ? 'SimpleFIN subscription needed'
             : quota ? 'Daily request budget used up'
               : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`;
-      const action = it.removed_at ? null
-        : revoked || subscription ? h('button', {class: 'rc', type: 'button', dataset: {fixbridge: '1'}}, 'Fix at Bridge')
-          : h('button', {class: 'btn sm ghost', type: 'button', dataset: {sfsync: '1'},
-            'aria-label': `Update ${instShort(name)} with SimpleFIN`}, 'Update');
+      const action = it.removed_at ? null : rowMenu(name, [revoked || subscription ? {text: 'Fix at Bridge', data: {fixbridge: '1'}}
+        : {text: 'Update', data: {sfsync: '1'}}, rename(it)]);
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name), tag('SimpleFIN', 'sf', 'Connected through SimpleFIN Bridge')),
-          h('span', {}, state)), action);
+          h('span', {class: bad ? 'eb-bad' : null}, state)), action);
     };
+    const rename = (it) => ({text: 'Rename', run: () => renameConnection(it)});
     const line = (it) => it.provider === 'enablebanking' ? HF.enableBankingRow(it) : it.provider === 'simplefin' ? simplefinLine(it) : (() => {
       const pending = !it.removed_at && it.status === 'pending_verification';
       const bad = !it.removed_at && (it.status !== 'active' || it.error_code);
       const name = it.connection_label || it.institution_name || it.institution_id || it.item_id;
+      // Update is the same update-mode Link (with account selection) as Reconnect, so a card or account opened later joins
+      // the connection it already has. Never a new Item, so it uses no Plaid slot.
+      const acts = pending ? [{text: 'Check again', data: {verifyitem: it.item_id}}, rename(it),
+        {text: 'Cancel connection', red: true, data: {cancelitem: it.item_id, cancelname: instShort(name)}}]
+        : [{text: bad ? 'Reconnect' : 'Update', data: {item: it.item_id}}, rename(it)];
       return h('div', {class: `conn${it.removed_at ? ' removed' : ''}`}, ia(name, 's', it.removed_at ? null : bad ? 'bad' : 'ok', it.institution_id),
         h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)),
-          h('span', {}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
+          h('span', {class: bad && !pending ? 'eb-bad' : null}, it.removed_at ? 'Removed · still uses a slot' : pending ? 'Waiting for verification · not in totals yet'
             : bad ? `${it.error_code === 'ITEM_LOGIN_REQUIRED' || it.status === 'login_required'
               ? 'Needs a re-login' : `Problem: ${it.error_code || it.status}`}` : `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`)),
-        it.removed_at ? null : pending
-          ? h('span', {class: 'pendacts'},
-              verifyBtn(it.item_id, instShort(name), 'btn sm ghost'),
-              cancelPendingBtn(it.item_id, instShort(name), 'btn sm ghost'))
-          : bad ? reconnectBtn(it.item_id) : updateBtn(it.item_id, instShort(name)));
+        it.removed_at ? null : rowMenu(name, acts));
     })();
     return card({title: 'Bank connections', icon: 'link', rgb: RGB.acc},
       h('div', {class: 'slotbig'}, ring(d.slots_used / d.slot_limit, ACC, 78, 8, h('b', {class: 'v', style: {'font-size': '18px'}}, String(d.slots_used)),
@@ -5558,7 +5615,7 @@
     api, post, show, PAGES, S, RENDER, BOARDS, HOOKS, TX, KIND, SUBTYPE, openSheet, closeModal, closeBtn, backBtn, modal, trapFocus,
     help, helpBills, toast, hideToast, card, small, msgBox, emptyNote, ghostRow, skel, skeleton, errorCard, pack, lnk, hashFor, parseHash,
     route, refresh, syncNow, ensureAccounts, ensureCategories, categoriesChanged, loadAccounts, loadCounts, parseAmount, reloadBudgets, updateTx, loadTx,
-    txParams, txWindowParams, txFiltered, slotInfo, opt, openAdd, connectBank, notCounted, leftOut, worthOf, customMode, applyCap, capEditor,
+    txParams, txWindowParams, txFiltered, slotInfo, opt, openAdd, connectBank, notCounted, leftOut, worthOf, customMode, applyCap, capEditor, renameConnection, rowMenu,
     field: (...a) => field(...a), checkField: (...a) => checkField(...a)};
   for (const ext of window.HF_EXT || []) {
     try {

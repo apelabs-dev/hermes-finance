@@ -7,7 +7,7 @@
 (window.HF_EXT = window.HF_EXT || []).push((X) => {
   'use strict';
   const {h, fill, icon, ia, instShort, plural, pad, fmtDate, daysFrom, todayISO, syncLabel, api, post, S, HOOKS, openSheet, closeModal,
-    closeBtn, backBtn, toast, hideToast, openAdd} = X;
+    closeBtn, backBtn, toast, hideToast, openAdd, renameConnection, rowMenu} = X;
   const URL_ = '/api/enablebanking';
   const VENDOR = 'ins_hf_enablebanking';
   const RETURN = 'http://127.0.0.1:18765/enablebanking/callback';
@@ -520,67 +520,20 @@
     return {text: `Synced ${it.last_sync_at ? syncLabel(it.last_sync_at) : 'never'}`};
   }
 
-  // The same row as a Plaid or SimpleFIN bank's (app.js, connectionsCard): its icon, a name, one short line, one button.
-  // The dots after the name (where an account's row has its details button) hold what those banks don't have: how long the
-  // consent lasts, and Disconnect.
+  // The same row as a Plaid or SimpleFIN bank's (app.js, connectionsCard): its icon, a name, one short line, the dots.
+  // This menu also says how long the consent lasts, and has Renew consent and Disconnect.
   X.enableBankingRow = (it) => {
     const name = nameOf(it);
     const gone = Boolean(it.removed_at);
     const st = gone ? {text: 'Disconnected'} : stateOf(it);
+    const update = {text: 'Update', run: () => X.syncNow(false, it.item_id)};
+    const renew = {text: 'Renew consent', run: () => X.renewBank(it)};
+    const rename = {text: 'Rename', run: () => renameConnection(it)};
+    const first = st.ended ? [renew, rename] : st.renew ? [renew, update, rename] : [update, rename, renew];
     return h('div', {class: `conn eb-conn${gone ? ' removed' : ''}`}, ia(name, 's', gone ? null : st.ended || st.bad ? 'bad' : 'ok', it.institution_id),
-      h('span', {class: 'grow'}, h('b', {class: 'nmrow', title: name}, h('span', {class: 'nm'}, instShort(name)), gone ? null : moreBtn(it)), h('span', {class: st.tone ? `eb-${st.tone}` : null}, st.text)),
-      gone ? null : st.ended || st.renew
-        ? h('button', {class: st.ended ? 'rc' : 'btn sm ghost upd', type: 'button', 'aria-label': `Renew consent for ${name}`, onclick: () => X.renewBank(it)}, 'Renew')
-        : h('button', {class: 'btn sm ghost upd', type: 'button', 'aria-label': `Update ${name}`, onclick: () => X.syncNow(false, it.item_id)}, 'Update'));
+      h('span', {class: 'grow'}, h('b', {title: name}, instShort(name)), h('span', {class: st.tone ? `eb-${st.tone}` : null}, st.text)),
+      gone ? null : rowMenu(name, [...first, {text: 'Disconnect', red: true, run: () => askDisconnect(it)}], {about: 'Enable Banking', note: untilText(it)}));
   };
-
-  // Renew consent and Disconnect, behind the dots. Placed once under the button, so it closes when the page moves.
-  let closeMenu = null;
-  function moreBtn(it) {
-    const btn = h('button', {class: 'eb-more', type: 'button', 'aria-label': `More for ${nameOf(it)}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false'}, icon('dots'));
-    const open = (last) => {
-      if (closeMenu) closeMenu(false);
-      const item = (text, run, cls = '') => h('button', {class: `eb-item${cls}`, type: 'button', role: 'menuitem', tabindex: '-1',
-        onclick: () => { close(true); run(); }}, text);
-      const until = untilText(it);
-      const menu = h('div', {class: 'eb-menu', role: 'menu', 'aria-label': [nameOf(it), 'Enable Banking', until].filter(Boolean).join(', ')},
-        h('div', {class: 'eb-about', 'aria-hidden': 'true'}, 'Enable Banking', until ? h('span', {}, until) : null), item('Renew consent', () => X.renewBank(it)),
-        item('Disconnect', () => askDisconnect(it), ' eb-red'));
-      document.body.append(menu);
-      const at = btn.getBoundingClientRect();
-      const box = menu.getBoundingClientRect();
-      const bar = document.querySelector('.tabbar');
-      const floor = innerHeight - (bar ? bar.getBoundingClientRect().height : 0) - 8;
-      menu.style.left = `${Math.max(8, Math.min(at.left, innerWidth - 8 - box.width))}px`;
-      menu.style.top = `${at.bottom + 6 + box.height > floor ? at.top - 6 - box.height : at.bottom + 6}px`;
-      btn.setAttribute('aria-expanded', 'true');
-      const outside = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(false); };
-      const stop = window.HFPopClose.watch({root: menu, trigger: btn, close: (focus) => close(focus)});
-      const close = (focus) => {
-        if (closeMenu !== close) return;
-        closeMenu = null;
-        stop();
-        document.removeEventListener('pointerdown', outside, true);
-        menu.remove();
-        btn.setAttribute('aria-expanded', 'false');
-        if (focus) window.HFPopClose.focus(btn);
-      };
-      closeMenu = close;
-      document.addEventListener('pointerdown', outside, true);
-      const items = [...menu.querySelectorAll('.eb-item')];
-      menu.addEventListener('keydown', (e) => {
-        const i = items.indexOf(document.activeElement);
-        const to = {ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1}[e.key];
-        if (to != null) { e.preventDefault(); items[to].focus(); }
-        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
-        else if (e.key === 'Tab') close(true);
-      });
-      items[last ? items.length - 1 : 0].focus();
-    };
-    btn.addEventListener('click', () => { if (btn.getAttribute('aria-expanded') === 'true') closeMenu(true); else open(false); });
-    btn.addEventListener('keydown', (e) => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); open(e.key === 'ArrowUp'); } });
-    return btn;
-  }
 
   X.renewBank = (it) => {
     if (trip) { tripSheet(); return; }

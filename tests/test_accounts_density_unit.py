@@ -29,8 +29,7 @@ const instShort=x=>x==='JPMorgan Chase Bank, N.A.'?'Chase':x;
 let updated,asked=null,closed=false;
 const reconnect=id=>{updated=id},closeModal=()=>{closed=true};
 const askBankChoice=it=>{asked=it};
-const updateBtn=(id,name)=>h('button',{class:'upd','data-item':id,onclick:()=>reconnect(id)},'Update');
-const reconnectBtn=id=>h('button',{onclick:()=>reconnect(id)},'Reconnect');
+const rowMenu=(name,items)=>h('menu',{name},items.map(x=>h('button',{'data-item':x.data&&x.data.item,onclick:x.run},x.text)));
 const name='International Community Financial Services Federal Credit Union';
 const item={item_id:'synthetic-bank',institution_name:name,status:'active',last_sync_at:'today'};
 """ + card + link + r"""
@@ -42,9 +41,9 @@ for(const institution_name of [name,'JPMorgan Chase Bank, N.A.']) {
   assert.equal(grow.kids[0].attrs.title,institution_name);
   assert.equal(flat(grow.kids[0]),instShort(institution_name));
   assert(flat(grow.kids[1]).startsWith('Synced '));
-  const update=nodes(row).find(n=>cls(n,'upd'));
-  assert.equal(flat(update),'Update');
-  update.attrs.onclick(); assert.equal(updated,item.item_id);
+  const actions=nodes(row).filter(n=>n.tag==='button');
+  assert.deepEqual(actions.map(flat),['Update','Rename']);
+  assert.equal(actions[0].attrs['data-item'],item.item_id);
   const linked=bankLine(it), linkName=nodes(linked).find(n=>n.tag==='b');
   assert.equal(linkName.attrs.title,institution_name);
   assert.equal(flat(linkName),instShort(institution_name));

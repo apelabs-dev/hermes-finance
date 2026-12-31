@@ -1078,6 +1078,24 @@ GET_ROUTES: dict[str, Callable[[sqlite3.Connection, dict[str, str], date], Any]]
 
 # --- writes ------------------------------------------------------------------------------------------
 
+def set_connection_label(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    """Rename a connection (items.label), or clear the name (label null / empty) to fall back to the computed
+    "login N" numbering. The label is the name every surface shows for the connection."""
+    item_id, label = data.get("item_id"), data.get("label")
+    if not isinstance(item_id, str) or not item_id:
+        raise ApiError("item_id is required")
+    if label is not None and not isinstance(label, str):
+        raise ApiError("label must be a string or null")
+    if conn.execute("SELECT 1 FROM items WHERE item_id = ?", (item_id,)).fetchone() is None:
+        raise ApiError("unknown connection", 404)
+    stored = label.strip() if isinstance(label, str) and label.strip() else None
+    if stored is not None and (len(stored) > 60 or any(ord(c) < 32 or ord(c) == 127 for c in stored)):
+        raise ApiError("label must be a single line of at most 60 characters")
+    with conn:
+        conn.execute("UPDATE items SET label = ? WHERE item_id = ?", (stored, item_id))
+    return {"item_id": item_id, "label": stored}
+
+
 def set_transaction_category(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     """User decision for one transaction; with make_rule, also an exact merchant (or name) user rule
     that re-files matching rows now (ai guesses included) and on future syncs (user rows are never

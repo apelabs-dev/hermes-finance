@@ -528,10 +528,10 @@ def europe_paste(url: str) -> list[str]:
 STATES += [
     ("europe-rows", "accounts", [f"{EUROPE_JS}(false)", wait_for("#page .eb-conn")], "page", "all"),
     ("europe-menu", "accounts", [f"{EUROPE_JS}(false)", wait_for("#page .eb-conn"),
-                                 "(document.querySelector('#page .eb-more').scrollIntoView({block: 'center'}), 1)",
-                                 click("#page .eb-more"), wait_for(".eb-menu")], "page", "all"),
+                                 "(document.querySelector('#page .eb-conn .eb-more').scrollIntoView({block: 'center'}), 1)",
+                                 click("#page .eb-conn .eb-more"), wait_for(".eb-menu")], "page", "all"),
     ("europe-disconnect", "accounts", [f"{EUROPE_JS}(false)", wait_for("#page .eb-conn"),
-                                       "([...document.querySelectorAll('#page .eb-more')].pop().click(), 1)",
+                                       "([...document.querySelectorAll('#page .eb-conn .eb-more')].pop().click(), 1)",
                                        click(".eb-menu .eb-item", "Disconnect"), wait_for("#sheet .eb-warnbox")], "modal", "all"),
     ("europe-setup", "accounts", [f"{EUROPE_JS}(true)", wait_for("#page .eb-conn"), *EUROPE_WAY, wait_for("#sheet .eb-steps")], "modal", "all"),
     ("europe-bank", "accounts", EUROPE_BANK, "modal", "all"),

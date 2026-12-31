@@ -16,19 +16,28 @@ from .db import ais_balance_state, blocked_duplicates, slots_used
 
 def connection_labels(conn: sqlite3.Connection) -> dict[str, str]:
     """item_id -> the name a connection is shown with. A bank may hold several logins (issue #41), so the live Items at
-    one institution are numbered in creation order: "Nova", "Nova · login 2". One source for the Accounts page, the
-    sync panel, `finance status` and the finance_status tool."""
+    one institution are numbered in creation order: "Nova", "Nova · login 2". A connection the owner has renamed
+    (items.label) shows that name instead. One source for the Accounts page, the sync panel, `finance status` and
+    the finance_status tool."""
     labels: dict[str, str] = {}
     seen: dict[str, int] = {}
-    for r in conn.execute("SELECT item_id, institution_id, institution_name, removed_at FROM items "
-                          "ORDER BY created_at"):
+    has_label = "label" in {r[1] for r in conn.execute("PRAGMA table_info(items)")}   # a not-yet-upgraded database
+    for r in conn.execute("SELECT item_id, institution_id, institution_name, removed_at"
+                          + (", label" if has_label else "") + " FROM items ORDER BY created_at"):
         name = r["institution_name"] or r["institution_id"] or r["item_id"]
+        stored = (r["label"] or "").strip() if has_label else ""   # a renamed login shows its stored name
         if r["removed_at"] is None and r["institution_id"]:
             n = seen[r["institution_id"]] = seen.get(r["institution_id"], 0) + 1
-            labels[r["item_id"]] = name if n == 1 else f"{name} · login {n}"
-        else:   # a removed connection keeps its plain name: adding the numbering after a removal would confuse
-            labels[r["item_id"]] = name
+            if n > 1:   # count every live login first, so a renamed one doesn't renumber the rest
+                name = f"{name} · login {n}"
+        labels[r["item_id"]] = stored or name
     return labels
+
+
+def _plain(s: str) -> str:
+    """A label as plain text: control characters (a stored line break or terminal escape) become spaces, so a
+    multi-line name can't reshape the status table."""
+    return "".join(" " if unicodedata.category(c) == "Cc" else c for c in s)
 
 
 def status(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -125,7 +134,7 @@ def status_text(s: dict[str, Any]) -> str:
         state = "pending verification" if pending else "removed" if it["removed_at"] else it["status"]
         err = f"  error={it['error_code']}" if it["error_code"] else ""
         lines.append("")
-        lines.append(f"[{state}] {it.get('connection_label') or it['institution_name'] or it['institution_id']}  "
+        lines.append(f"[{state}] {_plain(it.get('connection_label') or it['institution_name'] or it['institution_id'])}  "
                      f"item={it['item_id']}{err}")
         if pending:
             lines.append("  not in totals until Plaid confirms this login's accounts (Check again on Accounts)")

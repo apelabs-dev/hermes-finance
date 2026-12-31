@@ -492,6 +492,8 @@ class App:
                 return self._json(200, features.POST_ROUTES[path](conn, data, self.today()))
             if path == "/api/transactions/category":
                 return self._json(200, api.set_transaction_category(conn, data))
+            if path == "/api/connection/label":
+                return self._json(200, api.set_connection_label(conn, data))
             if path == "/api/budgets/cap":
                 return self._json(200, api.set_cap(conn, data))
             if path == "/api/budgets/group":     # polish P2e: a group's own budget, and the one-time move to group budgets
