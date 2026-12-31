@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/apelabs-dev/hermes-finance/compare/v0.9.1...v0.10.0) (2026-12-31)
+
+
+### Features
+
+* **accounts:** rename bank connections ([#87](https://github.com/apelabs-dev/hermes-finance/issues/87)) ([76622bc](https://github.com/apelabs-dev/hermes-finance/commit/76622bc3128b597d020147ca9d5c651ed810554f))
+
 ## [0.9.1](https://github.com/apelabs-dev/hermes-finance/compare/v0.9.0...v0.9.1) (2026-12-28)
 
 
