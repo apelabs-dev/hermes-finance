@@ -526,7 +526,7 @@ def test_cancel_the_other_one_after_it_failed_says_to_check_at_the_bank(site, br
     other, _ = c.begin("Second Bank", "ES", "session:other")
     open_page(browser, site, 360)
     if where == "renewing":
-        browser.js("(document.querySelector('.eb-more').click(), 1)")
+        browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
         click(browser, "Renew consent", ".eb-menu")
     else:
         picker(browser)
@@ -605,8 +605,12 @@ def test_the_row_says_when_consent_ends(site, browser):
       const t = document.querySelector('.eb-about').innerText; b.click(); return t; })""")
     assert re.fullmatch(r"Enable Banking\nConsent ended [A-Z][a-z]{2} \d+(, \d{4})?", says[0])
     assert rows["Delta Bank"]["text"].startswith("Partial sync")
-    assert {n: (r["buttons"][-1], r["dot"]) for n, r in rows.items()} == {
-        "Alpha Bank": ("Update", "ok"), "Beta Bank": ("Renew", "ok"), "Gamma Bank": ("Renew", "bad"), "Delta Bank": ("Update", "bad")}
+    assert {n: (r["buttons"], r["dot"]) for n, r in rows.items()} == {
+        n: ([f"More for {n}"], dot) for n, dot in (("Alpha Bank", "ok"), ("Beta Bank", "ok"), ("Gamma Bank", "bad"), ("Delta Bank", "bad"))}
+    menus = browser.js("""Object.fromEntries([...document.querySelectorAll('.eb-conn .eb-more')].map((b) => { b.click();
+      const items = [...document.querySelectorAll('.eb-menu [role=menuitem]')].map((x) => x.textContent); b.click(); return [b.getAttribute('aria-label').slice(9), items]; }))""")
+    assert menus == {"Alpha Bank": ["Update", "Rename", "Renew consent", "Disconnect"], "Beta Bank": ["Renew consent", "Update", "Rename", "Disconnect"],
+                     "Gamma Bank": ["Renew consent", "Rename", "Disconnect"], "Delta Bank": ["Update", "Rename", "Renew consent", "Disconnect"]}
     assert "enablebanking connect" not in browser.js("document.body.innerText")
 
 
@@ -648,9 +652,7 @@ def test_the_row_looks_like_a_plaid_or_simplefin_banks(site, browser, width):
     assert {r["img"] for r in mine} == {r["img"] for r in others if r["img"]}, "a logo as large as any other bank's"
     assert {r["end"] for r in rows} == {0}, "every button in one column"
     assert all(r["whole"] for r in mine) and max(r["height"] for r in mine) <= max(r["height"] for r in others), "two lines, like the others"
-    theirs = {r["button"][0]: r["button"][1:] for r in others if "SimpleFIN" not in r["name"]}
-    assert {r["name"]: r["button"] for r in mine} == {"Alpha Bank": ["Update", *theirs["Update"]], "Beta Bank": ["Renew", *theirs["Update"]],
-                                                     "Gamma Bank": ["Renew", *theirs["Reconnect"]]}
+    assert all(r["button"] == ["", "eb-more", 32] for r in rows), "one dots button each, whatever the provider"
 
 
 @pytest.mark.parametrize("width", [360, 390, 1440])
@@ -660,15 +662,15 @@ def test_the_dots_menu(site, browser, width):
     browser.js("(document.querySelector('.eb-conn').scrollIntoView({block: 'center'}), 1)")
     browser.settled()
     assert browser.js("document.documentElement.scrollWidth - innerWidth") <= 0
-    more = "document.querySelector('.eb-more')"
+    more = "document.querySelector('.eb-conn .eb-more')"
     browser.js(f"({more}.focus(), {more}.click(), 1)")
     menu = browser.js("""(() => { const m = document.querySelector('.eb-menu'), r = m.getBoundingClientRect();
       return {about: m.querySelector('.eb-about').innerText, says: m.getAttribute('aria-label'), items: [...m.querySelectorAll('[role=menuitem]')].map((x) => x.textContent), box: [r.left, r.top, innerWidth - r.right, innerHeight - r.bottom], focus: document.activeElement.textContent}; })()""")
-    assert menu["items"] == ["Rename", "Renew consent", "Disconnect"] and min(menu["box"]) >= 8 and menu["focus"] == "Rename"
+    assert menu["items"] == ["Renew consent", "Update", "Rename", "Disconnect"] and min(menu["box"]) >= 8 and menu["focus"] == "Renew consent"
     assert re.fullmatch(r"Enable Banking\nConsent until [A-Z][a-z]{2} \d+(, \d{4})?", menu["about"])
     assert menu["says"] == "Alpha Bank, " + menu["about"].replace("\n", ", ")
     key = lambda k: browser.js(f"(document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: '{k}', bubbles: true, cancelable: true}})), document.activeElement.textContent)")  # noqa: E731
-    assert [key("ArrowDown"), key("ArrowDown"), key("ArrowUp")] == ["Renew consent", "Disconnect", "Renew consent"]
+    assert [key("ArrowDown"), key("ArrowDown"), key("ArrowUp")] == ["Update", "Rename", "Update"]
     key("Escape")
     gone = f"(!document.querySelector('.eb-menu') && {more}.getAttribute('aria-expanded') === 'false')"
     assert browser.js(f"{gone} && document.activeElement === {more}")
@@ -683,7 +685,8 @@ def test_renewing_keeps_the_accounts(site, browser, bank):  # noqa: F811
     with db.connect(site.db_path) as conn:
         conn.execute("UPDATE items SET status='login_required' WHERE provider='enablebanking'")
     open_page(browser, site)
-    browser.js("(document.querySelector('.eb-conn > .rc').click(), 1)")
+    browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
+    click(browser, "Renew consent", ".eb-menu")
     sheet(browser, "Waiting for Example Bank")
     click(browser, "Signing in on another device?")
     paste(browser, address(bank))
@@ -695,7 +698,7 @@ def test_renewing_keeps_the_accounts(site, browser, bank):  # noqa: F811
 def test_a_connection_from_before_0_9_picks_its_bank_once(site, browser):
     connection(site, session=None, country=None)
     open_page(browser, site)
-    browser.js("(document.querySelector('.eb-more').click(), 1)")
+    browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
     click(browser, "Renew consent", ".eb-menu")
     sheet(browser, "Renew Example Bank")
     assert browser.js("window.__tabs.length") == 0
@@ -710,7 +713,7 @@ def test_disconnect(site, browser, bank, kind):  # noqa: F811
     connection(site, session=None if kind == "manual" else SESSION)
     bank.delete_fails = kind == "failed"
     open_page(browser, site, 390)
-    browser.js("(document.querySelector('.eb-more').click(), 1)")
+    browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
     click(browser, "Disconnect", ".eb-menu")
     s = sheet(browser, "Disconnect Example Bank?")
     assert "Its 2 accounts stop counting in your totals. Their history stays here." in s["text"]
@@ -739,7 +742,7 @@ def test_a_sign_in_still_being_saved_is_told_until_ok_on_a_phone(site, browser, 
         open_page(browser, site, 360, theme)
         # A toast that leaves by itself does so after 6 seconds: here at once.
         browser.js("(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 6000 ? 0 : ms, ...a); return 1; })()")
-        browser.js("(document.querySelector('.eb-more').click(), 1)")
+        browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
         click(browser, "Disconnect", ".eb-menu")
         sheet(browser, "Disconnect Example Bank?")
         click(browser, "Disconnect")
@@ -767,7 +770,7 @@ def test_an_ordinary_disconnect_message_stays_until_ok(site, browser, bank):  # 
     open_page(browser, site, 360)
     # A toast that leaves by itself does so after 6 seconds: here at once.
     browser.js("(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 6000 ? 0 : ms, ...a); return 1; })()")
-    browser.js("(document.querySelector('.eb-more').click(), 1)")
+    browser.js("(document.querySelector('.eb-conn .eb-more').click(), 1)")
     click(browser, "Disconnect", ".eb-menu")
     sheet(browser, "Disconnect Example Bank?")
     click(browser, "Disconnect")

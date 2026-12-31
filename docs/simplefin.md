@@ -114,7 +114,7 @@ policy, and every row stays. A new setup token reconnects with the same determin
 
 | You see | What it means |
 |---|---|
-| **Needs a new login** and *Balances stay as of <date>* | The access link was revoked or expired (HTTP 403). Paste a new setup token; **Fix at Bridge** opens SimpleFIN Bridge. |
+| **Needs a new login** and *Balances stay as of <date>* | The access link was revoked or expired (HTTP 403). Paste a new setup token; **Fix at Bridge**, behind the dots on the bank's row in Accounts, opens SimpleFIN Bridge. |
 | **Subscription needed** | SimpleFIN answered HTTP 402: activate the subscription. The last balances stay. |
 | **Budget used up** | The 24 requests a day are spent. Nothing was changed. |
 | **Needs confirming** | A token was claimed but the account types were not confirmed. **Finish setup** in Settings. |

@@ -58,7 +58,7 @@ In order, changing nothing until every check has passed:
 
 Then it prints what to redo:
 
-- **Reconnect each bank** it lists (Accounts → **Reconnect**, or **Renew** for a European bank): their access tokens
+- **Reconnect each bank** it lists (Accounts → the dots on the bank's row → **Reconnect**, or **Renew consent** for a European bank): their access tokens
   weren't in the backup. For a European bank the app can no longer close the consent from before the restore. End that one
   on the bank's website or app if you don't want it to stay open until it expires.
 - **Set the built-in login up again** (Settings → Access & security), when the access mode is "Built-in login" (or

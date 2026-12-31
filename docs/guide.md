@@ -928,7 +928,8 @@ rings, bars, sparklines and category badges, no glows and no motion (charts draw
   account, **Edit schedule** and **Stop tracking**.
 - **Accounts**: net worth (Plaid + manual) grouped Cash · Credit cards · Loans · Investments · Property ·
   Vehicles with counts and totals, a trend line once there are 2 days of snapshots, bank connections
-  (slots ring, Reconnect), "Added by you" (edit / archive), and a card per group with sparklines from real
+  (slots ring; each bank's actions are behind the dots on its row: Update or Reconnect, and Rename, where an empty name
+  brings back the automatic one), "Added by you" (edit / archive), and a card per group with sparklines from real
   snapshots.
 - <a id="net-worth-all--custom"></a>**Net worth: All · Custom**: a switch next to the title of the
   Accounts net worth card and of the Overview Net worth tile (a tap on it never follows the tile's link). **All**

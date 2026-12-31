@@ -17,7 +17,8 @@ in the database's `settings` table, not in the browser. `finance settings` print
 | SimpleFIN | The connection's state, today's requests, duplicates to review, and **Remove**. See [SimpleFIN setup](simplefin.md). |
 | Alpaca | Connect, replace or remove a read-only Alpaca key. The app reads the live account's balance and positions once a day and never trades. It uses no Plaid slot. |
 
-Banks and their **Reconnect** buttons are on the Accounts page. So are European banks, with **Renew** and **Disconnect**
+Banks are on the Accounts page. The dots at the end of a bank's row have its actions: **Update** or **Reconnect**, **Rename**,
+and for European banks also **Renew consent** and **Disconnect**
 ([European bank setup](enablebanking.md)).
 
 ## Accounts in totals

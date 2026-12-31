@@ -60,21 +60,22 @@ def accounts(browser, site, width=1440, height=900):
     browser.js(f"(async () => {{ await {SETTLE}; }})()")
 
 
-ROWS = """[...document.querySelectorAll('#page .conn')].map((r) => ({name: r.querySelector('.grow b').textContent,
-  btn: (r.querySelector('button[data-item]') || {}).textContent || null,
-  item: (r.querySelector('button[data-item]') || {dataset: {}}).dataset.item || null}))"""
+ROWS = """[...document.querySelectorAll('#page .conn')].map((r) => { const b = r.querySelector('.eb-more'); b.click();
+  const items = [...document.querySelectorAll('.eb-menu [role=menuitem]')], at = items.find((x) => x.dataset.item); b.click();
+  return {name: r.querySelector('.grow b').textContent, items: items.map((x) => x.textContent), item: at ? at.dataset.item : null}; })"""
 
 
 @pytest.mark.parametrize("width", [1440, 390])
 def test_every_healthy_bank_gets_update_and_a_broken_one_keeps_reconnect(browser, site, width):
     accounts(browser, site, width)
     rows = {r["name"]: r for r in browser.js(ROWS)}
-    assert rows["Nova"]["btn"] == "Update" and rows["Chase"]["btn"] == "Update"
-    assert rows["U.S. Bank"]["btn"] == "Reconnect"
-    # the button never pushes the row wider than the card (phone included)
-    over = browser.js("""[...document.querySelectorAll('#page .conn')].filter((r) =>
-      r.scrollWidth > r.clientWidth + 1 || r.querySelector('button').getBoundingClientRect().right >
-      r.getBoundingClientRect().right + 1).length""")
+    assert rows["Nova"]["items"] == rows["Chase"]["items"] == ["Update", "Rename"]
+    assert rows["U.S. Bank"]["items"] == ["Reconnect", "Rename"] and rows["Chase"]["item"] == "demo_chase"
+    # the button never pushes the row wider than the card (phone included; its transparent 44px hit box, tap.css, isn't width)
+    over = browser.js("""(() => { const hit = document.createElement('style');
+      hit.textContent = '.eb-more::before,.eb-more::after{display:none!important}'; document.head.append(hit);
+      try { return [...document.querySelectorAll('#page .conn')].filter((r) => r.scrollWidth > r.clientWidth + 1 ||
+        r.querySelector('button').getBoundingClientRect().right > r.getBoundingClientRect().right + 1).length; } finally { hit.remove(); } })()""")
     assert over == 0
     assert browser.problems() == []
 
@@ -82,7 +83,8 @@ def test_every_healthy_bank_gets_update_and_a_broken_one_keeps_reconnect(browser
 def test_update_opens_update_mode_link_for_that_item_never_a_new_one(browser, site):
     accounts(browser, site)
     browser.js("window.__calls = []; [...document.querySelectorAll('#page .conn')].find((r) => "
-               "r.querySelector('.grow b').textContent === 'Chase').querySelector('button[data-item]').click()")
+               "r.querySelector('.grow b').textContent === 'Chase').querySelector('.eb-more').click(); "
+               "document.querySelector('.eb-menu button[data-item]').click()")
     browser.js(f"(async () => {{ await {SETTLE}; }})()")
     calls = browser.js("window.__calls")
     assert calls[0] == ["/api/link_token/update", {"item_id": "demo_chase"}]

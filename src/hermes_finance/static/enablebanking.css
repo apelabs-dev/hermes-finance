@@ -47,16 +47,14 @@ button.lnk.eb-other { margin-top: 16px; padding: 0; border: 0; background: none;
 .eb-open { text-decoration: none; }
 
 /* ---- the connection's row ---- */
-.conn.eb-conn .grow { min-width: 0; }
-.conn.eb-conn .grow > b.nmrow { align-items: center; gap: 4px; overflow: visible; }   /* .nm shortens; the dots' hit box stays whole */
-/* drawn like an account's details button (app.css .help-trigger), and no taller than the name's line; tap.css makes it 44 px to hit */
-.eb-more { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
-  margin: -4px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--mut); }
+/* the dots at the end of every bank's row, whatever its provider (app.js, rowMenu); tap.css makes them 44 px to hit */
+.eb-more { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  padding: 0; border: 0; border-radius: 50%; background: none; color: var(--mut); }
 .eb-more svg { width: 18px; height: 18px; }
 .eb-more:hover, .eb-more[aria-expanded=true] { background: var(--card2); color: var(--acc); }
 .conn.eb-conn .grow > span { white-space: normal; }
-.conn.eb-conn .grow > .eb-warn { color: var(--warn); }
-.conn.eb-conn .grow > .eb-bad { color: var(--bad); }
+.conn .grow > .eb-warn { color: var(--warn); }
+.conn .grow > .eb-bad { color: var(--bad); }
 
 .eb-menu { position: fixed; z-index: 60; display: grid; min-width: 176px; padding: 6px; border: 1px solid var(--line2); border-radius: 14px;
   background: var(--card2); box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }

@@ -375,8 +375,8 @@ def test_the_settings_row_and_the_bank_connections_tag(chrome, site, theme):
     tag = chrome.js("""(() => { const T = (e) => (e ? e.textContent.replace(/\\s+/g, ' ').trim() : null);
       const r = [...document.querySelectorAll('#page .conn')].find((x) => x.textContent.includes('Ally Bank'));
       return r ? {text: T(r), tag: Boolean([...r.querySelectorAll('.tag')].find((t) => t.textContent.trim() === 'SimpleFIN')),
-        update: Boolean([...r.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Update'))} : null; })()""")
-    assert tag and tag["tag"] and tag["update"] and "Synced" in tag["text"]
+        menu: (r.querySelector('.eb-more').click(), [...document.querySelectorAll('.eb-menu [role=menuitem]')].map((b) => b.textContent))} : null; })()""")
+    assert tag and tag["tag"] and tag["menu"] == ["Update", "Rename"] and "Synced" in tag["text"]
     assert chrome.js("document.querySelector('#page').scrollWidth <= innerWidth + 1")
     shot(chrome, f"simplefin-connections-1280-{theme}.png")
 
@@ -457,9 +457,10 @@ def test_the_revoked_settings_copy(chrome, site):
     go(chrome, site, 1280, "dark", page="accounts")
     got = chrome.js("""(() => { const T = (e) => (e ? e.textContent.replace(/\\s+/g, ' ').trim() : null);
       const row = [...document.querySelectorAll('#page .conn')].find((x) => x.textContent.includes('Ally Bank'));
-      return {row: row ? T(row) : null, fix: Boolean(document.querySelector('#page button.rc[data-fixbridge]'))}; })()""")
-    assert got["row"] and "Bridge lost its login on Nov 12" in got["row"] and "Fix at Bridge" in got["row"]
-    assert got["fix"]
+      if (row) row.querySelector('.eb-more').click();
+      return {row: row ? T(row) : null, fix: T(document.querySelector('.eb-menu button[data-fixbridge]'))}; })()""")
+    assert got["row"] and "Bridge lost its login on Nov 12" in got["row"]
+    assert got["fix"] == "Fix at Bridge"
     shot(chrome, "simplefin-revoked-connections-1280-dark.png")
 
 
